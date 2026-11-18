@@ -1,41 +1,45 @@
 ---
 title: Volume Control (ck-mixer)
 sidebar_label: Volume Control
-description: Multi-column ALSA playback volume mixer with device selection, per-channel visibility toggles, and live hardware event updates.
+description: PipeWire / PulseAudio and ALSA Motif audio mixer with output/input device routing, live microphone peak meter, per-app stream routing, and Bluetooth card profiles.
 ---
 
 # Volume Control (`ck-mixer`)
 
-`ck-mixer` (`CkMixer` X application class, window title **Volume Control**) is a classic multi-column Motif frontend for ALSA mixer devices (`libasound`), providing vertical playback sliders, mute toggles, live external-change tracking, and per-channel column filtering.
+`ck-mixer` (`CkMixer` X application class, window title **Volume Control**) is CK Core CDE's native Motif audio router and volume mixer for both **CDE (Wayland)** and **CDE (X11 / XLibre)**. It combines a live **PipeWire / PulseAudio (`libpulse`)** backend with the classic multi-column **ALSA (`libasound`)** hardware mixer.
 
 ![Volume Control showing ALSA device selector and per-channel sliders](../images/ck-mixer-1.png)
 
-## Features and controls
+## Tabs and capabilities
 
-- **ALSA device selector:** Enumerates available ALSA control (`ctl`) devices via `snd_device_name_hint` (excluding `null`) in a collapsible top drop-down bar.
-- **Per-element mixer columns:** Creates a vertical `0`–`100%` slider (`XmScale`), numeric percentage readout, and **Mute** toggle (`XmToggleButton` when `snd_mixer_selem_has_playback_switch` is present) for each active playback volume element on the selected card.
-- **Live event synchronization:** Registers ALSA mixer poll descriptors (`snd_mixer_poll_descriptors`) directly with the Xt event loop (`XtAppAddInput`) so volume or mute changes made by hardware keys or other audio tools update the sliders immediately.
-- **Column filtering:** Under the **View** menu, toggle **Show device selector** to collapse the top bar, or check/uncheck individual mixer element names to show only the channels you use.
+| Tab | CLI `--tab` value | Controls |
+| --- | --- | --- |
+| **Outputs** | `outputs` | Lists PipeWire / PulseAudio playback sinks (built-in speakers, HDMI/DisplayPort, USB DACs, Bluetooth headphones) with `0`–`100%` (or `150%` over-amplified) sliders, **Mute**, **Set Default**, and **Switch Port** when multiple output ports exist. |
+| **Input / Mic** | `inputs` | Displays a 25-segment green/amber/red **Live Input Level** meter (`PA_STREAM_PEAK_DETECT` over `libpulse`) plus per-microphone gain sliders, **Mute**, **Set Default**, and input port switching. |
+| **Applications** | `apps` | Lists active per-application playback (`sink-input`) and recording (`source-output`) streams with independent volume sliders, **Mute**, and one-click **Switch Device** routing across output sinks or input sources. |
+| **Card Profiles** | `profiles` | Enumerates sound cards and Bluetooth audio devices (`bluez_card.*`, PCI/USB cards) and switches active profiles (`a2dp-sink` High Fidelity Playback vs. `headset-head-unit` HSP/HFP Headset, Pro Audio, Analog/HDMI, Off). |
+| **ALSA Hardware** | `alsa` | Preserves the multi-column vertical ALSA (`ctl`) element mixer with collapsible card selector and per-channel visibility filtering. |
 
-## Menus and shortcuts
+## Live event synchronization and fallback
+
+- **Non-blocking Xt event integration:** `ck-mixer-pulse.c` runs `pa_threaded_mainloop` subscriptions (`SINK`, `SOURCE`, `SINK_INPUT`, `SOURCE_OUTPUT`, `CARD`, `SERVER`) and coalesces state snapshots through a non-blocking wakeup pipe registered with `XtAppAddInput`, updating sliders and device lists immediately when multimedia keys (`dtwm-media-ctl`), `pactl`, or `wpctl` change audio state.
+- **Hardware-less & offline resilience:** When no ALSA sound card is present (`CK_MIXER_NO_ALSA=1`, virtual desktops, or Bluetooth-only setups), `ck-mixer` runs normally against PipeWire / PulseAudio instead of exiting. Conversely, if no PulseAudio/PipeWire daemon is running (`CK_MIXER_NO_PULSE=1`) and ALSA cards exist, `ck-mixer` opens directly on the **ALSA Hardware** tab.
+
+## Menus and command-line options
 
 | Menu item | Description | Shortcut |
 | --- | --- | --- |
+| **Window → Refresh Audio Devices** | Re-query PipeWire / PulseAudio server, devices, streams, and cards | — |
 | **Window → Close** | Save preferences and exit | `Alt+F4` |
-| **View → Show device selector** | Show or hide the ALSA card selector bar | `Alt+V`, `S` |
-| **View → `<Control Name>`** | Show or hide individual playback columns | — |
+| **View → Allow Over-Amplification (150%)** | Allow PipeWire / PulseAudio device and stream sliders up to `150%` | — |
+| **View → Show Monitor Input Sources** | Include `.monitor` loopback sources on the **Input / Mic** tab | — |
+| **View → Show ALSA device selector** | Show or hide the ALSA card dropdown on **ALSA Hardware** | `Alt+V`, `S` |
+| **View → `<ALSA Control>`** | Show or hide individual ALSA hardware playback columns | — |
 | **Help → About Mixer** | Open the standard tabbed About dialog | — |
 
-## Command-line options and persistence
-
 ```sh
-ck-mixer [-session <session_id>] [Xt options...]
+ck-mixer [--tab outputs|inputs|apps|profiles|alsa] [--dump-json] [-session <session_id>] [Xt options...]
 ```
 
-- **User configuration:** `$XDG_CONFIG_HOME/ck-core/ck-mixer.view` (default `~/.config/ck-core/ck-mixer.view`) stores `show_device_combo` (`0` or `1`) and per-control visibility flags (control names normalized with `_`).
-- **Session geometry:** Captures `x`, `y`, `w`, `h`, `device_index`, and `show_device_combo` through `session_utils`.
-
-## Notes and limitations
-
-- Requires at least one active ALSA control device at startup; on headless machines without ALSA sound cards, `ck-mixer` exits with status `1`.
-- Exposes playback volume elements (`snd_mixer_selem_has_playback_volume`) and sets playback levels uniformly across channels (`snd_mixer_selem_set_playback_volume_all`); capture/recording levels and independent left/right balance sliders are not exposed.
+- `--dump-json`: Prints a JSON snapshot of the connected audio server, default sink/source, devices, streams, card profiles, live microphone peak percentage, and ALSA card count, then exits `0`.
+- **User configuration:** `$XDG_CONFIG_HOME/ck-core/ck-mixer.view` stores `show_device_combo`, `allow_overamp`, and per-element ALSA column visibility flags.

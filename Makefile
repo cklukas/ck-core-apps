@@ -93,13 +93,17 @@ DBUS_CFLAGS := $(shell pkg-config --cflags dbus-1 2>/dev/null)
 DBUS_LIBS := $(shell pkg-config --libs dbus-1 2>/dev/null)
 CAIRO_CFLAGS := $(shell pkg-config --cflags cairo 2>/dev/null)
 CAIRO_LIBS := $(shell pkg-config --libs cairo 2>/dev/null)
+PULSE_CFLAGS := $(shell pkg-config --cflags libpulse 2>/dev/null)
+PULSE_LIBS := $(shell pkg-config --libs libpulse 2>/dev/null)
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
+		dbus-run-session -- $(BUILD_DIR)/ck-mixer-pulse-test; \
 	else \
 		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-status-test; \
+		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-mixer-pulse-test; \
 	fi
 	$(BUILD_DIR)/ck-launch-test
 	$(BUILD_DIR)/ck-polkit-agent-test
@@ -111,9 +115,15 @@ $(BUILD_DIR)/ck-load-icon-label-state-test: tests/ck_load_icon_label_state_test.
 
 $(BUILD_DIR)/ck-status-test: tests/ck_status_test.c src/ck-status/ck-status-hw.c src/ck-status/ck-status-dbus.c src/ck-status/ck-status.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(DBUS_CFLAGS) tests/ck_status_test.c \
+	$(CC) $(CFLAGS) $(DBUS_CFLAGS) $(PULSE_CFLAGS) tests/ck_status_test.c \
 		src/ck-status/ck-status-hw.c src/ck-status/ck-status-dbus.c \
-		-o $@ $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1)
+		-o $@ $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) $(if $(PULSE_LIBS),$(PULSE_LIBS),-lpulse)
+
+$(BUILD_DIR)/ck-mixer-pulse-test: tests/ck_mixer_pulse_test.c src/ck-mixer/ck-mixer-pulse.c src/ck-mixer/ck-mixer-pulse.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(PULSE_CFLAGS) tests/ck_mixer_pulse_test.c \
+		src/ck-mixer/ck-mixer-pulse.c \
+		-o $@ $(if $(PULSE_LIBS),$(PULSE_LIBS),-lpulse) -lpthread -lm
 
 $(BUILD_DIR)/ck-launch-test: tests/ck_launch_test.c src/ck-launch/ck-launch-index.c src/ck-launch/ck-launch-index.h
 	@mkdir -p $(dir $@)
@@ -158,8 +168,8 @@ $(BIN_DIR)/ck-tasks: src/ck-tasks/ck-tasks.c src/ck-tasks/ck-tasks-ctrl.c src/ck
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/ck-tasks/ck-tasks.c src/ck-tasks/ck-tasks-ctrl.c src/ck-tasks/ck-tasks-model.c src/ck-tasks/ck-tasks-ui.c src/ck-tasks/ck-tasks-tab-processes.c src/ck-tasks/ck-tasks-tab-applications.c src/ck-tasks/ck-tasks-tab-performance.c src/ck-tasks/ck-tasks-tab-networking.c src/ck-tasks/ck-tasks-tab-services.c src/ck-tasks/ck-tasks-tab-users.c src/ck-tasks/ck-tasks-tab-simple.c src/ck-tasks/ck-tasks-ui-helpers.c src/ck-load/vertical_meter.c src/shared/session_utils.c src/shared/about_dialog.c src/shared/ck-table/ck_table.c src/shared/table/table_widget.c src/shared/gridlayout/gridlayout.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS)
 
 # ck-mixer
-$(BIN_DIR)/ck-mixer: src/ck-mixer/ck-mixer.c src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/ck-mixer/ck-mixer.c src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) -lasound
+$(BIN_DIR)/ck-mixer: src/ck-mixer/ck-mixer.c src/ck-mixer/ck-mixer-pulse.c src/ck-mixer/ck-mixer-pulse.h src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(PULSE_CFLAGS) src/ck-mixer/ck-mixer.c src/ck-mixer/ck-mixer-pulse.c src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(PULSE_LIBS),$(PULSE_LIBS),-lpulse) -lasound -lpthread -lm
 
 # ck-clock (does not depend on CDE, only Motif/X11 + cairo)
 $(BIN_DIR)/ck-clock: src/ck-clock/ck-clock.c src/ck-clock/ck-clock-time.c src/ck-clock/ck-clock-calendar.c | $(BIN_DIR)
@@ -255,7 +265,7 @@ $(BIN_DIR)/ck-grab: src/ck-grab/ck-grab.c src/ck-grab/ck-grab-wayland.c src/ck-g
 
 # ck-status
 $(BIN_DIR)/ck-status: src/ck-status/ck-status.c src/ck-status/ck-status-hw.c src/ck-status/ck-status-dbus.c src/ck-status/ck-status.h src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(DBUS_CFLAGS) $(CAIRO_CFLAGS) src/ck-status/ck-status.c src/ck-status/ck-status-hw.c src/ck-status/ck-status-dbus.c src/shared/session_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) -lm
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(DBUS_CFLAGS) $(CAIRO_CFLAGS) $(PULSE_CFLAGS) src/ck-status/ck-status.c src/ck-status/ck-status-hw.c src/ck-status/ck-status-dbus.c src/shared/session_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) $(if $(PULSE_LIBS),$(PULSE_LIBS),-lpulse) -lm
 
 # ck-launch
 LAUNCH_GEN_DIR := $(BUILD_DIR)/ck-launch-gen

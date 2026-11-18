@@ -1,5 +1,55 @@
 # Changes
 
+## 2026-11-19
+
+- Upgrade **`ck-mixer`** (`src/ck-mixer/ck-mixer.c`,
+  `src/ck-mixer/ck-mixer-pulse.c`, `src/ck-mixer/ck-mixer-pulse.h`,
+  `tests/ck_mixer_pulse_test.c`, `docs/tools/ck-mixer.md`) with a full
+  PipeWire / PulseAudio (`libpulse`) routing and metering backend alongside its
+  classic ALSA (`libasound`) hardware mixer (WP-15):
+  - Add segmented views for **Outputs** (default output sink selection, volume,
+    mute, port switching), **Input / Mic** (default microphone selection, gain,
+    mute, port switching, and a real-time 25-segment green/amber/red LED peak
+    level meter driven by `PA_STREAM_PEAK_DETECT`), **Applications** (per-stream
+    playback `sink-input` and capture `source-output` volume, mute, and live
+    device routing), **Card Profiles** (Bluetooth `a2dp-sink` vs.
+    `headset-head-unit` HSP/HFP, HDMI, Pro Audio, and Off profile switching),
+    and **ALSA Hardware** (`--tab outputs|inputs|apps|profiles|alsa`,
+    `--dump-json`).
+  - Synchronize `pa_threaded_mainloop` subscriptions (`SINK`, `SOURCE`,
+    `SINK_INPUT`, `SOURCE_OUTPUT`, `CARD`, `SERVER`) into the Motif `XtAppAddInput`
+    event loop via a coalesced non-blocking wakeup pipe, add **View → Allow
+    Over-Amplification (150%)** and **Show Monitor Input Sources**, and start
+    cleanly even when zero hardware ALSA cards are present (`CK_MIXER_NO_ALSA=1`).
+- Extend **`ck-status`** (`src/ck-status/ck-status.c`,
+  `src/ck-status/ck-status-hw.c`, `src/ck-status/ck-status-dbus.c`,
+  `src/ck-status/ck-status.h`, `tests/ck_status_test.c`,
+  `docs/companions/ck-status.md`) with native Motif Wi-Fi & VPN onboarding,
+  `NetworkManager` `SecretAgent`, built-in `BlueZ` pairing agent, quick audio
+  routing summary, and `MPRIS` media transport controls (WP-15):
+  - Add inline Motif **Connect to Wi-Fi Network** onboarding dialogs for
+    WPA2/WPA3-PSK (`wpa-psk` / `sae`), WPA-Enterprise `802.1X` (`PEAP`/`TTLS`,
+    `MSCHAPv2`/`PAP`, identity, anonymous identity, system CA toggle or custom CA
+    certificate URI, and password), Open networks, and **Hidden Wi-Fi...** via
+    `org.freedesktop.NetworkManager.AddAndActivateConnection`, plus saved
+    Wi-Fi and **VPN / WireGuard** profile listing and Connect/Disconnect.
+  - Export `/org/freedesktop/NetworkManager/SecretAgent`
+    (`org.freedesktop.NetworkManager.SecretAgent`, registered with
+    `AgentManager.Register`) to prompt asynchronously for saved Wi-Fi and VPN
+    (`a{ss}`) credentials in a native Motif dialog without blocking the UI loop.
+  - Export `/org/ckcore/bluez/agent` (`org.bluez.Agent1`, registered as
+    `KeyboardDisplay` default agent) with non-blocking Motif numeric-comparison
+    (`RequestConfirmation`), PIN/passkey entry (`RequestPinCode` /
+    `RequestPasskey`), display code, and service authorization modals alongside
+    **Scan Devices** (`StartDiscovery` / `StopDiscovery`), **Pair**, **Trust /
+    Untrust**, and **Forget** (`RemoveDevice`).
+  - Surface PipeWire/PulseAudio default output & microphone levels and
+    `org.mpris.MediaPlayer2.Player` track metadata with **Prev**, **Play /
+    Pause**, **Next**, and **Audio & Mic Mixer...** controls on the *Overview*
+    tab.
+- Add `libpulse-dev` (`-lpulse`) to `Makefile`, `.github/workflows/build.yml`,
+  and `docs/build.md`, and add `tests/ck_mixer_pulse_test.c` to `make check`.
+
 ## 2026-11-18
 
 - Add **`ck-polkit-agent`**, a native CK Core Motif ABI 9 PolicyKit

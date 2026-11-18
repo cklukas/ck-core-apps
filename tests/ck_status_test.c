@@ -1,7 +1,8 @@
 /*
  * ck_status_test.c - Unit & session D-Bus tests for ck-status hardware collectors,
- *                    unread Switch lamp sync, org.freedesktop.Notifications, and
- *                    StatusNotifierWatcher / StatusNotifierItem ARGB32 + Activate.
+ *                    unread Switch lamp sync, org.freedesktop.Notifications,
+ *                    StatusNotifierWatcher, NetworkManager SecretAgent, and
+ *                    org.bluez.Agent1 pairing confirmation/PIN round-trips.
  */
 
 #define _GNU_SOURCE
@@ -29,6 +30,34 @@ static void test_toast_cb(const CkNotification *n, void *ud) {
     g_toasts++;
 }
 
+static int g_secret_prompts = 0;
+static CkSecretRequest g_last_secret_req;
+static void test_secret_prompt_cb(const CkSecretRequest *req, void *ud) {
+    (void)ud;
+    g_secret_prompts++;
+    g_last_secret_req = *req;
+    if (req->is_vpn) {
+        ck_status_dbus_secret_reply(true, "vpn-otp-9988");
+    } else {
+        ck_status_dbus_secret_reply(true, "wpa2-super-secret");
+    }
+}
+
+static int g_bt_prompts = 0;
+static CkBtAgentRequest g_last_bt_req;
+static void test_bt_prompt_cb(const CkBtAgentRequest *req, void *ud) {
+    (void)ud;
+    g_bt_prompts++;
+    g_last_bt_req = *req;
+    if (req->type == CK_BT_AGENT_CONFIRM_PASSKEY) {
+        ck_status_dbus_bt_agent_reply(req->passkey == 482915U, NULL);
+    } else if (req->type == CK_BT_AGENT_REQ_PINCODE) {
+        ck_status_dbus_bt_agent_reply(true, "7391");
+    } else {
+        ck_status_dbus_bt_agent_reply(true, NULL);
+    }
+}
+
 int main(void) {
     const char *tmp_base = getenv("TMPDIR");
     if (!tmp_base || !tmp_base[0]) tmp_base = "/var/tmp";
@@ -47,7 +76,7 @@ int main(void) {
     snprintf(net_stat, sizeof(net_stat), "%s/statistics", net_wl);
     snprintf(proc_w, sizeof(proc_w), "%s/wireless", work);
 
-    char cmd[1400];
+    char cmd[4200];
     snprintf(cmd, sizeof(cmd), "mkdir -p '%s' '%s' '%s' '%s' '%s' '%s/bluetooth/hci0'",
              home, ps_bat, ps_ac, net_wl_w, net_stat, sysfs);
     assert(system(cmd) == 0);
@@ -84,6 +113,8 @@ int main(void) {
     setenv("CK_STATUS_SYSFS_ROOT", sysfs, 1);
     setenv("CK_STATUS_PROC_NET_WIRELESS", proc_w, 1);
     setenv("CK_STATUS_UPDATES_FILE", upd_file, 1);
+    setenv("CK_STATUS_NO_AUDIO", "1", 1);
+    setenv("CK_STATUS_SYSTEM_BUS", "session", 1);
 
     CkStatusModel model = {0};
     ck_status_hw_poll(&model);
@@ -117,7 +148,6 @@ int main(void) {
     assert(model.unread_count == 1);
     assert(stat(unread_file, &st) == 0 && st.st_size > 0);
 
-    /* Replace existing notification ID */
     uint32_t id1b = ck_status_model_add_notification(&model, id1, "Mail", "2 New Messages", "Updated summary", 1, 3000);
     assert(id1b == id1);
     assert(model.notif_count == 1);
@@ -129,11 +159,11 @@ int main(void) {
 
     /* Live D-Bus round-trip if DBUS_SESSION_BUS_ADDRESS is active */
     if (getenv("DBUS_SESSION_BUS_ADDRESS")) {
+        ck_status_dbus_set_agent_callbacks(test_secret_prompt_cb, NULL, test_bt_prompt_cb, NULL);
         assert(ck_status_dbus_init(&model, test_toast_cb, NULL, NULL));
 
         pid_t child = fork();
         if (child == 0) {
-            /* Child: send Notify() AND act as a StatusNotifierItem client */
             DBusError err;
             dbus_error_init(&err);
             DBusConnection *c = dbus_bus_get_private(DBUS_BUS_SESSION, &err);
@@ -167,7 +197,77 @@ int main(void) {
             dbus_message_unref(r);
             dbus_message_unref(m);
 
-            /* 2) Register StatusNotifierItem and answer GetAll + Activate */
+            /* 2) Test NetworkManager SecretAgent.GetSecrets for VPN (a{ss}) */
+            DBusMessage *ms = dbus_message_new_method_call(
+                "org.ckcore.Status",
+                "/org/freedesktop/NetworkManager/SecretAgent",
+                "org.freedesktop.NetworkManager.SecretAgent",
+                "GetSecrets"
+            );
+            DBusMessageIter sit, cdict, cent, pdict, pent, pvar, harr;
+            dbus_message_iter_init_append(ms, &sit);
+            dbus_message_iter_open_container(&sit, DBUS_TYPE_ARRAY, "{sa{sv}}", &cdict);
+            const char *s_conn = "connection", *k_id = "id", *v_id = "CorpVPN", *k_tp = "type", *v_tp = "vpn";
+            dbus_message_iter_open_container(&cdict, DBUS_TYPE_DICT_ENTRY, NULL, &cent);
+            dbus_message_iter_append_basic(&cent, DBUS_TYPE_STRING, &s_conn);
+            dbus_message_iter_open_container(&cent, DBUS_TYPE_ARRAY, "{sv}", &pdict);
+            dbus_message_iter_open_container(&pdict, DBUS_TYPE_DICT_ENTRY, NULL, &pent);
+            dbus_message_iter_append_basic(&pent, DBUS_TYPE_STRING, &k_id);
+            dbus_message_iter_open_container(&pent, DBUS_TYPE_VARIANT, "s", &pvar);
+            dbus_message_iter_append_basic(&pvar, DBUS_TYPE_STRING, &v_id);
+            dbus_message_iter_close_container(&pent, &pvar);
+            dbus_message_iter_close_container(&pdict, &pent);
+            dbus_message_iter_open_container(&pdict, DBUS_TYPE_DICT_ENTRY, NULL, &pent);
+            dbus_message_iter_append_basic(&pent, DBUS_TYPE_STRING, &k_tp);
+            dbus_message_iter_open_container(&pent, DBUS_TYPE_VARIANT, "s", &pvar);
+            dbus_message_iter_append_basic(&pvar, DBUS_TYPE_STRING, &v_tp);
+            dbus_message_iter_close_container(&pent, &pvar);
+            dbus_message_iter_close_container(&pdict, &pent);
+            dbus_message_iter_close_container(&cent, &pdict);
+            dbus_message_iter_close_container(&cdict, &cent);
+            dbus_message_iter_close_container(&sit, &cdict);
+            const char *cpath = "/org/freedesktop/NetworkManager/Settings/7";
+            const char *sname = "vpn";
+            const char *hint0 = "password";
+            dbus_uint32_t sflags = 1;
+            dbus_message_iter_append_basic(&sit, DBUS_TYPE_OBJECT_PATH, &cpath);
+            dbus_message_iter_append_basic(&sit, DBUS_TYPE_STRING, &sname);
+            dbus_message_iter_open_container(&sit, DBUS_TYPE_ARRAY, "s", &harr);
+            dbus_message_iter_append_basic(&harr, DBUS_TYPE_STRING, &hint0);
+            dbus_message_iter_close_container(&sit, &harr);
+            dbus_message_iter_append_basic(&sit, DBUS_TYPE_UINT32, &sflags);
+            DBusMessage *rs = dbus_connection_send_with_reply_and_block(c, ms, 1000, &err);
+            assert(rs != NULL);
+            dbus_message_unref(rs);
+            dbus_message_unref(ms);
+
+            /* 3) Test BlueZ Agent1 RequestConfirmation + RequestPinCode */
+            DBusMessage *mb1 = dbus_message_new_method_call(
+                "org.ckcore.Status", "/org/ckcore/bluez/agent",
+                "org.bluez.Agent1", "RequestConfirmation"
+            );
+            const char *bdev = "/org/bluez/hci0/dev_AA_BB_CC_11_22_33";
+            dbus_uint32_t passkey = 482915U;
+            dbus_message_append_args(mb1, DBUS_TYPE_OBJECT_PATH, &bdev, DBUS_TYPE_UINT32, &passkey, DBUS_TYPE_INVALID);
+            DBusMessage *rb1 = dbus_connection_send_with_reply_and_block(c, mb1, 1000, &err);
+            assert(rb1 != NULL);
+            dbus_message_unref(rb1);
+            dbus_message_unref(mb1);
+
+            DBusMessage *mb2 = dbus_message_new_method_call(
+                "org.ckcore.Status", "/org/ckcore/bluez/agent",
+                "org.bluez.Agent1", "RequestPinCode"
+            );
+            dbus_message_append_args(mb2, DBUS_TYPE_OBJECT_PATH, &bdev, DBUS_TYPE_INVALID);
+            DBusMessage *rb2 = dbus_connection_send_with_reply_and_block(c, mb2, 1000, &err);
+            assert(rb2 != NULL);
+            const char *ret_pin = NULL;
+            assert(dbus_message_get_args(rb2, &err, DBUS_TYPE_STRING, &ret_pin, DBUS_TYPE_INVALID));
+            assert(ret_pin && strcmp(ret_pin, "7391") == 0);
+            dbus_message_unref(rb2);
+            dbus_message_unref(mb2);
+
+            /* 4) Register StatusNotifierItem and answer GetAll + Activate */
             DBusMessage *reg = dbus_message_new_method_call(
                 "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
                 "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem"
@@ -189,19 +289,19 @@ int main(void) {
                         dbus_message_iter_init_append(rp, &rit);
                         dbus_message_iter_open_container(&rit, DBUS_TYPE_ARRAY, "{sv}", &dict);
 
-                        const char *k_id = "Id", *v_id = "test-sni";
+                        const char *ki = "Id", *vi = "test-sni";
                         dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
-                        dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &k_id);
+                        dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &ki);
                         dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "s", &var);
-                        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v_id);
+                        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &vi);
                         dbus_message_iter_close_container(&ent, &var);
                         dbus_message_iter_close_container(&dict, &ent);
 
-                        const char *k_tt = "Title", *v_tt = "Sync Agent";
+                        const char *kt = "Title", *vt = "Sync Agent";
                         dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
-                        dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &k_tt);
+                        dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &kt);
                         dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "s", &var);
-                        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v_tt);
+                        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &vt);
                         dbus_message_iter_close_container(&ent, &var);
                         dbus_message_iter_close_container(&dict, &ent);
 
@@ -249,11 +349,15 @@ int main(void) {
             _exit(activated ? 0 : 2);
         }
 
-        for (int i = 0; i < 40 && model.sni_count == 0; ++i) {
+        for (int i = 0; i < 60 && model.sni_count == 0; ++i) {
             ck_status_dbus_step();
             usleep(20000);
         }
         assert(g_toasts >= 1);
+        assert(g_secret_prompts == 1);
+        assert(strcmp(g_last_secret_req.conn_id, "CorpVPN") == 0);
+        assert(g_last_secret_req.is_vpn == true);
+        assert(g_bt_prompts == 2);
         assert(model.sni_count == 1);
         assert(strcmp(model.sni_items[0].title, "Sync Agent") == 0);
         assert(model.sni_items[0].icon_w == 4 && model.sni_items[0].icon_h == 4);
@@ -265,7 +369,6 @@ int main(void) {
         waitpid(child, &wstatus, 0);
         assert(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
 
-        /* Drain NameOwnerChanged after child disconnects */
         for (int i = 0; i < 20 && model.sni_count > 0; ++i) {
             ck_status_dbus_step();
             usleep(15000);
@@ -276,6 +379,6 @@ int main(void) {
 
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", work);
     assert(system(cmd) == 0);
-    printf("ck-status model & D-Bus tests passed\n");
+    printf("ck-status model, SecretAgent, BlueZ Agent1 & D-Bus tests passed\n");
     return 0;
 }

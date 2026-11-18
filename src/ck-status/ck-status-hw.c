@@ -1,6 +1,7 @@
 /*
- * ck-status-hw.c - Power/Battery, Wi-Fi/Network, Bluetooth & unread-lamp file
- *                  collectors and D-Bus system controls for ck-status.
+ * ck-status-hw.c - Power/Battery, Wi-Fi/VPN (NetworkManager), Bluetooth (BlueZ),
+ *                  MPRIS media player, PipeWire/PulseAudio quick summary &
+ *                  unread-lamp collectors and D-Bus controls for ck-status.
  */
 
 #define _GNU_SOURCE
@@ -15,6 +16,7 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <pulse/pulseaudio.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,7 +59,10 @@ static void safe_copy(char *dst, size_t dst_sz, const char *src) {
         dst[0] = '\0';
         return;
     }
-    snprintf(dst, dst_sz, "%s", src);
+    size_t len = strlen(src);
+    if (len >= dst_sz) len = dst_sz - 1;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
 }
 
 /* -------------------------------------------------------------------------
@@ -189,7 +194,6 @@ static void poll_battery(CkBatteryState *bat) {
     if (bat->capacity_pct > 100) bat->capacity_pct = 100;
 
     if (total_power_now > 0) {
-        /* sysfs power_now is in microwatts */
         bat->power_mw = (int)(total_power_now / 1000LL);
         if (bat->discharging && total_energy_now > 0) {
             bat->minutes_remaining = (int)((total_energy_now * 60LL) / total_power_now);
@@ -200,7 +204,7 @@ static void poll_battery(CkBatteryState *bat) {
 }
 
 /* -------------------------------------------------------------------------
- * 2. Network & Wi-Fi (NetworkManager D-Bus + /sys/class/net + /proc/net/wireless)
+ * 2. Network, Wi-Fi & VPN (NetworkManager D-Bus + /sys/class/net)
  * ------------------------------------------------------------------------- */
 static DBusBusType hw_dbus_type(void) {
     const char *env = getenv("CK_STATUS_SYSTEM_BUS");
@@ -261,6 +265,231 @@ static bool dbus_set_bool_prop(DBusConnection *conn, const char *dest, const cha
     return true;
 }
 
+typedef struct {
+    char ssid[64];
+    char conn_path[128];
+} SavedWifiEntry;
+
+static void poll_nm_settings_and_active(
+    DBusConnection *conn,
+    CkNetState *net,
+    SavedWifiEntry *saved_wifi,
+    int *saved_wifi_count,
+    int max_saved_wifi
+) {
+    *saved_wifi_count = 0;
+
+    /* 1. ListConnections on /org/freedesktop/NetworkManager/Settings */
+    DBusMessage *m_list = dbus_message_new_method_call(
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager/Settings",
+        "org.freedesktop.NetworkManager.Settings",
+        "ListConnections"
+    );
+    if (m_list) {
+        DBusError err;
+        dbus_error_init(&err);
+        DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, m_list, 350, &err);
+        dbus_message_unref(m_list);
+        if (rep) {
+            DBusMessageIter it, carr;
+            if (dbus_message_iter_init(rep, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
+                dbus_message_iter_recurse(&it, &carr);
+                while (dbus_message_iter_get_arg_type(&carr) == DBUS_TYPE_OBJECT_PATH) {
+                    const char *cpath = NULL;
+                    dbus_message_iter_get_basic(&carr, &cpath);
+                    if (cpath && cpath[0]) {
+                        DBusMessage *mg = dbus_message_new_method_call(
+                            "org.freedesktop.NetworkManager", cpath,
+                            "org.freedesktop.NetworkManager.Settings.Connection", "GetSettings"
+                        );
+                        if (mg) {
+                            DBusError e2;
+                            dbus_error_init(&e2);
+                            DBusMessage *rg = dbus_connection_send_with_reply_and_block(conn, mg, 250, &e2);
+                            dbus_message_unref(mg);
+                            if (rg) {
+                                char cid[96] = {0}, ctype[32] = {0}, wssid[64] = {0};
+                                DBusMessageIter rroot, sdict;
+                                if (dbus_message_iter_init(rg, &rroot) &&
+                                    dbus_message_iter_get_arg_type(&rroot) == DBUS_TYPE_ARRAY) {
+                                    dbus_message_iter_recurse(&rroot, &sdict);
+                                    while (dbus_message_iter_get_arg_type(&sdict) == DBUS_TYPE_DICT_ENTRY) {
+                                        DBusMessageIter skv, pdict;
+                                        const char *sname = NULL;
+                                        dbus_message_iter_recurse(&sdict, &skv);
+                                        dbus_message_iter_get_basic(&skv, &sname);
+                                        dbus_message_iter_next(&skv);
+                                        if (sname && dbus_message_iter_get_arg_type(&skv) == DBUS_TYPE_ARRAY) {
+                                            dbus_message_iter_recurse(&skv, &pdict);
+                                            while (dbus_message_iter_get_arg_type(&pdict) == DBUS_TYPE_DICT_ENTRY) {
+                                                DBusMessageIter pkv, pvar;
+                                                const char *pk = NULL;
+                                                dbus_message_iter_recurse(&pdict, &pkv);
+                                                dbus_message_iter_get_basic(&pkv, &pk);
+                                                dbus_message_iter_next(&pkv);
+                                                if (dbus_message_iter_get_arg_type(&pkv) == DBUS_TYPE_VARIANT) {
+                                                    dbus_message_iter_recurse(&pkv, &pvar);
+                                                    int vt = dbus_message_iter_get_arg_type(&pvar);
+                                                    if (strcmp(sname, "connection") == 0) {
+                                                        if (pk && strcmp(pk, "id") == 0 && vt == DBUS_TYPE_STRING) {
+                                                            const char *s = NULL;
+                                                            dbus_message_iter_get_basic(&pvar, &s);
+                                                            safe_copy(cid, sizeof(cid), s);
+                                                        } else if (pk && strcmp(pk, "type") == 0 && vt == DBUS_TYPE_STRING) {
+                                                            const char *s = NULL;
+                                                            dbus_message_iter_get_basic(&pvar, &s);
+                                                            safe_copy(ctype, sizeof(ctype), s);
+                                                        }
+                                                    } else if (strcmp(sname, "802-11-wireless") == 0) {
+                                                        if (pk && strcmp(pk, "ssid") == 0 && vt == DBUS_TYPE_ARRAY) {
+                                                            DBusMessageIter ba;
+                                                            dbus_message_iter_recurse(&pvar, &ba);
+                                                            if (dbus_message_iter_get_arg_type(&ba) == DBUS_TYPE_BYTE) {
+                                                                const unsigned char *bytes = NULL;
+                                                                int nbytes = 0;
+                                                                dbus_message_iter_get_fixed_array(&ba, &bytes, &nbytes);
+                                                                if (bytes && nbytes > 0) {
+                                                                    size_t cp = (size_t)nbytes < sizeof(wssid) - 1 ? (size_t)nbytes : sizeof(wssid) - 1;
+                                                                    memcpy(wssid, bytes, cp);
+                                                                    wssid[cp] = '\0';
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                dbus_message_iter_next(&pdict);
+                                            }
+                                        }
+                                        dbus_message_iter_next(&sdict);
+                                    }
+                                }
+                                dbus_message_unref(rg);
+
+                                if (strcmp(ctype, "802-11-wireless") == 0 && wssid[0] &&
+                                    *saved_wifi_count < max_saved_wifi) {
+                                    safe_copy(saved_wifi[*saved_wifi_count].ssid,
+                                              sizeof(saved_wifi[*saved_wifi_count].ssid), wssid);
+                                    safe_copy(saved_wifi[*saved_wifi_count].conn_path,
+                                              sizeof(saved_wifi[*saved_wifi_count].conn_path), cpath);
+                                    (*saved_wifi_count)++;
+                                } else if ((strcmp(ctype, "vpn") == 0 || strcmp(ctype, "wireguard") == 0) &&
+                                           net->vpn_count < CK_STATUS_MAX_VPNS) {
+                                    CkVpnProfile *vp = &net->vpns[net->vpn_count++];
+                                    memset(vp, 0, sizeof(*vp));
+                                    safe_copy(vp->id, sizeof(vp->id), cid[0] ? cid : cpath);
+                                    safe_copy(vp->type, sizeof(vp->type), ctype);
+                                    safe_copy(vp->conn_path, sizeof(vp->conn_path), cpath);
+                                }
+                            } else {
+                                dbus_error_free(&e2);
+                            }
+                        }
+                    }
+                    dbus_message_iter_next(&carr);
+                }
+            }
+            dbus_message_unref(rep);
+        } else {
+            dbus_error_free(&err);
+        }
+    }
+
+    /* 2. Query ActiveConnections on /org/freedesktop/NetworkManager */
+    DBusMessage *m_act = dbus_message_new_method_call(
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.DBus.Properties",
+        "Get"
+    );
+    if (m_act) {
+        const char *nm_if = "org.freedesktop.NetworkManager";
+        const char *ac_prop = "ActiveConnections";
+        dbus_message_append_args(m_act, DBUS_TYPE_STRING, &nm_if, DBUS_TYPE_STRING, &ac_prop, DBUS_TYPE_INVALID);
+        DBusError err;
+        dbus_error_init(&err);
+        DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, m_act, 300, &err);
+        dbus_message_unref(m_act);
+        if (rep) {
+            DBusMessageIter it, var, arr;
+            if (dbus_message_iter_init(rep, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+                dbus_message_iter_recurse(&it, &var);
+                if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_ARRAY) {
+                    dbus_message_iter_recurse(&var, &arr);
+                    while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_OBJECT_PATH) {
+                        const char *apath = NULL;
+                        dbus_message_iter_get_basic(&arr, &apath);
+                        if (apath && apath[0]) {
+                            DBusMessage *ma = dbus_message_new_method_call(
+                                "org.freedesktop.NetworkManager", apath,
+                                "org.freedesktop.DBus.Properties", "GetAll"
+                            );
+                            const char *ac_if = "org.freedesktop.NetworkManager.Connection.Active";
+                            dbus_message_append_args(ma, DBUS_TYPE_STRING, &ac_if, DBUS_TYPE_INVALID);
+                            DBusError e2;
+                            dbus_error_init(&e2);
+                            DBusMessage *ra = dbus_connection_send_with_reply_and_block(conn, ma, 250, &e2);
+                            dbus_message_unref(ma);
+                            if (ra) {
+                                char cpath[128] = {0}, ctype[32] = {0};
+                                uint32_t state = 0;
+                                DBusMessageIter ri, rdict;
+                                if (dbus_message_iter_init(ra, &ri) &&
+                                    dbus_message_iter_get_arg_type(&ri) == DBUS_TYPE_ARRAY) {
+                                    dbus_message_iter_recurse(&ri, &rdict);
+                                    while (dbus_message_iter_get_arg_type(&rdict) == DBUS_TYPE_DICT_ENTRY) {
+                                        DBusMessageIter kv, vv;
+                                        const char *k = NULL;
+                                        dbus_message_iter_recurse(&rdict, &kv);
+                                        dbus_message_iter_get_basic(&kv, &k);
+                                        dbus_message_iter_next(&kv);
+                                        if (dbus_message_iter_get_arg_type(&kv) == DBUS_TYPE_VARIANT) {
+                                            dbus_message_iter_recurse(&kv, &vv);
+                                            int vt = dbus_message_iter_get_arg_type(&vv);
+                                            if (k && strcmp(k, "Connection") == 0 && vt == DBUS_TYPE_OBJECT_PATH) {
+                                                const char *s = NULL;
+                                                dbus_message_iter_get_basic(&vv, &s);
+                                                safe_copy(cpath, sizeof(cpath), s);
+                                            } else if (k && strcmp(k, "Type") == 0 && vt == DBUS_TYPE_STRING) {
+                                                const char *s = NULL;
+                                                dbus_message_iter_get_basic(&vv, &s);
+                                                safe_copy(ctype, sizeof(ctype), s);
+                                            } else if (k && strcmp(k, "State") == 0 && vt == DBUS_TYPE_UINT32) {
+                                                dbus_message_iter_get_basic(&vv, &state);
+                                            }
+                                        }
+                                        dbus_message_iter_next(&rdict);
+                                    }
+                                }
+                                dbus_message_unref(ra);
+
+                                if (state == 1 || state == 2) {
+                                    if (strcmp(ctype, "802-11-wireless") == 0 && !net->active_wifi_conn_path[0]) {
+                                        safe_copy(net->active_wifi_conn_path, sizeof(net->active_wifi_conn_path), apath);
+                                    }
+                                    for (int v = 0; v < net->vpn_count; ++v) {
+                                        if (strcmp(net->vpns[v].conn_path, cpath) == 0) {
+                                            net->vpns[v].active = true;
+                                            safe_copy(net->vpns[v].active_conn_path,
+                                                      sizeof(net->vpns[v].active_conn_path), apath);
+                                        }
+                                    }
+                                }
+                            } else {
+                                dbus_error_free(&e2);
+                            }
+                        }
+                        dbus_message_iter_next(&arr);
+                    }
+                }
+            }
+            dbus_message_unref(rep);
+        } else {
+            dbus_error_free(&err);
+        }
+    }
+}
+
 static void poll_nm_wifi(CkNetState *net) {
     DBusError err;
     dbus_error_init(&err);
@@ -280,7 +509,10 @@ static void poll_nm_wifi(CkNetState *net) {
     net->nm_available = true;
     net->wifi_enabled = w_en;
 
-    /* Enumerate devices for wireless APs */
+    SavedWifiEntry saved_wifi[64];
+    int saved_wifi_count = 0;
+    poll_nm_settings_and_active(conn, net, saved_wifi, &saved_wifi_count, 64);
+
     DBusMessage *m_devs = dbus_message_new_method_call(
         "org.freedesktop.NetworkManager",
         "/org/freedesktop/NetworkManager",
@@ -297,7 +529,6 @@ static void poll_nm_wifi(CkNetState *net) {
                 while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_OBJECT_PATH) {
                     const char *dev_path = NULL;
                     dbus_message_iter_get_basic(&arr, &dev_path);
-                    /* Check if device has Wireless interface with AccessPoints */
                     DBusMessage *m_aps = dbus_message_new_method_call(
                         "org.freedesktop.NetworkManager", dev_path,
                         "org.freedesktop.NetworkManager.Device.Wireless", "GetAllAccessPoints"
@@ -309,7 +540,9 @@ static void poll_nm_wifi(CkNetState *net) {
                         dbus_message_unref(m_aps);
                         if (r_aps) {
                             net->wifi_present = true;
-                            /* Query ActiveAccessPoint */
+                            if (!net->wifi_device_path[0]) {
+                                safe_copy(net->wifi_device_path, sizeof(net->wifi_device_path), dev_path);
+                            }
                             char active_ap[128] = {0};
                             DBusMessage *m_act = dbus_message_new_method_call(
                                 "org.freedesktop.NetworkManager", dev_path,
@@ -346,7 +579,6 @@ static void poll_nm_wifi(CkNetState *net) {
                                        net->ap_count < CK_STATUS_MAX_WIFI_APS) {
                                     const char *ap_path = NULL;
                                     dbus_message_iter_get_basic(&ap_arr, &ap_path);
-                                    /* Read Ssid & Strength */
                                     DBusMessage *m_all = dbus_message_new_method_call(
                                         "org.freedesktop.NetworkManager", ap_path,
                                         "org.freedesktop.DBus.Properties", "GetAll"
@@ -360,7 +592,10 @@ static void poll_nm_wifi(CkNetState *net) {
                                     if (r_all) {
                                         CkWifiAp ap = {0};
                                         safe_copy(ap.ap_dbus_path, sizeof(ap.ap_dbus_path), ap_path);
+                                        safe_copy(ap.device_dbus_path, sizeof(ap.device_dbus_path), dev_path);
                                         ap.in_use = (active_ap[0] && strcmp(active_ap, ap_path) == 0);
+
+                                        uint32_t flags = 0, wpa_flags = 0, rsn_flags = 0;
                                         DBusMessageIter idict, ient;
                                         if (dbus_message_iter_init(r_all, &idict) &&
                                             dbus_message_iter_get_arg_type(&idict) == DBUS_TYPE_ARRAY) {
@@ -372,13 +607,12 @@ static void poll_nm_wifi(CkNetState *net) {
                                                 dbus_message_iter_get_basic(&kv, &k);
                                                 dbus_message_iter_next(&kv);
                                                 dbus_message_iter_recurse(&kv, &vv);
-                                                if (k && strcmp(k, "Strength") == 0 &&
-                                                    dbus_message_iter_get_arg_type(&vv) == DBUS_TYPE_BYTE) {
+                                                int vt = dbus_message_iter_get_arg_type(&vv);
+                                                if (k && strcmp(k, "Strength") == 0 && vt == DBUS_TYPE_BYTE) {
                                                     unsigned char st = 0;
                                                     dbus_message_iter_get_basic(&vv, &st);
                                                     ap.signal_pct = (int)st;
-                                                } else if (k && strcmp(k, "Ssid") == 0 &&
-                                                           dbus_message_iter_get_arg_type(&vv) == DBUS_TYPE_ARRAY) {
+                                                } else if (k && strcmp(k, "Ssid") == 0 && vt == DBUS_TYPE_ARRAY) {
                                                     DBusMessageIter ba;
                                                     dbus_message_iter_recurse(&vv, &ba);
                                                     int n_bytes = 0;
@@ -389,18 +623,59 @@ static void poll_nm_wifi(CkNetState *net) {
                                                         memcpy(ap.ssid, bytes, cp);
                                                         ap.ssid[cp] = '\0';
                                                     }
-                                                } else if (k && (strcmp(k, "WpaFlags") == 0 || strcmp(k, "RsnFlags") == 0) &&
-                                                           dbus_message_iter_get_arg_type(&vv) == DBUS_TYPE_UINT32) {
-                                                    dbus_uint32_t fl = 0;
-                                                    dbus_message_iter_get_basic(&vv, &fl);
-                                                    if (fl != 0) ap.secured = true;
+                                                } else if (k && strcmp(k, "Flags") == 0 && vt == DBUS_TYPE_UINT32) {
+                                                    dbus_message_iter_get_basic(&vv, &flags);
+                                                } else if (k && strcmp(k, "WpaFlags") == 0 && vt == DBUS_TYPE_UINT32) {
+                                                    dbus_message_iter_get_basic(&vv, &wpa_flags);
+                                                } else if (k && strcmp(k, "RsnFlags") == 0 && vt == DBUS_TYPE_UINT32) {
+                                                    dbus_message_iter_get_basic(&vv, &rsn_flags);
                                                 }
                                                 dbus_message_iter_next(&ient);
                                             }
                                         }
                                         dbus_message_unref(r_all);
+
+                                        uint32_t sec_union = wpa_flags | rsn_flags;
+                                        if ((sec_union & 0x200U) != 0) {
+                                            ap.secured = true;
+                                            ap.security = CK_WIFI_SEC_WPA_EAP;
+                                        } else if (sec_union != 0 || (flags & 0x1U) != 0) {
+                                            ap.secured = true;
+                                            ap.security = CK_WIFI_SEC_WPA_PSK;
+                                            ap.rsn_sae = ((rsn_flags & 0x400U) != 0 && (sec_union & 0x100U) == 0);
+                                        } else {
+                                            ap.secured = false;
+                                            ap.security = CK_WIFI_SEC_OPEN;
+                                        }
+
+                                        for (int s = 0; s < saved_wifi_count; ++s) {
+                                            if (strcmp(saved_wifi[s].ssid, ap.ssid) == 0) {
+                                                ap.saved = true;
+                                                safe_copy(ap.saved_conn_path, sizeof(ap.saved_conn_path),
+                                                          saved_wifi[s].conn_path);
+                                                break;
+                                            }
+                                        }
+
                                         if (ap.ssid[0]) {
-                                            net->aps[net->ap_count++] = ap;
+                                            /* Deduplicate BSSIDs sharing SSID + security */
+                                            int existing = -1;
+                                            for (int e = 0; e < net->ap_count; ++e) {
+                                                if (strcmp(net->aps[e].ssid, ap.ssid) == 0 &&
+                                                    net->aps[e].security == ap.security) {
+                                                    existing = e;
+                                                    break;
+                                                }
+                                            }
+                                            if (existing >= 0) {
+                                                if (ap.in_use || (!net->aps[existing].in_use &&
+                                                                  ap.signal_pct > net->aps[existing].signal_pct)) {
+                                                    net->aps[existing] = ap;
+                                                }
+                                            } else {
+                                                net->aps[net->ap_count++] = ap;
+                                            }
+
                                             if (ap.in_use) {
                                                 safe_copy(net->ssid, sizeof(net->ssid), ap.ssid);
                                                 net->signal_pct = ap.signal_pct;
@@ -469,7 +744,6 @@ static void poll_network(CkNetState *net) {
         closedir(d);
     }
 
-    /* Fallback signal strength from /proc/net/wireless if present */
     const char *proc_w = getenv("CK_STATUS_PROC_NET_WIRELESS");
     if (!proc_w || !proc_w[0]) proc_w = "/proc/net/wireless";
     FILE *wf = fopen(proc_w, "r");
@@ -496,10 +770,8 @@ static void poll_network(CkNetState *net) {
         fclose(wf);
     }
 
-    /* Enrich with NetworkManager D-Bus if running */
     poll_nm_wifi(net);
 
-    /* Collect IPv4 / IPv6 addresses via getifaddrs() */
     struct ifaddrs *ifa = NULL;
     if (getifaddrs(&ifa) == 0 && ifa) {
         for (struct ifaddrs *p = ifa; p != NULL; p = p->ifa_next) {
@@ -545,6 +817,228 @@ bool ck_status_net_set_wifi_enabled(CkStatusModel *model, bool enabled) {
     dbus_connection_unref(conn);
     if (ok) model->net.wifi_enabled = enabled;
     return ok;
+}
+
+static void dict_add_str(DBusMessageIter *dict, const char *key, const char *val) {
+    DBusMessageIter ent, var;
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
+    dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "s", &var);
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &val);
+    dbus_message_iter_close_container(&ent, &var);
+    dbus_message_iter_close_container(dict, &ent);
+}
+
+static void dict_add_bool(DBusMessageIter *dict, const char *key, bool val) {
+    DBusMessageIter ent, var;
+    dbus_bool_t b = val ? TRUE : FALSE;
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
+    dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "b", &var);
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &b);
+    dbus_message_iter_close_container(&ent, &var);
+    dbus_message_iter_close_container(dict, &ent);
+}
+
+static void dict_add_bytes(DBusMessageIter *dict, const char *key, const unsigned char *bytes, int len) {
+    DBusMessageIter ent, var, arr;
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
+    dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "ay", &var);
+    dbus_message_iter_open_container(&var, DBUS_TYPE_ARRAY, "y", &arr);
+    dbus_message_iter_append_fixed_array(&arr, DBUS_TYPE_BYTE, &bytes, len);
+    dbus_message_iter_close_container(&var, &arr);
+    dbus_message_iter_close_container(&ent, &var);
+    dbus_message_iter_close_container(dict, &ent);
+}
+
+static void dict_add_str_list1(DBusMessageIter *dict, const char *key, const char *item0) {
+    DBusMessageIter ent, var, arr;
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
+    dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "as", &var);
+    dbus_message_iter_open_container(&var, DBUS_TYPE_ARRAY, "s", &arr);
+    dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &item0);
+    dbus_message_iter_close_container(&var, &arr);
+    dbus_message_iter_close_container(&ent, &var);
+    dbus_message_iter_close_container(dict, &ent);
+}
+
+/* Sent asynchronously so SecretAgent.GetSecrets callbacks never deadlock */
+bool ck_status_net_activate_saved(const char *conn_path, const char *device_path, const char *specific_obj) {
+    if (!conn_path || !conn_path[0]) return false;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(hw_dbus_type(), &err);
+    if (!conn) {
+        dbus_error_free(&err);
+        return false;
+    }
+    const char *dev = (device_path && device_path[0]) ? device_path : "/";
+    const char *spec = (specific_obj && specific_obj[0]) ? specific_obj : "/";
+    DBusMessage *m = dbus_message_new_method_call(
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager",
+        "ActivateConnection"
+    );
+    if (!m) {
+        dbus_connection_unref(conn);
+        return false;
+    }
+    dbus_message_append_args(
+        m,
+        DBUS_TYPE_OBJECT_PATH, &conn_path,
+        DBUS_TYPE_OBJECT_PATH, &dev,
+        DBUS_TYPE_OBJECT_PATH, &spec,
+        DBUS_TYPE_INVALID
+    );
+    dbus_bool_t ok = dbus_connection_send(conn, m, NULL);
+    dbus_connection_flush(conn);
+    dbus_message_unref(m);
+    dbus_connection_unref(conn);
+    return ok != FALSE;
+}
+
+bool ck_status_net_deactivate_active(const char *active_conn_path) {
+    if (!active_conn_path || !active_conn_path[0]) return false;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(hw_dbus_type(), &err);
+    if (!conn) {
+        dbus_error_free(&err);
+        return false;
+    }
+    DBusMessage *m = dbus_message_new_method_call(
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager",
+        "DeactivateConnection"
+    );
+    if (!m) {
+        dbus_connection_unref(conn);
+        return false;
+    }
+    dbus_message_append_args(m, DBUS_TYPE_OBJECT_PATH, &active_conn_path, DBUS_TYPE_INVALID);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, m, 800, &err);
+    dbus_message_unref(m);
+    if (!rep) {
+        dbus_error_free(&err);
+        dbus_connection_unref(conn);
+        return false;
+    }
+    dbus_message_unref(rep);
+    dbus_connection_unref(conn);
+    return true;
+}
+
+bool ck_status_net_add_and_activate_wifi(const CkWifiOnboardingReq *req) {
+    if (!req || !req->ssid[0]) return false;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(hw_dbus_type(), &err);
+    if (!conn) {
+        dbus_error_free(&err);
+        return false;
+    }
+
+    DBusMessage *m = dbus_message_new_method_call(
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager",
+        "AddAndActivateConnection"
+    );
+    if (!m) {
+        dbus_connection_unref(conn);
+        return false;
+    }
+
+    DBusMessageIter root, outer, sec_ent, sec_dict;
+    dbus_message_iter_init_append(m, &root);
+    dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sa{sv}}", &outer);
+
+    /* Section 1: connection */
+    const char *s_conn = "connection";
+    dbus_message_iter_open_container(&outer, DBUS_TYPE_DICT_ENTRY, NULL, &sec_ent);
+    dbus_message_iter_append_basic(&sec_ent, DBUS_TYPE_STRING, &s_conn);
+    dbus_message_iter_open_container(&sec_ent, DBUS_TYPE_ARRAY, "{sv}", &sec_dict);
+    dict_add_str(&sec_dict, "id", req->ssid);
+    dict_add_str(&sec_dict, "type", "802-11-wireless");
+    dbus_message_iter_close_container(&sec_ent, &sec_dict);
+    dbus_message_iter_close_container(&outer, &sec_ent);
+
+    /* Section 2: 802-11-wireless */
+    const char *s_wifi = "802-11-wireless";
+    dbus_message_iter_open_container(&outer, DBUS_TYPE_DICT_ENTRY, NULL, &sec_ent);
+    dbus_message_iter_append_basic(&sec_ent, DBUS_TYPE_STRING, &s_wifi);
+    dbus_message_iter_open_container(&sec_ent, DBUS_TYPE_ARRAY, "{sv}", &sec_dict);
+    dict_add_bytes(&sec_dict, "ssid", (const unsigned char *)req->ssid, (int)strlen(req->ssid));
+    dict_add_str(&sec_dict, "mode", "infrastructure");
+    if (req->hidden) {
+        dict_add_bool(&sec_dict, "hidden", true);
+    }
+    dbus_message_iter_close_container(&sec_ent, &sec_dict);
+    dbus_message_iter_close_container(&outer, &sec_ent);
+
+    /* Section 3: 802-11-wireless-security & 802-1x */
+    if (req->security == CK_WIFI_SEC_WPA_PSK) {
+        const char *s_wsec = "802-11-wireless-security";
+        dbus_message_iter_open_container(&outer, DBUS_TYPE_DICT_ENTRY, NULL, &sec_ent);
+        dbus_message_iter_append_basic(&sec_ent, DBUS_TYPE_STRING, &s_wsec);
+        dbus_message_iter_open_container(&sec_ent, DBUS_TYPE_ARRAY, "{sv}", &sec_dict);
+        dict_add_str(&sec_dict, "key-mgmt", req->rsn_sae ? "sae" : "wpa-psk");
+        dict_add_str(&sec_dict, "psk", req->psk);
+        dbus_message_iter_close_container(&sec_ent, &sec_dict);
+        dbus_message_iter_close_container(&outer, &sec_ent);
+    } else if (req->security == CK_WIFI_SEC_WPA_EAP) {
+        const char *s_wsec = "802-11-wireless-security";
+        dbus_message_iter_open_container(&outer, DBUS_TYPE_DICT_ENTRY, NULL, &sec_ent);
+        dbus_message_iter_append_basic(&sec_ent, DBUS_TYPE_STRING, &s_wsec);
+        dbus_message_iter_open_container(&sec_ent, DBUS_TYPE_ARRAY, "{sv}", &sec_dict);
+        dict_add_str(&sec_dict, "key-mgmt", "wpa-eap");
+        dbus_message_iter_close_container(&sec_ent, &sec_dict);
+        dbus_message_iter_close_container(&outer, &sec_ent);
+
+        const char *s_1x = "802-1x";
+        const char *eap = req->eap_method[0] ? req->eap_method : "peap";
+        const char *p2 = req->phase2_auth[0] ? req->phase2_auth : "mschapv2";
+        dbus_message_iter_open_container(&outer, DBUS_TYPE_DICT_ENTRY, NULL, &sec_ent);
+        dbus_message_iter_append_basic(&sec_ent, DBUS_TYPE_STRING, &s_1x);
+        dbus_message_iter_open_container(&sec_ent, DBUS_TYPE_ARRAY, "{sv}", &sec_dict);
+        dict_add_str_list1(&sec_dict, "eap", eap);
+        dict_add_str(&sec_dict, "phase2-auth", p2);
+        dict_add_str(&sec_dict, "identity", req->identity);
+        if (req->anon_identity[0]) {
+            dict_add_str(&sec_dict, "anonymous-identity", req->anon_identity);
+        }
+        dict_add_str(&sec_dict, "password", req->password);
+        if (req->system_ca_certs) {
+            dict_add_bool(&sec_dict, "system-ca-certs", true);
+        } else if (req->ca_cert_path[0]) {
+            char uri[320];
+            if (strncmp(req->ca_cert_path, "file://", 7) == 0) {
+                snprintf(uri, sizeof(uri), "%s", req->ca_cert_path);
+            } else {
+                snprintf(uri, sizeof(uri), "file://%s", req->ca_cert_path);
+            }
+            dict_add_bytes(&sec_dict, "ca-cert", (const unsigned char *)uri, (int)strlen(uri) + 1);
+        }
+        dbus_message_iter_close_container(&sec_ent, &sec_dict);
+        dbus_message_iter_close_container(&outer, &sec_ent);
+    }
+
+    dbus_message_iter_close_container(&root, &outer);
+
+    const char *dev = req->device_path[0] ? req->device_path : "/";
+    const char *spec = (!req->hidden && req->ap_path[0]) ? req->ap_path : "/";
+    dbus_message_iter_append_basic(&root, DBUS_TYPE_OBJECT_PATH, &dev);
+    dbus_message_iter_append_basic(&root, DBUS_TYPE_OBJECT_PATH, &spec);
+
+    dbus_bool_t ok = dbus_connection_send(conn, m, NULL);
+    dbus_connection_flush(conn);
+    dbus_message_unref(m);
+    dbus_connection_unref(conn);
+    return ok != FALSE;
 }
 
 /* -------------------------------------------------------------------------
@@ -619,11 +1113,16 @@ static void poll_bluetooth(CkBtState *bt) {
                         dbus_message_iter_get_basic(&p_kv, &pk);
                         dbus_message_iter_next(&p_kv);
                         dbus_message_iter_recurse(&p_kv, &pv);
-                        if (pk && strcmp(pk, "Powered") == 0 && dbus_message_iter_get_arg_type(&pv) == DBUS_TYPE_BOOLEAN) {
+                        int vt = dbus_message_iter_get_arg_type(&pv);
+                        if (pk && strcmp(pk, "Powered") == 0 && vt == DBUS_TYPE_BOOLEAN) {
                             dbus_bool_t b = FALSE;
                             dbus_message_iter_get_basic(&pv, &b);
                             bt->powered = (b != FALSE);
-                        } else if (pk && strcmp(pk, "Alias") == 0 && dbus_message_iter_get_arg_type(&pv) == DBUS_TYPE_STRING) {
+                        } else if (pk && strcmp(pk, "Discovering") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+                            dbus_bool_t b = FALSE;
+                            dbus_message_iter_get_basic(&pv, &b);
+                            bt->discovering = (b != FALSE);
+                        } else if (pk && strcmp(pk, "Alias") == 0 && vt == DBUS_TYPE_STRING) {
                             const char *s = NULL;
                             dbus_message_iter_get_basic(&pv, &s);
                             safe_copy(bt->adapter_name, sizeof(bt->adapter_name), s);
@@ -641,27 +1140,36 @@ static void poll_bluetooth(CkBtState *bt) {
                         dbus_message_iter_get_basic(&p_kv, &pk);
                         dbus_message_iter_next(&p_kv);
                         dbus_message_iter_recurse(&p_kv, &pv);
+                        int vt = dbus_message_iter_get_arg_type(&pv);
                         if (pk && (strcmp(pk, "Alias") == 0 || (strcmp(pk, "Name") == 0 && dev.name[0] == '\0')) &&
-                            dbus_message_iter_get_arg_type(&pv) == DBUS_TYPE_STRING) {
+                            vt == DBUS_TYPE_STRING) {
                             const char *s = NULL;
                             dbus_message_iter_get_basic(&pv, &s);
                             safe_copy(dev.name, sizeof(dev.name), s);
-                        } else if (pk && strcmp(pk, "Address") == 0 && dbus_message_iter_get_arg_type(&pv) == DBUS_TYPE_STRING) {
+                        } else if (pk && strcmp(pk, "Address") == 0 && vt == DBUS_TYPE_STRING) {
                             const char *s = NULL;
                             dbus_message_iter_get_basic(&pv, &s);
                             safe_copy(dev.address, sizeof(dev.address), s);
-                        } else if (pk && strcmp(pk, "Icon") == 0 && dbus_message_iter_get_arg_type(&pv) == DBUS_TYPE_STRING) {
+                        } else if (pk && strcmp(pk, "Icon") == 0 && vt == DBUS_TYPE_STRING) {
                             const char *s = NULL;
                             dbus_message_iter_get_basic(&pv, &s);
                             safe_copy(dev.icon, sizeof(dev.icon), s);
-                        } else if (pk && strcmp(pk, "Connected") == 0 && dbus_message_iter_get_arg_type(&pv) == DBUS_TYPE_BOOLEAN) {
+                        } else if (pk && strcmp(pk, "Connected") == 0 && vt == DBUS_TYPE_BOOLEAN) {
                             dbus_bool_t b = FALSE;
                             dbus_message_iter_get_basic(&pv, &b);
                             dev.connected = (b != FALSE);
-                        } else if (pk && strcmp(pk, "Paired") == 0 && dbus_message_iter_get_arg_type(&pv) == DBUS_TYPE_BOOLEAN) {
+                        } else if (pk && strcmp(pk, "Paired") == 0 && vt == DBUS_TYPE_BOOLEAN) {
                             dbus_bool_t b = FALSE;
                             dbus_message_iter_get_basic(&pv, &b);
                             dev.paired = (b != FALSE);
+                        } else if (pk && strcmp(pk, "Trusted") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+                            dbus_bool_t b = FALSE;
+                            dbus_message_iter_get_basic(&pv, &b);
+                            dev.trusted = (b != FALSE);
+                        } else if (pk && strcmp(pk, "RSSI") == 0 && vt == DBUS_TYPE_INT16) {
+                            dbus_int16_t rssi = 0;
+                            dbus_message_iter_get_basic(&pv, &rssi);
+                            dev.rssi = rssi;
                         }
                         dbus_message_iter_next(&prop_arr);
                     }
@@ -692,6 +1200,38 @@ bool ck_status_bt_set_powered(CkStatusModel *model, bool powered) {
     return ok;
 }
 
+bool ck_status_bt_set_discovery(CkStatusModel *model, bool discovering) {
+    if (!model || !model->bt.adapter_path[0]) return false;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(hw_dbus_type(), &err);
+    if (!conn) {
+        dbus_error_free(&err);
+        return false;
+    }
+    DBusMessage *m = dbus_message_new_method_call(
+        "org.bluez",
+        model->bt.adapter_path,
+        "org.bluez.Adapter1",
+        discovering ? "StartDiscovery" : "StopDiscovery"
+    );
+    if (!m) {
+        dbus_connection_unref(conn);
+        return false;
+    }
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, m, 800, &err);
+    dbus_message_unref(m);
+    if (!rep) {
+        dbus_error_free(&err);
+        dbus_connection_unref(conn);
+        return false;
+    }
+    dbus_message_unref(rep);
+    dbus_connection_unref(conn);
+    model->bt.discovering = discovering;
+    return true;
+}
+
 bool ck_status_bt_set_device_connected(const char *device_dbus_path, bool connect) {
     if (!device_dbus_path || !device_dbus_path[0]) return false;
     DBusError err;
@@ -720,6 +1260,391 @@ bool ck_status_bt_set_device_connected(const char *device_dbus_path, bool connec
     return true;
 }
 
+bool ck_status_bt_set_device_trusted(const char *device_dbus_path, bool trusted) {
+    if (!device_dbus_path || !device_dbus_path[0]) return false;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(hw_dbus_type(), &err);
+    if (!conn) {
+        dbus_error_free(&err);
+        return false;
+    }
+    bool ok = dbus_set_bool_prop(conn, "org.bluez", device_dbus_path, "org.bluez.Device1", "Trusted", trusted);
+    dbus_connection_unref(conn);
+    return ok;
+}
+
+/* Sent asynchronously so BlueZ Agent1 RequestConfirmation/RequestPinCode never deadlocks */
+bool ck_status_bt_pair_device(const char *device_dbus_path) {
+    if (!device_dbus_path || !device_dbus_path[0]) return false;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(hw_dbus_type(), &err);
+    if (!conn) {
+        dbus_error_free(&err);
+        return false;
+    }
+    DBusMessage *m = dbus_message_new_method_call(
+        "org.bluez", device_dbus_path, "org.bluez.Device1", "Pair"
+    );
+    if (!m) {
+        dbus_connection_unref(conn);
+        return false;
+    }
+    dbus_bool_t ok = dbus_connection_send(conn, m, NULL);
+    dbus_connection_flush(conn);
+    dbus_message_unref(m);
+    dbus_connection_unref(conn);
+    return ok != FALSE;
+}
+
+bool ck_status_bt_remove_device(const char *adapter_path, const char *device_dbus_path) {
+    if (!adapter_path || !adapter_path[0] || !device_dbus_path || !device_dbus_path[0]) return false;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(hw_dbus_type(), &err);
+    if (!conn) {
+        dbus_error_free(&err);
+        return false;
+    }
+    DBusMessage *m = dbus_message_new_method_call(
+        "org.bluez", adapter_path, "org.bluez.Adapter1", "RemoveDevice"
+    );
+    if (!m) {
+        dbus_connection_unref(conn);
+        return false;
+    }
+    dbus_message_append_args(m, DBUS_TYPE_OBJECT_PATH, &device_dbus_path, DBUS_TYPE_INVALID);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, m, 1000, &err);
+    dbus_message_unref(m);
+    if (!rep) {
+        dbus_error_free(&err);
+        dbus_connection_unref(conn);
+        return false;
+    }
+    dbus_message_unref(rep);
+    dbus_connection_unref(conn);
+    return true;
+}
+
+/* -------------------------------------------------------------------------
+ * 4. MPRIS Media Transport & Quick PipeWire/PulseAudio Summary
+ * ------------------------------------------------------------------------- */
+static void poll_mpris(CkMprisState *mp) {
+    memset(mp, 0, sizeof(*mp));
+    if (!getenv("DBUS_SESSION_BUS_ADDRESS")) return;
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(DBUS_BUS_SESSION, &err);
+    if (!conn) {
+        dbus_error_free(&err);
+        return;
+    }
+
+    DBusMessage *ml = dbus_message_new_method_call(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames"
+    );
+    if (!ml) {
+        dbus_connection_unref(conn);
+        return;
+    }
+    DBusMessage *rl = dbus_connection_send_with_reply_and_block(conn, ml, 250, &err);
+    dbus_message_unref(ml);
+    if (!rl) {
+        dbus_error_free(&err);
+        dbus_connection_unref(conn);
+        return;
+    }
+
+    char found_bus[128] = {0};
+    DBusMessageIter it, narr;
+    if (dbus_message_iter_init(rl, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
+        dbus_message_iter_recurse(&it, &narr);
+        while (dbus_message_iter_get_arg_type(&narr) == DBUS_TYPE_STRING) {
+            const char *nm = NULL;
+            dbus_message_iter_get_basic(&narr, &nm);
+            if (nm && strncmp(nm, "org.mpris.MediaPlayer2.", 23) == 0) {
+                safe_copy(found_bus, sizeof(found_bus), nm);
+                break;
+            }
+            dbus_message_iter_next(&narr);
+        }
+    }
+    dbus_message_unref(rl);
+
+    if (!found_bus[0]) {
+        dbus_connection_unref(conn);
+        return;
+    }
+
+    mp->available = true;
+    safe_copy(mp->bus_name, sizeof(mp->bus_name), found_bus);
+    safe_copy(mp->identity, sizeof(mp->identity), found_bus + 23);
+    safe_copy(mp->playback_status, sizeof(mp->playback_status), "Stopped");
+
+    /* Read Identity */
+    DBusMessage *mi = dbus_message_new_method_call(
+        found_bus, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get"
+    );
+    if (mi) {
+        const char *m_if = "org.mpris.MediaPlayer2";
+        const char *id_p = "Identity";
+        dbus_message_append_args(mi, DBUS_TYPE_STRING, &m_if, DBUS_TYPE_STRING, &id_p, DBUS_TYPE_INVALID);
+        DBusError e2;
+        dbus_error_init(&e2);
+        DBusMessage *ri = dbus_connection_send_with_reply_and_block(conn, mi, 200, &e2);
+        dbus_message_unref(mi);
+        if (ri) {
+            DBusMessageIter ii, iv;
+            if (dbus_message_iter_init(ri, &ii) && dbus_message_iter_get_arg_type(&ii) == DBUS_TYPE_VARIANT) {
+                dbus_message_iter_recurse(&ii, &iv);
+                if (dbus_message_iter_get_arg_type(&iv) == DBUS_TYPE_STRING) {
+                    const char *s = NULL;
+                    dbus_message_iter_get_basic(&iv, &s);
+                    if (s && s[0]) safe_copy(mp->identity, sizeof(mp->identity), s);
+                }
+            }
+            dbus_message_unref(ri);
+        } else {
+            dbus_error_free(&e2);
+        }
+    }
+
+    /* Read Player properties */
+    DBusMessage *mp_all = dbus_message_new_method_call(
+        found_bus, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "GetAll"
+    );
+    if (mp_all) {
+        const char *pl_if = "org.mpris.MediaPlayer2.Player";
+        dbus_message_append_args(mp_all, DBUS_TYPE_STRING, &pl_if, DBUS_TYPE_INVALID);
+        DBusError e3;
+        dbus_error_init(&e3);
+        DBusMessage *rp = dbus_connection_send_with_reply_and_block(conn, mp_all, 250, &e3);
+        dbus_message_unref(mp_all);
+        if (rp) {
+            DBusMessageIter pi, pdict;
+            if (dbus_message_iter_init(rp, &pi) && dbus_message_iter_get_arg_type(&pi) == DBUS_TYPE_ARRAY) {
+                dbus_message_iter_recurse(&pi, &pdict);
+                while (dbus_message_iter_get_arg_type(&pdict) == DBUS_TYPE_DICT_ENTRY) {
+                    DBusMessageIter kv, vv;
+                    const char *k = NULL;
+                    dbus_message_iter_recurse(&pdict, &kv);
+                    dbus_message_iter_get_basic(&kv, &k);
+                    dbus_message_iter_next(&kv);
+                    if (dbus_message_iter_get_arg_type(&kv) == DBUS_TYPE_VARIANT) {
+                        dbus_message_iter_recurse(&kv, &vv);
+                        int vt = dbus_message_iter_get_arg_type(&vv);
+                        if (k && strcmp(k, "PlaybackStatus") == 0 && vt == DBUS_TYPE_STRING) {
+                            const char *s = NULL;
+                            dbus_message_iter_get_basic(&vv, &s);
+                            safe_copy(mp->playback_status, sizeof(mp->playback_status), s);
+                        } else if (k && strcmp(k, "CanPlay") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+                            dbus_bool_t b = FALSE;
+                            dbus_message_iter_get_basic(&vv, &b);
+                            mp->can_play = (b != FALSE);
+                        } else if (k && strcmp(k, "CanPause") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+                            dbus_bool_t b = FALSE;
+                            dbus_message_iter_get_basic(&vv, &b);
+                            mp->can_pause = (b != FALSE);
+                        } else if (k && strcmp(k, "CanGoNext") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+                            dbus_bool_t b = FALSE;
+                            dbus_message_iter_get_basic(&vv, &b);
+                            mp->can_next = (b != FALSE);
+                        } else if (k && strcmp(k, "CanGoPrevious") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+                            dbus_bool_t b = FALSE;
+                            dbus_message_iter_get_basic(&vv, &b);
+                            mp->can_prev = (b != FALSE);
+                        } else if (k && strcmp(k, "Metadata") == 0 && vt == DBUS_TYPE_ARRAY) {
+                            DBusMessageIter mdict;
+                            dbus_message_iter_recurse(&vv, &mdict);
+                            while (dbus_message_iter_get_arg_type(&mdict) == DBUS_TYPE_DICT_ENTRY) {
+                                DBusMessageIter mkv, mvv;
+                                const char *mk = NULL;
+                                dbus_message_iter_recurse(&mdict, &mkv);
+                                dbus_message_iter_get_basic(&mkv, &mk);
+                                dbus_message_iter_next(&mkv);
+                                if (dbus_message_iter_get_arg_type(&mkv) == DBUS_TYPE_VARIANT) {
+                                    dbus_message_iter_recurse(&mkv, &mvv);
+                                    int mvt = dbus_message_iter_get_arg_type(&mvv);
+                                    if (mk && strcmp(mk, "xesam:title") == 0 && mvt == DBUS_TYPE_STRING) {
+                                        const char *s = NULL;
+                                        dbus_message_iter_get_basic(&mvv, &s);
+                                        safe_copy(mp->title, sizeof(mp->title), s);
+                                    } else if (mk && strcmp(mk, "xesam:artist") == 0) {
+                                        if (mvt == DBUS_TYPE_STRING) {
+                                            const char *s = NULL;
+                                            dbus_message_iter_get_basic(&mvv, &s);
+                                            safe_copy(mp->artist, sizeof(mp->artist), s);
+                                        } else if (mvt == DBUS_TYPE_ARRAY) {
+                                            DBusMessageIter aarr;
+                                            dbus_message_iter_recurse(&mvv, &aarr);
+                                            if (dbus_message_iter_get_arg_type(&aarr) == DBUS_TYPE_STRING) {
+                                                const char *s = NULL;
+                                                dbus_message_iter_get_basic(&aarr, &s);
+                                                safe_copy(mp->artist, sizeof(mp->artist), s);
+                                            }
+                                        }
+                                    }
+                                }
+                                dbus_message_iter_next(&mdict);
+                            }
+                        }
+                    }
+                    dbus_message_iter_next(&pdict);
+                }
+            }
+            dbus_message_unref(rp);
+        } else {
+            dbus_error_free(&e3);
+        }
+    }
+
+    dbus_connection_unref(conn);
+}
+
+bool ck_status_mpris_action(const CkMprisState *mpris, const char *method) {
+    if (!mpris || !mpris->available || !mpris->bus_name[0] || !method || !method[0]) return false;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(DBUS_BUS_SESSION, &err);
+    if (!conn) {
+        dbus_error_free(&err);
+        return false;
+    }
+    DBusMessage *m = dbus_message_new_method_call(
+        mpris->bus_name, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", method
+    );
+    if (!m) {
+        dbus_connection_unref(conn);
+        return false;
+    }
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, m, 400, &err);
+    dbus_message_unref(m);
+    if (!rep) {
+        dbus_error_free(&err);
+        dbus_connection_unref(conn);
+        return false;
+    }
+    dbus_message_unref(rep);
+    dbus_connection_unref(conn);
+    return true;
+}
+
+/* Single-threaded fork-safe PulseAudio/PipeWire quick query */
+typedef struct {
+    CkAudioQuickState *out;
+    char def_sink[128];
+    char def_source[128];
+    int  pending;
+} QuickPaCtx;
+
+static void qpa_sink_cb(pa_context *c, const pa_sink_info *i, int eol, void *ud) {
+    (void)c;
+    QuickPaCtx *q = (QuickPaCtx *)ud;
+    if (eol != 0) {
+        if (q->pending > 0) q->pending--;
+        return;
+    }
+    if (i && q->out) {
+        q->out->available = true;
+        safe_copy(q->out->sink_desc, sizeof(q->out->sink_desc),
+                  (i->description && i->description[0]) ? i->description : i->name);
+        pa_volume_t avg = pa_cvolume_avg(&i->volume);
+        q->out->sink_vol_pct = (int)(((long)avg * 100L + (long)(PA_VOLUME_NORM / 2)) / (long)PA_VOLUME_NORM);
+        q->out->sink_muted = (i->mute != 0);
+    }
+}
+
+static void qpa_source_cb(pa_context *c, const pa_source_info *i, int eol, void *ud) {
+    (void)c;
+    QuickPaCtx *q = (QuickPaCtx *)ud;
+    if (eol != 0) {
+        if (q->pending > 0) q->pending--;
+        return;
+    }
+    if (i && q->out && i->monitor_of_sink == PA_INVALID_INDEX) {
+        safe_copy(q->out->source_desc, sizeof(q->out->source_desc),
+                  (i->description && i->description[0]) ? i->description : i->name);
+        pa_volume_t avg = pa_cvolume_avg(&i->volume);
+        q->out->source_vol_pct = (int)(((long)avg * 100L + (long)(PA_VOLUME_NORM / 2)) / (long)PA_VOLUME_NORM);
+        q->out->source_muted = (i->mute != 0);
+    }
+}
+
+static void qpa_server_cb(pa_context *c, const pa_server_info *i, void *ud) {
+    QuickPaCtx *q = (QuickPaCtx *)ud;
+    if (!i || !c) {
+        q->pending = 0;
+        return;
+    }
+    safe_copy(q->def_sink, sizeof(q->def_sink), i->default_sink_name);
+    safe_copy(q->def_source, sizeof(q->def_source), i->default_source_name);
+    q->pending = 0;
+    if (q->def_sink[0]) {
+        pa_operation *op = pa_context_get_sink_info_by_name(c, q->def_sink, qpa_sink_cb, q);
+        if (op) { q->pending++; pa_operation_unref(op); }
+    }
+    if (q->def_source[0]) {
+        pa_operation *op = pa_context_get_source_info_by_name(c, q->def_source, qpa_source_cb, q);
+        if (op) { q->pending++; pa_operation_unref(op); }
+    }
+}
+
+static void poll_quick_audio(CkAudioQuickState *au) {
+    memset(au, 0, sizeof(*au));
+    const char *no_au = getenv("CK_STATUS_NO_AUDIO");
+    if (no_au && strcmp(no_au, "1") == 0) return;
+
+    const char *psrv = getenv("PULSE_SERVER");
+    if (!psrv || !psrv[0]) {
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        if (!rt || !rt[0]) return;
+        char sock[512];
+        snprintf(sock, sizeof(sock), "%s/pulse/native", rt);
+        struct stat st;
+        if (stat(sock, &st) != 0) return;
+    }
+
+    pa_mainloop *ml = pa_mainloop_new();
+    if (!ml) return;
+    pa_context *ctx = pa_context_new(pa_mainloop_get_api(ml), "ck-status-audio");
+    if (!ctx) {
+        pa_mainloop_free(ml);
+        return;
+    }
+    if (pa_context_connect(ctx, NULL, PA_CONTEXT_NOAUTOSPAWN, NULL) < 0) {
+        pa_context_unref(ctx);
+        pa_mainloop_free(ml);
+        return;
+    }
+
+    QuickPaCtx q = {.out = au, .pending = -1};
+    bool requested = false;
+    for (int step = 0; step < 30; ++step) {
+        int retval = 0;
+        if (pa_mainloop_iterate(ml, 0, &retval) < 0) break;
+        pa_context_state_t st = pa_context_get_state(ctx);
+        if (st == PA_CONTEXT_FAILED || st == PA_CONTEXT_TERMINATED) break;
+        if (st == PA_CONTEXT_READY && !requested) {
+            requested = true;
+            q.pending = 1;
+            pa_operation *op = pa_context_get_server_info(ctx, qpa_server_cb, &q);
+            if (op) pa_operation_unref(op);
+            else q.pending = 0;
+        }
+        if (requested && q.pending == 0) break;
+        usleep(4000);
+    }
+
+    pa_context_disconnect(ctx);
+    pa_context_unref(ctx);
+    pa_mainloop_free(ml);
+}
+
+/* -------------------------------------------------------------------------
+ * 5. System Load & Software Updates
+ * ------------------------------------------------------------------------- */
 static void poll_system_load(CkSystemLoadState *load) {
     if (!load) return;
     static unsigned long long prev_total = 0;
@@ -847,10 +1772,12 @@ void ck_status_hw_poll(CkStatusModel *model) {
     poll_updates(&model->updates);
     poll_network(&model->net);
     poll_bluetooth(&model->bt);
+    poll_mpris(&model->mpris);
+    poll_quick_audio(&model->audio);
 }
 
 /* -------------------------------------------------------------------------
- * 4. Notification Model & CDE Central Switch MONITOR_TYPE=file Sync
+ * 6. Notification Model & CDE Central Switch MONITOR_TYPE=file Sync
  * ------------------------------------------------------------------------- */
 void ck_status_sync_unread_file(const CkStatusModel *model) {
     const char *home = getenv("HOME");
@@ -895,7 +1822,6 @@ uint32_t ck_status_model_add_notification(
     }
     if (slot < 0) {
         if (model->notif_count < CK_STATUS_MAX_NOTIFICATIONS) {
-            /* Insert newest at index 0 */
             memmove(&model->notifs[1], &model->notifs[0], (size_t)model->notif_count * sizeof(CkNotification));
             model->notif_count++;
             slot = 0;

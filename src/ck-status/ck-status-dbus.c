@@ -1,7 +1,9 @@
 /*
  * ck-status-dbus.c - FreeDesktop org.freedesktop.Notifications daemon,
  *                    org.kde/freedesktop.StatusNotifierWatcher + Host,
- *                    and org.ckcore.Status single-instance IPC.
+ *                    org.freedesktop.NetworkManager.SecretAgent,
+ *                    org.bluez.Agent1 pairing agent, and
+ *                    org.ckcore.Status single-instance IPC.
  */
 
 #define _GNU_SOURCE
@@ -15,19 +17,254 @@
 #include <unistd.h>
 
 static DBusConnection *g_bus = NULL;
+static DBusConnection *g_sys_bus = NULL;
 static CkStatusModel *g_model = NULL;
 static CkStatusToastFn g_on_toast = NULL;
 static CkStatusChangedFn g_on_changed = NULL;
+static CkStatusSecretPromptFn g_on_secret_prompt = NULL;
+static CkStatusSecretCancelFn g_on_secret_cancel = NULL;
+static CkStatusBtAgentPromptFn g_on_bt_prompt = NULL;
+static CkStatusBtAgentCancelFn g_on_bt_cancel = NULL;
 static void *g_userdata = NULL;
 static void (*g_raise_cb)(const char *tab, void *userdata) = NULL;
+
+/* Pending async SecretAgent & BlueZ Agent1 method calls */
+static DBusConnection *g_pending_secret_conn = NULL;
+static DBusMessage    *g_pending_secret_msg = NULL;
+static CkSecretRequest g_pending_secret_req = {0};
+
+static DBusConnection  *g_pending_bt_conn = NULL;
+static DBusMessage     *g_pending_bt_msg = NULL;
+static CkBtAgentRequest g_pending_bt_req = {0};
 
 void ck_status_set_raise_callback(void (*cb)(const char *tab, void *userdata)) {
     g_raise_cb = cb;
 }
 
+void ck_status_dbus_set_agent_callbacks(
+    CkStatusSecretPromptFn on_secret_prompt,
+    CkStatusSecretCancelFn on_secret_cancel,
+    CkStatusBtAgentPromptFn on_bt_prompt,
+    CkStatusBtAgentCancelFn on_bt_cancel
+) {
+    g_on_secret_prompt = on_secret_prompt;
+    g_on_secret_cancel = on_secret_cancel;
+    g_on_bt_prompt = on_bt_prompt;
+    g_on_bt_cancel = on_bt_cancel;
+}
+
 static void safe_str(char *dst, size_t sz, const char *src) {
     if (!dst || sz == 0) return;
     snprintf(dst, sz, "%s", src ? src : "");
+}
+
+static void resolve_bt_device_label(const char *dev_path, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    if (g_model && dev_path) {
+        for (int i = 0; i < g_model->bt.device_count; ++i) {
+            if (strcmp(g_model->bt.devices[i].dbus_path, dev_path) == 0) {
+                snprintf(out, out_sz, "%s (%s)",
+                         g_model->bt.devices[i].name,
+                         g_model->bt.devices[i].address);
+                return;
+            }
+        }
+    }
+    if (dev_path) {
+        const char *tail = strrchr(dev_path, '/');
+        safe_str(out, out_sz, tail ? tail + 1 : dev_path);
+    } else {
+        safe_str(out, out_sz, "Bluetooth Device");
+    }
+}
+
+static void register_nm_secret_agent(DBusConnection *conn) {
+    if (!conn) return;
+    DBusMessage *m = dbus_message_new_method_call(
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager/AgentManager",
+        "org.freedesktop.NetworkManager.AgentManager",
+        "Register"
+    );
+    if (!m) return;
+    const char *ident = "org.ckcore.ck-status";
+    dbus_message_append_args(m, DBUS_TYPE_STRING, &ident, DBUS_TYPE_INVALID);
+    dbus_connection_send(conn, m, NULL);
+    dbus_message_unref(m);
+}
+
+static void register_bluez_agent(DBusConnection *conn) {
+    if (!conn) return;
+    const char *agent_path = "/org/ckcore/bluez/agent";
+    const char *cap = "KeyboardDisplay";
+
+    DBusMessage *m1 = dbus_message_new_method_call(
+        "org.bluez", "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent"
+    );
+    if (m1) {
+        dbus_message_append_args(
+            m1,
+            DBUS_TYPE_OBJECT_PATH, &agent_path,
+            DBUS_TYPE_STRING, &cap,
+            DBUS_TYPE_INVALID
+        );
+        dbus_connection_send(conn, m1, NULL);
+        dbus_message_unref(m1);
+    }
+
+    DBusMessage *m2 = dbus_message_new_method_call(
+        "org.bluez", "/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent"
+    );
+    if (m2) {
+        dbus_message_append_args(m2, DBUS_TYPE_OBJECT_PATH, &agent_path, DBUS_TYPE_INVALID);
+        dbus_connection_send(conn, m2, NULL);
+        dbus_message_unref(m2);
+    }
+}
+
+void ck_status_dbus_secret_reply(bool accepted, const char *secret_value) {
+    if (!g_pending_secret_msg || !g_pending_secret_conn) return;
+    DBusMessage *req_msg = g_pending_secret_msg;
+    DBusConnection *conn = g_pending_secret_conn;
+    CkSecretRequest req = g_pending_secret_req;
+    g_pending_secret_msg = NULL;
+    g_pending_secret_conn = NULL;
+
+    DBusMessage *rep = NULL;
+    if (!accepted || !secret_value) {
+        rep = dbus_message_new_error(
+            req_msg,
+            "org.freedesktop.NetworkManager.SecretAgent.Error.UserCanceled",
+            "User canceled authentication"
+        );
+    } else {
+        rep = dbus_message_new_method_return(req_msg);
+        if (rep) {
+            DBusMessageIter root, outer_dict, outer_ent, inner_dict, inner_ent, var;
+            dbus_message_iter_init_append(rep, &root);
+            dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sa{sv}}", &outer_dict);
+
+            const char *sname = req.setting_name[0] ? req.setting_name : "802-11-wireless-security";
+            const char *skey = req.secret_key[0] ? req.secret_key : "psk";
+
+            dbus_message_iter_open_container(&outer_dict, DBUS_TYPE_DICT_ENTRY, NULL, &outer_ent);
+            dbus_message_iter_append_basic(&outer_ent, DBUS_TYPE_STRING, &sname);
+            dbus_message_iter_open_container(&outer_ent, DBUS_TYPE_ARRAY, "{sv}", &inner_dict);
+
+            if (strcmp(sname, "vpn") == 0) {
+                /* NetworkManager VPN setting expects "secrets" -> variant(a{ss}) */
+                const char *vpn_secrets_prop = "secrets";
+                DBusMessageIter ss_dict, ss_ent;
+                dbus_message_iter_open_container(&inner_dict, DBUS_TYPE_DICT_ENTRY, NULL, &inner_ent);
+                dbus_message_iter_append_basic(&inner_ent, DBUS_TYPE_STRING, &vpn_secrets_prop);
+                dbus_message_iter_open_container(&inner_ent, DBUS_TYPE_VARIANT, "a{ss}", &var);
+                dbus_message_iter_open_container(&var, DBUS_TYPE_ARRAY, "{ss}", &ss_dict);
+                dbus_message_iter_open_container(&ss_dict, DBUS_TYPE_DICT_ENTRY, NULL, &ss_ent);
+                const char *vkey = req.secret_key[0] ? req.secret_key : "password";
+                dbus_message_iter_append_basic(&ss_ent, DBUS_TYPE_STRING, &vkey);
+                dbus_message_iter_append_basic(&ss_ent, DBUS_TYPE_STRING, &secret_value);
+                dbus_message_iter_close_container(&ss_dict, &ss_ent);
+                dbus_message_iter_close_container(&var, &ss_dict);
+                dbus_message_iter_close_container(&inner_ent, &var);
+                dbus_message_iter_close_container(&inner_dict, &inner_ent);
+            } else {
+                dbus_message_iter_open_container(&inner_dict, DBUS_TYPE_DICT_ENTRY, NULL, &inner_ent);
+                dbus_message_iter_append_basic(&inner_ent, DBUS_TYPE_STRING, &skey);
+                dbus_message_iter_open_container(&inner_ent, DBUS_TYPE_VARIANT, "s", &var);
+                dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &secret_value);
+                dbus_message_iter_close_container(&inner_ent, &var);
+                dbus_message_iter_close_container(&inner_dict, &inner_ent);
+            }
+
+            dbus_message_iter_close_container(&outer_ent, &inner_dict);
+            dbus_message_iter_close_container(&outer_dict, &outer_ent);
+            dbus_message_iter_close_container(&root, &outer_dict);
+        }
+    }
+
+    if (rep) {
+        dbus_connection_send(conn, rep, NULL);
+        dbus_connection_flush(conn);
+        dbus_message_unref(rep);
+    }
+    dbus_message_unref(req_msg);
+}
+
+void ck_status_dbus_bt_agent_reply(bool accepted, const char *entered_value) {
+    if (!g_pending_bt_msg || !g_pending_bt_conn) return;
+    DBusMessage *req_msg = g_pending_bt_msg;
+    DBusConnection *conn = g_pending_bt_conn;
+    CkBtAgentRequest req = g_pending_bt_req;
+    g_pending_bt_msg = NULL;
+    g_pending_bt_conn = NULL;
+
+    DBusMessage *rep = NULL;
+    if (!accepted) {
+        const char *err_name = (req.type == CK_BT_AGENT_REQ_PINCODE || req.type == CK_BT_AGENT_REQ_PASSKEY)
+                                   ? "org.bluez.Error.Canceled"
+                                   : "org.bluez.Error.Rejected";
+        rep = dbus_message_new_error(req_msg, err_name, "Pairing or authorization rejected by user");
+    } else {
+        rep = dbus_message_new_method_return(req_msg);
+        if (rep) {
+            if (req.type == CK_BT_AGENT_REQ_PINCODE) {
+                const char *pin = (entered_value && entered_value[0]) ? entered_value : "0000";
+                dbus_message_append_args(rep, DBUS_TYPE_STRING, &pin, DBUS_TYPE_INVALID);
+            } else if (req.type == CK_BT_AGENT_REQ_PASSKEY) {
+                dbus_uint32_t pk = entered_value ? (dbus_uint32_t)strtoul(entered_value, NULL, 10) : 0;
+                dbus_message_append_args(rep, DBUS_TYPE_UINT32, &pk, DBUS_TYPE_INVALID);
+            }
+        }
+    }
+
+    if (rep) {
+        dbus_connection_send(conn, rep, NULL);
+        dbus_connection_flush(conn);
+        dbus_message_unref(rep);
+    }
+    dbus_message_unref(req_msg);
+}
+
+static void parse_nm_connection_dict(DBusMessageIter *conn_dict_iter, CkSecretRequest *out) {
+    if (!conn_dict_iter || !out) return;
+    if (dbus_message_iter_get_arg_type(conn_dict_iter) != DBUS_TYPE_ARRAY) return;
+
+    DBusMessageIter outer;
+    dbus_message_iter_recurse(conn_dict_iter, &outer);
+    while (dbus_message_iter_get_arg_type(&outer) == DBUS_TYPE_DICT_ENTRY) {
+        DBusMessageIter okv, inner;
+        const char *sec_name = NULL;
+        dbus_message_iter_recurse(&outer, &okv);
+        dbus_message_iter_get_basic(&okv, &sec_name);
+        dbus_message_iter_next(&okv);
+        if (sec_name && strcmp(sec_name, "connection") == 0 &&
+            dbus_message_iter_get_arg_type(&okv) == DBUS_TYPE_ARRAY) {
+            dbus_message_iter_recurse(&okv, &inner);
+            while (dbus_message_iter_get_arg_type(&inner) == DBUS_TYPE_DICT_ENTRY) {
+                DBusMessageIter ikv, ivar;
+                const char *prop = NULL;
+                dbus_message_iter_recurse(&inner, &ikv);
+                dbus_message_iter_get_basic(&ikv, &prop);
+                dbus_message_iter_next(&ikv);
+                if (dbus_message_iter_get_arg_type(&ikv) == DBUS_TYPE_VARIANT) {
+                    dbus_message_iter_recurse(&ikv, &ivar);
+                    if (prop && strcmp(prop, "id") == 0 &&
+                        dbus_message_iter_get_arg_type(&ivar) == DBUS_TYPE_STRING) {
+                        const char *s = NULL;
+                        dbus_message_iter_get_basic(&ivar, &s);
+                        safe_str(out->conn_id, sizeof(out->conn_id), s);
+                    } else if (prop && strcmp(prop, "type") == 0 &&
+                               dbus_message_iter_get_arg_type(&ivar) == DBUS_TYPE_STRING) {
+                        const char *s = NULL;
+                        dbus_message_iter_get_basic(&ivar, &s);
+                        safe_str(out->conn_type, sizeof(out->conn_type), s);
+                    }
+                }
+                dbus_message_iter_next(&inner);
+            }
+        }
+        dbus_message_iter_next(&outer);
+    }
 }
 
 static void free_sni_item(CkSniItem *it) {
@@ -47,10 +284,7 @@ static void fetch_sni_properties(CkSniItem *item) {
 
     for (int a = 0; a < 2; ++a) {
         DBusMessage *m = dbus_message_new_method_call(
-            item->bus_name,
-            item->object_path,
-            "org.freedesktop.DBus.Properties",
-            "GetAll"
+            item->bus_name, item->object_path, "org.freedesktop.DBus.Properties", "GetAll"
         );
         if (!m) continue;
         dbus_message_append_args(m, DBUS_TYPE_STRING, &ifaces[a], DBUS_TYPE_INVALID);
@@ -92,7 +326,6 @@ static void fetch_sni_properties(CkSniItem *item) {
                     dbus_message_iter_get_basic(&var, &s);
                     safe_str(item->icon_name, sizeof(item->icon_name), s);
                 } else if (key && strcmp(key, "IconPixmap") == 0 && vtype == DBUS_TYPE_ARRAY) {
-                    /* Signature a(iiay): pick pixmap closest to 24x24 */
                     DBusMessageIter parr;
                     dbus_message_iter_recurse(&var, &parr);
                     int best_w = 0, best_h = 0, best_dist = 999999;
@@ -134,7 +367,6 @@ static void fetch_sni_properties(CkSniItem *item) {
                     if (best_bytes && best_w > 0 && best_h > 0 && best_nbytes >= best_w * best_h * 4) {
                         uint32_t *px = (uint32_t *)malloc((size_t)best_w * (size_t)best_h * sizeof(uint32_t));
                         if (px) {
-                            /* SNI IconPixmap bytes are network byte order ARGB32 */
                             for (int i = 0; i < best_w * best_h; ++i) {
                                 const unsigned char *p = best_bytes + i * 4;
                                 px[i] = ((uint32_t)p[0] << 24) |
@@ -270,7 +502,6 @@ static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *
     const char *iface = dbus_message_get_interface(msg);
     const char *member = dbus_message_get_member(msg);
 
-    /* Track disconnected StatusNotifierItem owners & NewIcon/NewTitle/NewStatus signals */
     if (dbus_message_get_type(msg) == DBUS_MESSAGE_TYPE_SIGNAL) {
         if (iface && strcmp(iface, "org.freedesktop.DBus") == 0 &&
             member && strcmp(member, "NameOwnerChanged") == 0) {
@@ -280,14 +511,22 @@ static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *
                                       DBUS_TYPE_STRING, &old_o,
                                       DBUS_TYPE_STRING, &new_o,
                                       DBUS_TYPE_INVALID)) {
-                if (new_o && new_o[0] == '\0') {
+                if (conn == g_bus && new_o && new_o[0] == '\0') {
                     remove_sni_by_owner(name);
                     if (old_o && old_o[0]) remove_sni_by_owner(old_o);
                 }
+                if (conn == g_sys_bus && name && new_o && new_o[0] != '\0') {
+                    if (strcmp(name, "org.freedesktop.NetworkManager") == 0) {
+                        register_nm_secret_agent(g_sys_bus);
+                    } else if (strcmp(name, "org.bluez") == 0) {
+                        register_bluez_agent(g_sys_bus);
+                    }
+                }
             }
-        } else if (member && (strcmp(member, "NewIcon") == 0 ||
-                              strcmp(member, "NewTitle") == 0 ||
-                              strcmp(member, "NewStatus") == 0)) {
+        } else if (conn == g_bus && member &&
+                   (strcmp(member, "NewIcon") == 0 ||
+                    strcmp(member, "NewTitle") == 0 ||
+                    strcmp(member, "NewStatus") == 0)) {
             const char *sender = dbus_message_get_sender(msg);
             if (sender && g_model) {
                 for (int i = 0; i < g_model->sni_count; ++i) {
@@ -304,6 +543,212 @@ static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *
 
     if (dbus_message_get_type(msg) != DBUS_MESSAGE_TYPE_METHOD_CALL || !member) {
         return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
+
+    /* 4. NetworkManager SecretAgent (/org/freedesktop/NetworkManager/SecretAgent) */
+    if (path && strcmp(path, "/org/freedesktop/NetworkManager/SecretAgent") == 0) {
+        if (strcmp(member, "GetSecrets") == 0) {
+            CkSecretRequest req;
+            memset(&req, 0, sizeof(req));
+            DBusMessageIter it;
+            if (dbus_message_iter_init(msg, &it)) {
+                parse_nm_connection_dict(&it, &req);
+                if (dbus_message_iter_next(&it) &&
+                    dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_OBJECT_PATH) {
+                    const char *cp = NULL;
+                    dbus_message_iter_get_basic(&it, &cp);
+                    safe_str(req.conn_path, sizeof(req.conn_path), cp);
+                }
+                if (dbus_message_iter_next(&it) &&
+                    dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING) {
+                    const char *sn = NULL;
+                    dbus_message_iter_get_basic(&it, &sn);
+                    safe_str(req.setting_name, sizeof(req.setting_name), sn);
+                }
+                if (dbus_message_iter_next(&it) &&
+                    dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
+                    DBusMessageIter harr;
+                    dbus_message_iter_recurse(&it, &harr);
+                    if (dbus_message_iter_get_arg_type(&harr) == DBUS_TYPE_STRING) {
+                        const char *h0 = NULL;
+                        dbus_message_iter_get_basic(&harr, &h0);
+                        safe_str(req.secret_key, sizeof(req.secret_key), h0);
+                    }
+                }
+            }
+            if (!req.secret_key[0]) {
+                if (strcmp(req.setting_name, "802-1x") == 0 || strcmp(req.setting_name, "vpn") == 0) {
+                    safe_str(req.secret_key, sizeof(req.secret_key), "password");
+                } else {
+                    safe_str(req.secret_key, sizeof(req.secret_key), "psk");
+                }
+            }
+            req.is_vpn = (strcmp(req.setting_name, "vpn") == 0 || strcmp(req.conn_type, "vpn") == 0);
+            if (!req.conn_id[0]) safe_str(req.conn_id, sizeof(req.conn_id), "Network Connection");
+
+            if (!g_on_secret_prompt) {
+                DBusMessage *er = dbus_message_new_error(
+                    msg, "org.freedesktop.NetworkManager.SecretAgent.Error.NoSecrets",
+                    "No UI secret handler registered"
+                );
+                if (er) {
+                    dbus_connection_send(conn, er, NULL);
+                    dbus_message_unref(er);
+                }
+                return DBUS_HANDLER_RESULT_HANDLED;
+            }
+
+            if (g_pending_secret_msg) {
+                ck_status_dbus_secret_reply(false, NULL);
+            }
+            g_pending_secret_conn = conn;
+            g_pending_secret_msg = dbus_message_ref(msg);
+            g_pending_secret_req = req;
+            g_on_secret_prompt(&g_pending_secret_req, g_userdata);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+        if (strcmp(member, "CancelGetSecrets") == 0) {
+            const char *cp = NULL, *sn = NULL;
+            dbus_message_get_args(msg, NULL,
+                                  DBUS_TYPE_OBJECT_PATH, &cp,
+                                  DBUS_TYPE_STRING, &sn,
+                                  DBUS_TYPE_INVALID);
+            if (g_pending_secret_msg) {
+                ck_status_dbus_secret_reply(false, NULL);
+            }
+            if (g_on_secret_cancel) g_on_secret_cancel(cp ? cp : "", g_userdata);
+            DBusMessage *rep = dbus_message_new_method_return(msg);
+            if (rep) {
+                dbus_connection_send(conn, rep, NULL);
+                dbus_message_unref(rep);
+            }
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+        if (strcmp(member, "SaveSecrets") == 0 || strcmp(member, "DeleteSecrets") == 0) {
+            DBusMessage *rep = dbus_message_new_method_return(msg);
+            if (rep) {
+                dbus_connection_send(conn, rep, NULL);
+                dbus_message_unref(rep);
+            }
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+    }
+
+    /* 5. BlueZ Pairing Agent (/org/ckcore/bluez/agent, org.bluez.Agent1) */
+    if (path && strcmp(path, "/org/ckcore/bluez/agent") == 0) {
+        if (strcmp(member, "Release") == 0) {
+            DBusMessage *rep = dbus_message_new_method_return(msg);
+            if (rep) {
+                dbus_connection_send(conn, rep, NULL);
+                dbus_message_unref(rep);
+            }
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+        if (strcmp(member, "Cancel") == 0) {
+            if (g_pending_bt_msg) {
+                ck_status_dbus_bt_agent_reply(false, NULL);
+            }
+            if (g_on_bt_cancel) g_on_bt_cancel(g_userdata);
+            DBusMessage *rep = dbus_message_new_method_return(msg);
+            if (rep) {
+                dbus_connection_send(conn, rep, NULL);
+                dbus_message_unref(rep);
+            }
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+        if (strcmp(member, "DisplayPinCode") == 0 || strcmp(member, "DisplayPasskey") == 0) {
+            CkBtAgentRequest req;
+            memset(&req, 0, sizeof(req));
+            req.type = CK_BT_AGENT_DISPLAY_PIN;
+            const char *dev = NULL;
+            if (strcmp(member, "DisplayPinCode") == 0) {
+                const char *pin = NULL;
+                dbus_message_get_args(msg, NULL,
+                                      DBUS_TYPE_OBJECT_PATH, &dev,
+                                      DBUS_TYPE_STRING, &pin,
+                                      DBUS_TYPE_INVALID);
+                safe_str(req.pincode, sizeof(req.pincode), pin);
+            } else {
+                dbus_uint32_t pk = 0;
+                uint16_t entered = 0;
+                dbus_message_get_args(msg, NULL,
+                                      DBUS_TYPE_OBJECT_PATH, &dev,
+                                      DBUS_TYPE_UINT32, &pk,
+                                      DBUS_TYPE_UINT16, &entered,
+                                      DBUS_TYPE_INVALID);
+                (void)entered;
+                req.passkey = pk;
+                snprintf(req.pincode, sizeof(req.pincode), "%06u", (unsigned int)pk);
+            }
+            safe_str(req.device_path, sizeof(req.device_path), dev);
+            resolve_bt_device_label(dev, req.device_label, sizeof(req.device_label));
+
+            DBusMessage *rep = dbus_message_new_method_return(msg);
+            if (rep) {
+                dbus_connection_send(conn, rep, NULL);
+                dbus_message_unref(rep);
+            }
+            if (g_on_bt_prompt) g_on_bt_prompt(&req, g_userdata);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+
+        if (strcmp(member, "RequestConfirmation") == 0 ||
+            strcmp(member, "RequestPinCode") == 0 ||
+            strcmp(member, "RequestPasskey") == 0 ||
+            strcmp(member, "RequestAuthorization") == 0 ||
+            strcmp(member, "AuthorizeService") == 0) {
+            CkBtAgentRequest req;
+            memset(&req, 0, sizeof(req));
+            const char *dev = NULL;
+
+            if (strcmp(member, "RequestConfirmation") == 0) {
+                dbus_uint32_t pk = 0;
+                dbus_message_get_args(msg, NULL,
+                                      DBUS_TYPE_OBJECT_PATH, &dev,
+                                      DBUS_TYPE_UINT32, &pk,
+                                      DBUS_TYPE_INVALID);
+                req.type = CK_BT_AGENT_CONFIRM_PASSKEY;
+                req.passkey = pk;
+                snprintf(req.pincode, sizeof(req.pincode), "%06u", (unsigned int)pk);
+            } else if (strcmp(member, "RequestPinCode") == 0) {
+                dbus_message_get_args(msg, NULL, DBUS_TYPE_OBJECT_PATH, &dev, DBUS_TYPE_INVALID);
+                req.type = CK_BT_AGENT_REQ_PINCODE;
+            } else if (strcmp(member, "RequestPasskey") == 0) {
+                dbus_message_get_args(msg, NULL, DBUS_TYPE_OBJECT_PATH, &dev, DBUS_TYPE_INVALID);
+                req.type = CK_BT_AGENT_REQ_PASSKEY;
+            } else if (strcmp(member, "RequestAuthorization") == 0) {
+                dbus_message_get_args(msg, NULL, DBUS_TYPE_OBJECT_PATH, &dev, DBUS_TYPE_INVALID);
+                req.type = CK_BT_AGENT_AUTHORIZE;
+            } else {
+                const char *uuid = NULL;
+                dbus_message_get_args(msg, NULL,
+                                      DBUS_TYPE_OBJECT_PATH, &dev,
+                                      DBUS_TYPE_STRING, &uuid,
+                                      DBUS_TYPE_INVALID);
+                req.type = CK_BT_AGENT_AUTHORIZE;
+                safe_str(req.service_uuid, sizeof(req.service_uuid), uuid);
+            }
+            safe_str(req.device_path, sizeof(req.device_path), dev);
+            resolve_bt_device_label(dev, req.device_label, sizeof(req.device_label));
+
+            if (!g_on_bt_prompt) {
+                DBusMessage *er = dbus_message_new_error(msg, "org.bluez.Error.Rejected", "No UI agent");
+                if (er) {
+                    dbus_connection_send(conn, er, NULL);
+                    dbus_message_unref(er);
+                }
+                return DBUS_HANDLER_RESULT_HANDLED;
+            }
+
+            if (g_pending_bt_msg) {
+                ck_status_dbus_bt_agent_reply(false, NULL);
+            }
+            g_pending_bt_conn = conn;
+            g_pending_bt_msg = dbus_message_ref(msg);
+            g_pending_bt_req = req;
+            g_on_bt_prompt(&g_pending_bt_req, g_userdata);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
     }
 
     /* 1. Single-instance raise / tab switch: org.ckcore.Status */
@@ -386,11 +831,9 @@ static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *
                     dbus_message_iter_get_basic(&it, &body);
                     dbus_message_iter_next(&it);
                 }
-                /* Skip actions array */
                 if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
                     dbus_message_iter_next(&it);
                 }
-                /* Parse hints a{sv} for urgency */
                 if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
                     DBusMessageIter hdict;
                     dbus_message_iter_recurse(&it, &hdict);
@@ -576,7 +1019,6 @@ bool ck_status_dbus_init(
     snprintf(host_name, sizeof(host_name), "org.kde.StatusNotifierHost-%d", (int)getpid());
     dbus_bus_request_name(g_bus, host_name, DBUS_NAME_FLAG_DO_NOT_QUEUE, NULL);
 
-    /* Emit StatusNotifierHostRegistered so waiting tray clients register immediately */
     const char *ifaces[2] = {"org.kde.StatusNotifierWatcher", "org.freedesktop.StatusNotifierWatcher"};
     for (int i = 0; i < 2; ++i) {
         DBusMessage *sig = dbus_message_new_signal("/StatusNotifierWatcher", ifaces[i], "StatusNotifierHostRegistered");
@@ -585,15 +1027,47 @@ bool ck_status_dbus_init(
             dbus_message_unref(sig);
         }
     }
+
+    /* Connect system bus (or reuse session bus when CK_STATUS_SYSTEM_BUS=session) for NM SecretAgent & BlueZ Agent1 */
+    const char *sys_override = getenv("CK_STATUS_SYSTEM_BUS");
+    if (sys_override && strcmp(sys_override, "session") == 0) {
+        g_sys_bus = g_bus;
+        dbus_connection_ref(g_sys_bus);
+    } else {
+        DBusError es;
+        dbus_error_init(&es);
+        g_sys_bus = dbus_bus_get(DBUS_BUS_SYSTEM, &es);
+        if (!g_sys_bus) {
+            dbus_error_free(&es);
+        } else {
+            dbus_connection_set_exit_on_disconnect(g_sys_bus, FALSE);
+            dbus_connection_add_filter(g_sys_bus, handle_dbus_message, NULL, NULL);
+            dbus_bus_add_match(g_sys_bus, "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged'", NULL);
+        }
+    }
+
+    if (g_sys_bus) {
+        register_nm_secret_agent(g_sys_bus);
+        register_bluez_agent(g_sys_bus);
+        dbus_connection_flush(g_sys_bus);
+    }
+
     dbus_connection_flush(g_bus);
     return true;
 }
 
 void ck_status_dbus_step(void) {
-    if (!g_bus) return;
-    dbus_connection_read_write(g_bus, 0);
-    while (dbus_connection_dispatch(g_bus) == DBUS_DISPATCH_DATA_REMAINS) {
-        /* drain queued messages */
+    if (g_bus) {
+        dbus_connection_read_write(g_bus, 0);
+        while (dbus_connection_dispatch(g_bus) == DBUS_DISPATCH_DATA_REMAINS) {
+            /* drain session bus */
+        }
+    }
+    if (g_sys_bus && g_sys_bus != g_bus) {
+        dbus_connection_read_write(g_sys_bus, 0);
+        while (dbus_connection_dispatch(g_sys_bus) == DBUS_DISPATCH_DATA_REMAINS) {
+            /* drain system bus */
+        }
     }
 }
 
@@ -601,6 +1075,13 @@ int ck_status_dbus_get_fd(void) {
     if (!g_bus) return -1;
     int fd = -1;
     if (dbus_connection_get_unix_fd(g_bus, &fd)) return fd;
+    return -1;
+}
+
+int ck_status_dbus_get_sys_fd(void) {
+    if (!g_sys_bus || g_sys_bus == g_bus) return -1;
+    int fd = -1;
+    if (dbus_connection_get_unix_fd(g_sys_bus, &fd)) return fd;
     return -1;
 }
 
@@ -651,13 +1132,23 @@ void ck_status_dbus_raise_existing(const char *tab_name) {
 }
 
 void ck_status_dbus_shutdown(CkStatusModel *model) {
+    if (g_pending_secret_msg) ck_status_dbus_secret_reply(false, NULL);
+    if (g_pending_bt_msg) ck_status_dbus_bt_agent_reply(false, NULL);
     if (model) {
         for (int i = 0; i < model->sni_count; ++i) {
             free_sni_item(&model->sni_items[i]);
         }
         model->sni_count = 0;
     }
+    if (g_sys_bus) {
+        if (g_sys_bus != g_bus) {
+            dbus_connection_remove_filter(g_sys_bus, handle_dbus_message, NULL);
+        }
+        dbus_connection_unref(g_sys_bus);
+        g_sys_bus = NULL;
+    }
     if (g_bus) {
+        dbus_connection_remove_filter(g_bus, handle_dbus_message, NULL);
         dbus_connection_unref(g_bus);
         g_bus = NULL;
     }

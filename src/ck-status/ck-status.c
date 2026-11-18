@@ -1,7 +1,8 @@
 /*
  * ck-status.c - Authentic CDE Motif Workstation & Laptop Status Console,
- *               FreeDesktop Notification Server, StatusNotifier Host, and
- *               Front Panel Live Instrument Gauge (Wayland & X11/XLibre).
+ *               FreeDesktop Notification Server, StatusNotifier Host,
+ *               Native Wi-Fi & VPN Onboarding, NetworkManager SecretAgent,
+ *               BlueZ Pairing Agent, MPRIS Transport, and Front Panel Gauge.
  */
 
 #define _GNU_SOURCE
@@ -19,6 +20,7 @@
 #include <cairo/cairo-xlib.h>
 
 #include <Xm/CascadeB.h>
+#include <Xm/DialogS.h>
 #include <Xm/DrawingA.h>
 #include <Xm/Form.h>
 #include <Xm/Frame.h>
@@ -31,6 +33,7 @@
 #include <Xm/RowColumn.h>
 #include <Xm/SeparatoG.h>
 #include <Xm/Separator.h>
+#include <Xm/TextF.h>
 #include <Xm/ToggleB.h>
 #include <Xm/ToggleBG.h>
 
@@ -40,10 +43,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 extern void ck_status_set_raise_callback(void (*cb)(const char *tab, void *userdata));
+
+typedef struct {
+    char   buf[256];
+    size_t len;
+    bool   echo_on;
+    bool   suppress;
+    Widget tf;
+} MaskedField;
 
 typedef struct {
     XtAppContext app_ctx;
@@ -76,6 +88,10 @@ typedef struct {
 
     /* Overview widgets */
     Widget ov_summary_lbl;
+    Widget ov_media_lbl;
+    Widget ov_mpris_prev_btn;
+    Widget ov_mpris_play_btn;
+    Widget ov_mpris_next_btn;
     Widget ov_dnd_toggle;
     Widget ov_wifi_toggle;
     Widget ov_bt_toggle;
@@ -95,16 +111,64 @@ typedef struct {
     Widget pwr_canvas;
     Widget pwr_detail_lbl;
 
-    /* Network tab widgets */
+    /* Network & VPN tab widgets */
     Widget net_detail_lbl;
     Widget net_wifi_toggle;
     Widget net_ap_list;
+    Widget net_vpn_list;
+    int selected_ap_idx;
+    int selected_vpn_idx;
+
+    /* Native Motif Wi-Fi Onboarding Dialog */
+    Widget wifi_dlg_shell;
+    bool   wifi_dlg_open;
+    bool   wifi_dlg_hidden;
+    bool   wifi_dlg_rsn_sae;
+    CkWifiSecurity wifi_dlg_sec;
+    char   wifi_dlg_dev_path[128];
+    char   wifi_dlg_ap_path[128];
+    Widget wifi_ssid_tf;
+    Widget wifi_sec_btns[3];
+    Widget wifi_psk_box;
+    MaskedField wifi_psk_mf;
+    Widget wifi_eap_box;
+    Widget wifi_eap_peap_tb;
+    Widget wifi_eap_ttls_tb;
+    Widget wifi_p2_mschap_tb;
+    Widget wifi_p2_pap_tb;
+    Widget wifi_ident_tf;
+    Widget wifi_anon_tf;
+    Widget wifi_ca_tf;
+    Widget wifi_sysca_tb;
+    MaskedField wifi_eap_pass_mf;
+    Widget wifi_show_pw_tb;
+
+    /* Native Motif NetworkManager SecretAgent Dialog */
+    Widget secret_dlg_shell;
+    bool   secret_dlg_open;
+    CkSecretRequest active_secret_req;
+    Widget secret_hdr_lbl;
+    Widget secret_sub_lbl;
+    MaskedField secret_mf;
+    Widget secret_show_tb;
 
     /* Bluetooth tab widgets */
     Widget bt_detail_lbl;
     Widget bt_power_toggle;
+    Widget bt_scan_toggle;
     Widget bt_dev_list;
     int selected_bt_idx;
+
+    /* Native Motif BlueZ Agent1 Pairing Dialog */
+    Widget bt_dlg_shell;
+    bool   bt_dlg_open;
+    CkBtAgentRequest active_bt_req;
+    Widget bt_dlg_hdr_lbl;
+    Widget bt_dlg_code_lbl;
+    Widget bt_dlg_pin_box;
+    Widget bt_dlg_pin_tf;
+    Widget bt_dlg_accept_btn;
+    Widget bt_dlg_reject_btn;
 
     /* Toast notification banner */
     Widget toast_shell;
@@ -120,13 +184,745 @@ typedef struct {
     /* Dynamic WM_HINTS icon pixmap */
     Pixmap icon_pixmap;
     int icon_w, icon_h;
+
+    /* State / test IPC atoms */
+    Atom atom_state;
+    Atom atom_ipc;
+    Atom atom_utf8;
 } CkStatusApp;
 
 static CkStatusApp g_app = {0};
 
 static void refresh_all_ui(void);
 static void switch_to_tab(CkStatusTab tab);
+static void publish_status_state(void);
 
+static void set_label_text(Widget lbl, const char *txt) {
+    if (!lbl) return;
+    XmString xs = XmStringCreateLocalized((char *)(txt ? txt : ""));
+    XtVaSetValues(lbl, XmNlabelString, xs, NULL);
+    XmStringFree(xs);
+}
+
+static void json_esc(const char *src, char *dst, size_t dst_sz) {
+    if (!dst || dst_sz == 0) return;
+    size_t j = 0;
+    if (!src) src = "";
+    for (size_t i = 0; src[i] && j + 2 < dst_sz; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\') {
+            if (j + 3 >= dst_sz) break;
+            dst[j++] = '\\';
+            dst[j++] = (char)c;
+        } else if (c < 0x20) {
+            dst[j++] = ' ';
+        } else {
+            dst[j++] = (char)c;
+        }
+    }
+    dst[j] = '\0';
+}
+
+/* -------------------------------------------------------------------------
+ * Masked Password Field Helper (Typing, Pasting & Toggle Echo Safe)
+ * ------------------------------------------------------------------------- */
+static void masked_field_clear(MaskedField *mf) {
+    if (!mf) return;
+    volatile char *vp = mf->buf;
+    for (size_t i = 0; i < sizeof(mf->buf); ++i) vp[i] = 0;
+    mf->len = 0;
+    if (mf->tf) {
+        mf->suppress = true;
+        XmTextFieldSetString(mf->tf, "");
+        mf->suppress = false;
+    }
+}
+
+static void masked_field_set_value(MaskedField *mf, const char *val) {
+    if (!mf) return;
+    masked_field_clear(mf);
+    if (!val) return;
+    snprintf(mf->buf, sizeof(mf->buf), "%s", val);
+    mf->len = strlen(mf->buf);
+    if (mf->tf) {
+        mf->suppress = true;
+        if (mf->echo_on) {
+            XmTextFieldSetString(mf->tf, mf->buf);
+        } else {
+            char stars[256];
+            memset(stars, '*', mf->len);
+            stars[mf->len] = '\0';
+            XmTextFieldSetString(mf->tf, stars);
+        }
+        mf->suppress = false;
+    }
+}
+
+static void masked_field_set_echo(MaskedField *mf, bool echo_on) {
+    if (!mf) return;
+    mf->echo_on = echo_on;
+    if (!mf->tf) return;
+    mf->suppress = true;
+    if (echo_on) {
+        XmTextFieldSetString(mf->tf, mf->buf);
+    } else {
+        char stars[256];
+        memset(stars, '*', mf->len);
+        stars[mf->len] = '\0';
+        XmTextFieldSetString(mf->tf, stars);
+    }
+    mf->suppress = false;
+}
+
+static void masked_field_modify_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w;
+    MaskedField *mf = (MaskedField *)client_data;
+    if (!mf || mf->suppress) return;
+    XmTextVerifyCallbackStruct *cbs = (XmTextVerifyCallbackStruct *)call_data;
+    if (!cbs) return;
+
+    long start = cbs->startPos < 0 ? 0 : cbs->startPos;
+    long end = cbs->endPos < start ? start : cbs->endPos;
+    if ((size_t)start > mf->len) start = (long)mf->len;
+    if ((size_t)end > mf->len) end = (long)mf->len;
+
+    size_t del_len = (size_t)(end - start);
+    int add_len = (cbs->text && cbs->text->ptr && cbs->text->length > 0) ? cbs->text->length : 0;
+    if (mf->len - del_len + (size_t)add_len >= sizeof(mf->buf) - 1) {
+        cbs->doit = False;
+        return;
+    }
+    if (del_len > 0) {
+        memmove(mf->buf + start, mf->buf + end, mf->len - (size_t)end + 1);
+        mf->len -= del_len;
+    }
+    if (add_len > 0) {
+        memmove(mf->buf + start + add_len, mf->buf + start, mf->len - (size_t)start + 1);
+        memcpy(mf->buf + start, cbs->text->ptr, (size_t)add_len);
+        mf->len += (size_t)add_len;
+        mf->buf[mf->len] = '\0';
+        if (!mf->echo_on) {
+            for (int i = 0; i < add_len; ++i) cbs->text->ptr[i] = '*';
+        }
+    }
+}
+
+static void popup_transient_dialog(Widget shell) {
+    if (!shell || !g_app.dpy) return;
+    if (!XtIsRealized(shell)) XtRealizeWidget(shell);
+    XtPopup(shell, XtGrabNone);
+    Window win = XtWindow(shell);
+    if (win) {
+        int sw = DisplayWidth(g_app.dpy, g_app.screen_num);
+        int sh = DisplayHeight(g_app.dpy, g_app.screen_num);
+        Dimension dw = 420, dh = 260;
+        XtVaGetValues(shell, XmNwidth, &dw, XmNheight, &dh, NULL);
+        if (dw < 120) dw = 420;
+        if (dh < 80) dh = 260;
+        int px = (sw - (int)dw) / 2;
+        int py = (sh - (int)dh) / 2;
+        if (px < 16) px = 16;
+        if (py < 16) py = 16;
+        XMoveWindow(g_app.dpy, win, px, py);
+        XMapRaised(g_app.dpy, win);
+        XFlush(g_app.dpy);
+    }
+}
+
+/* -------------------------------------------------------------------------
+ * 1. Native Motif Wi-Fi Onboarding Dialog (WPA2/3-PSK, WPA-EAP 802.1X, Hidden)
+ * ------------------------------------------------------------------------- */
+static void update_wifi_dlg_security_mode(CkWifiSecurity sec) {
+    g_app.wifi_dlg_sec = sec;
+    for (int i = 0; i < 3; ++i) {
+        if (g_app.wifi_sec_btns[i]) {
+            XmToggleButtonSetState(g_app.wifi_sec_btns[i], (i == (int)sec) ? True : False, False);
+        }
+    }
+    if (g_app.wifi_psk_box) {
+        if (sec == CK_WIFI_SEC_WPA_PSK) XtManageChild(g_app.wifi_psk_box);
+        else XtUnmanageChild(g_app.wifi_psk_box);
+    }
+    if (g_app.wifi_eap_box) {
+        if (sec == CK_WIFI_SEC_WPA_EAP) XtManageChild(g_app.wifi_eap_box);
+        else XtUnmanageChild(g_app.wifi_eap_box);
+    }
+    if (g_app.wifi_show_pw_tb) {
+        XtSetSensitive(g_app.wifi_show_pw_tb, (sec != CK_WIFI_SEC_OPEN) ? True : False);
+    }
+}
+
+static void cb_wifi_sec_radio(Widget w, XtPointer client_data, XtPointer call_data) {
+    XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
+    if (cbs && !cbs->set) {
+        XmToggleButtonSetState(w, True, False);
+        return;
+    }
+    update_wifi_dlg_security_mode((CkWifiSecurity)(intptr_t)client_data);
+}
+
+static void cb_wifi_show_pw(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)client_data;
+    (void)call_data;
+    bool show = (XmToggleButtonGetState(w) != False);
+    masked_field_set_echo(&g_app.wifi_psk_mf, show);
+    masked_field_set_echo(&g_app.wifi_eap_pass_mf, show);
+}
+
+static void cb_wifi_eap_radio(Widget w, XtPointer client_data, XtPointer call_data) {
+    XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
+    if (cbs && !cbs->set) {
+        XmToggleButtonSetState(w, True, False);
+        return;
+    }
+    int which = (int)(intptr_t)client_data;
+    XmToggleButtonSetState(g_app.wifi_eap_peap_tb, which == 0 ? True : False, False);
+    XmToggleButtonSetState(g_app.wifi_eap_ttls_tb, which == 1 ? True : False, False);
+}
+
+static void cb_wifi_p2_radio(Widget w, XtPointer client_data, XtPointer call_data) {
+    XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
+    if (cbs && !cbs->set) {
+        XmToggleButtonSetState(w, True, False);
+        return;
+    }
+    int which = (int)(intptr_t)client_data;
+    XmToggleButtonSetState(g_app.wifi_p2_mschap_tb, which == 0 ? True : False, False);
+    XmToggleButtonSetState(g_app.wifi_p2_pap_tb, which == 1 ? True : False, False);
+}
+
+static void close_wifi_dialog(void) {
+    g_app.wifi_dlg_open = false;
+    masked_field_clear(&g_app.wifi_psk_mf);
+    masked_field_clear(&g_app.wifi_eap_pass_mf);
+    if (g_app.wifi_dlg_shell && XtIsRealized(g_app.wifi_dlg_shell)) {
+        XtPopdown(g_app.wifi_dlg_shell);
+    }
+    publish_status_state();
+}
+
+static void cb_wifi_dlg_cancel(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    close_wifi_dialog();
+}
+
+static void cb_wifi_dlg_connect(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    CkWifiOnboardingReq req;
+    memset(&req, 0, sizeof(req));
+
+    char *ssid_s = g_app.wifi_ssid_tf ? XmTextFieldGetString(g_app.wifi_ssid_tf) : NULL;
+    snprintf(req.ssid, sizeof(req.ssid), "%s", ssid_s ? ssid_s : "");
+    if (ssid_s) XtFree(ssid_s);
+    if (!req.ssid[0]) return;
+
+    snprintf(req.device_path, sizeof(req.device_path), "%s", g_app.wifi_dlg_dev_path);
+    snprintf(req.ap_path, sizeof(req.ap_path), "%s", g_app.wifi_dlg_ap_path);
+    req.hidden = g_app.wifi_dlg_hidden;
+    req.security = g_app.wifi_dlg_sec;
+    req.rsn_sae = g_app.wifi_dlg_rsn_sae;
+
+    if (req.security == CK_WIFI_SEC_WPA_PSK) {
+        snprintf(req.psk, sizeof(req.psk), "%s", g_app.wifi_psk_mf.buf);
+    } else if (req.security == CK_WIFI_SEC_WPA_EAP) {
+        bool is_ttls = g_app.wifi_eap_ttls_tb && XmToggleButtonGetState(g_app.wifi_eap_ttls_tb);
+        bool is_pap = g_app.wifi_p2_pap_tb && XmToggleButtonGetState(g_app.wifi_p2_pap_tb);
+        snprintf(req.eap_method, sizeof(req.eap_method), "%s", is_ttls ? "ttls" : "peap");
+        snprintf(req.phase2_auth, sizeof(req.phase2_auth), "%s", is_pap ? "pap" : "mschapv2");
+
+        char *id_s = g_app.wifi_ident_tf ? XmTextFieldGetString(g_app.wifi_ident_tf) : NULL;
+        char *an_s = g_app.wifi_anon_tf ? XmTextFieldGetString(g_app.wifi_anon_tf) : NULL;
+        char *ca_s = g_app.wifi_ca_tf ? XmTextFieldGetString(g_app.wifi_ca_tf) : NULL;
+        snprintf(req.identity, sizeof(req.identity), "%s", id_s ? id_s : "");
+        snprintf(req.anon_identity, sizeof(req.anon_identity), "%s", an_s ? an_s : "");
+        snprintf(req.ca_cert_path, sizeof(req.ca_cert_path), "%s", ca_s ? ca_s : "");
+        if (id_s) XtFree(id_s);
+        if (an_s) XtFree(an_s);
+        if (ca_s) XtFree(ca_s);
+
+        req.system_ca_certs = g_app.wifi_sysca_tb && (XmToggleButtonGetState(g_app.wifi_sysca_tb) != False);
+        snprintf(req.password, sizeof(req.password), "%s", g_app.wifi_eap_pass_mf.buf);
+    }
+
+    ck_status_net_add_and_activate_wifi(&req);
+    close_wifi_dialog();
+    usleep(80000);
+    ck_status_hw_poll(&g_app.model);
+    refresh_all_ui();
+}
+
+static void ensure_wifi_dialog(void) {
+    if (g_app.wifi_dlg_shell || !g_app.toplevel) return;
+
+    Arg args[6];
+    int n = 0;
+    XtSetArg(args[n], XmNtitle, "Connect to Wi-Fi Network"); n++;
+    XtSetArg(args[n], XmNallowShellResize, True); n++;
+    XtSetArg(args[n], XmNtransientFor, g_app.toplevel); n++;
+    g_app.wifi_dlg_shell = XmCreateDialogShell(g_app.toplevel, "wifiConnectShell", args, n);
+
+    Widget rc = XtVaCreateManagedWidget(
+        "wifiDlgRC", xmRowColumnWidgetClass, g_app.wifi_dlg_shell,
+        XmNorientation, XmVERTICAL,
+        XmNmarginWidth, 14,
+        XmNmarginHeight, 12,
+        XmNspacing, 6,
+        XmNwidth, 430,
+        NULL
+    );
+
+    XtVaCreateManagedWidget("wSsidLbl", xmLabelWidgetClass, rc,
+                            XmNlabelString, XmStringCreateLocalized("Network Name (SSID):"),
+                            XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    g_app.wifi_ssid_tf = XtVaCreateManagedWidget("wifiSsidTF", xmTextFieldWidgetClass, rc, XmNcolumns, 34, NULL);
+
+    XtVaCreateManagedWidget("wSecLbl", xmLabelWidgetClass, rc,
+                            XmNlabelString, XmStringCreateLocalized("Wireless Security:"),
+                            XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    Widget sec_row = XtVaCreateManagedWidget(
+        "wSecRow", xmRowColumnWidgetClass, rc,
+        XmNorientation, XmHORIZONTAL, XmNspacing, 6, NULL
+    );
+    const char *sec_names[3] = {"Open", "WPA2 / WPA3 Personal", "WPA-Enterprise (802.1X)"};
+    for (int i = 0; i < 3; ++i) {
+        g_app.wifi_sec_btns[i] = XtVaCreateManagedWidget(
+            "wSecBtn", xmToggleButtonWidgetClass, sec_row,
+            XmNlabelString, XmStringCreateLocalized((char *)sec_names[i]),
+            XmNindicatorType, XmONE_OF_MANY,
+            NULL
+        );
+        XtAddCallback(g_app.wifi_sec_btns[i], XmNvalueChangedCallback, cb_wifi_sec_radio, (XtPointer)(intptr_t)i);
+    }
+
+    /* Personal PSK box */
+    g_app.wifi_psk_box = XtVaCreateManagedWidget(
+        "wifiPskBox", xmRowColumnWidgetClass, rc,
+        XmNorientation, XmVERTICAL, XmNspacing, 4, NULL
+    );
+    XtVaCreateManagedWidget("pskLbl", xmLabelWidgetClass, g_app.wifi_psk_box,
+                            XmNlabelString, XmStringCreateLocalized("Wi-Fi Passphrase (WPA2 / WPA3):"),
+                            XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    g_app.wifi_psk_mf.tf = XtVaCreateManagedWidget("wifiPskTF", xmTextFieldWidgetClass, g_app.wifi_psk_box,
+                                                   XmNcolumns, 34, NULL);
+    XtAddCallback(g_app.wifi_psk_mf.tf, XmNmodifyVerifyCallback, masked_field_modify_cb, &g_app.wifi_psk_mf);
+    XtAddCallback(g_app.wifi_psk_mf.tf, XmNactivateCallback, cb_wifi_dlg_connect, NULL);
+
+    /* Enterprise 802.1X box */
+    g_app.wifi_eap_box = XtVaCreateWidget(
+        "wifiEapBox", xmRowColumnWidgetClass, rc,
+        XmNorientation, XmVERTICAL, XmNspacing, 4, NULL
+    );
+    Widget eap_row = XtVaCreateManagedWidget(
+        "eapRow", xmRowColumnWidgetClass, g_app.wifi_eap_box,
+        XmNorientation, XmHORIZONTAL, XmNspacing, 8, NULL
+    );
+    XtVaCreateManagedWidget("eapLbl", xmLabelWidgetClass, eap_row,
+                            XmNlabelString, XmStringCreateLocalized("EAP:"), NULL);
+    g_app.wifi_eap_peap_tb = XtVaCreateManagedWidget(
+        "eapPeap", xmToggleButtonWidgetClass, eap_row,
+        XmNlabelString, XmStringCreateLocalized("PEAP"),
+        XmNindicatorType, XmONE_OF_MANY, XmNset, True, NULL
+    );
+    g_app.wifi_eap_ttls_tb = XtVaCreateManagedWidget(
+        "eapTtls", xmToggleButtonWidgetClass, eap_row,
+        XmNlabelString, XmStringCreateLocalized("TTLS"),
+        XmNindicatorType, XmONE_OF_MANY, NULL
+    );
+    XtAddCallback(g_app.wifi_eap_peap_tb, XmNvalueChangedCallback, cb_wifi_eap_radio, (XtPointer)0);
+    XtAddCallback(g_app.wifi_eap_ttls_tb, XmNvalueChangedCallback, cb_wifi_eap_radio, (XtPointer)1);
+
+    XtVaCreateManagedWidget("p2Lbl", xmLabelWidgetClass, eap_row,
+                            XmNlabelString, XmStringCreateLocalized("  Inner:"), NULL);
+    g_app.wifi_p2_mschap_tb = XtVaCreateManagedWidget(
+        "p2Mschap", xmToggleButtonWidgetClass, eap_row,
+        XmNlabelString, XmStringCreateLocalized("MSCHAPv2"),
+        XmNindicatorType, XmONE_OF_MANY, XmNset, True, NULL
+    );
+    g_app.wifi_p2_pap_tb = XtVaCreateManagedWidget(
+        "p2Pap", xmToggleButtonWidgetClass, eap_row,
+        XmNlabelString, XmStringCreateLocalized("PAP"),
+        XmNindicatorType, XmONE_OF_MANY, NULL
+    );
+    XtAddCallback(g_app.wifi_p2_mschap_tb, XmNvalueChangedCallback, cb_wifi_p2_radio, (XtPointer)0);
+    XtAddCallback(g_app.wifi_p2_pap_tb, XmNvalueChangedCallback, cb_wifi_p2_radio, (XtPointer)1);
+
+    XtVaCreateManagedWidget("idLbl", xmLabelWidgetClass, g_app.wifi_eap_box,
+                            XmNlabelString, XmStringCreateLocalized("Username / Identity:"),
+                            XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    g_app.wifi_ident_tf = XtVaCreateManagedWidget("wifiIdentTF", xmTextFieldWidgetClass, g_app.wifi_eap_box,
+                                                  XmNcolumns, 34, NULL);
+
+    XtVaCreateManagedWidget("anLbl", xmLabelWidgetClass, g_app.wifi_eap_box,
+                            XmNlabelString, XmStringCreateLocalized("Anonymous Identity (optional):"),
+                            XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    g_app.wifi_anon_tf = XtVaCreateManagedWidget("wifiAnonTF", xmTextFieldWidgetClass, g_app.wifi_eap_box,
+                                                 XmNcolumns, 34, NULL);
+
+    g_app.wifi_sysca_tb = XtVaCreateManagedWidget(
+        "wifiSysCaTB", xmToggleButtonWidgetClass, g_app.wifi_eap_box,
+        XmNlabelString, XmStringCreateLocalized("Use System CA Certificates"),
+        XmNset, True, NULL
+    );
+    XtVaCreateManagedWidget("caLbl", xmLabelWidgetClass, g_app.wifi_eap_box,
+                            XmNlabelString, XmStringCreateLocalized("Custom CA Certificate Path (if not using System CA):"),
+                            XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    g_app.wifi_ca_tf = XtVaCreateManagedWidget("wifiCaTF", xmTextFieldWidgetClass, g_app.wifi_eap_box,
+                                               XmNcolumns, 34, NULL);
+
+    XtVaCreateManagedWidget("epwLbl", xmLabelWidgetClass, g_app.wifi_eap_box,
+                            XmNlabelString, XmStringCreateLocalized("802.1X Password:"),
+                            XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    g_app.wifi_eap_pass_mf.tf = XtVaCreateManagedWidget("wifiEapPassTF", xmTextFieldWidgetClass, g_app.wifi_eap_box,
+                                                        XmNcolumns, 34, NULL);
+    XtAddCallback(g_app.wifi_eap_pass_mf.tf, XmNmodifyVerifyCallback, masked_field_modify_cb, &g_app.wifi_eap_pass_mf);
+    XtAddCallback(g_app.wifi_eap_pass_mf.tf, XmNactivateCallback, cb_wifi_dlg_connect, NULL);
+
+    g_app.wifi_show_pw_tb = XtVaCreateManagedWidget(
+        "wifiShowPwTB", xmToggleButtonWidgetClass, rc,
+        XmNlabelString, XmStringCreateLocalized("Show password"),
+        NULL
+    );
+    XtAddCallback(g_app.wifi_show_pw_tb, XmNvalueChangedCallback, cb_wifi_show_pw, NULL);
+
+    XtVaCreateManagedWidget("wDlgSep", xmSeparatorGadgetClass, rc, NULL);
+    Widget btn_row = XtVaCreateManagedWidget(
+        "wDlgBtns", xmRowColumnWidgetClass, rc,
+        XmNorientation, XmHORIZONTAL, XmNspacing, 10, NULL
+    );
+    Widget b_ok = XtVaCreateManagedWidget(
+        "wifiConnectBtn", xmPushButtonWidgetClass, btn_row,
+        XmNlabelString, XmStringCreateLocalized("Connect"), NULL
+    );
+    XtAddCallback(b_ok, XmNactivateCallback, cb_wifi_dlg_connect, NULL);
+
+    Widget b_cn = XtVaCreateManagedWidget(
+        "wifiCancelBtn", xmPushButtonWidgetClass, btn_row,
+        XmNlabelString, XmStringCreateLocalized("Cancel"), NULL
+    );
+    XtAddCallback(b_cn, XmNactivateCallback, cb_wifi_dlg_cancel, NULL);
+
+    Atom wm_del = XInternAtom(g_app.dpy, "WM_DELETE_WINDOW", False);
+    XmAddWMProtocolCallback(g_app.wifi_dlg_shell, wm_del, cb_wifi_dlg_cancel, NULL);
+}
+
+static void open_wifi_onboarding_dialog(const CkWifiAp *ap, bool hidden) {
+    ensure_wifi_dialog();
+    if (!g_app.wifi_dlg_shell) return;
+
+    g_app.wifi_dlg_hidden = hidden;
+    g_app.wifi_dlg_rsn_sae = ap ? ap->rsn_sae : false;
+    snprintf(g_app.wifi_dlg_dev_path, sizeof(g_app.wifi_dlg_dev_path), "%s",
+             (ap && ap->device_dbus_path[0]) ? ap->device_dbus_path : g_app.model.net.wifi_device_path);
+    snprintf(g_app.wifi_dlg_ap_path, sizeof(g_app.wifi_dlg_ap_path), "%s",
+             (!hidden && ap) ? ap->ap_dbus_path : "/");
+
+    XmTextFieldSetString(g_app.wifi_ssid_tf, (!hidden && ap) ? (char *)ap->ssid : "");
+    XtVaSetValues(g_app.wifi_ssid_tf, XmNeditable, hidden ? True : False, NULL);
+
+    XmToggleButtonSetState(g_app.wifi_show_pw_tb, False, False);
+    g_app.wifi_psk_mf.echo_on = false;
+    g_app.wifi_eap_pass_mf.echo_on = false;
+    masked_field_clear(&g_app.wifi_psk_mf);
+    masked_field_clear(&g_app.wifi_eap_pass_mf);
+    XmTextFieldSetString(g_app.wifi_ident_tf, "");
+    XmTextFieldSetString(g_app.wifi_anon_tf, "");
+    XmTextFieldSetString(g_app.wifi_ca_tf, "");
+
+    CkWifiSecurity sec = ap ? ap->security : CK_WIFI_SEC_WPA_PSK;
+    update_wifi_dlg_security_mode(sec);
+
+    g_app.wifi_dlg_open = true;
+    popup_transient_dialog(g_app.wifi_dlg_shell);
+    publish_status_state();
+}
+
+/* -------------------------------------------------------------------------
+ * 2. Native Motif NetworkManager SecretAgent Dialog
+ * ------------------------------------------------------------------------- */
+static void close_secret_dialog(void) {
+    g_app.secret_dlg_open = false;
+    masked_field_clear(&g_app.secret_mf);
+    if (g_app.secret_dlg_shell && XtIsRealized(g_app.secret_dlg_shell)) {
+        XtPopdown(g_app.secret_dlg_shell);
+    }
+    publish_status_state();
+}
+
+static void cb_secret_show_toggle(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)client_data; (void)call_data;
+    masked_field_set_echo(&g_app.secret_mf, XmToggleButtonGetState(w) != False);
+}
+
+static void cb_secret_submit(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    char val[256];
+    snprintf(val, sizeof(val), "%s", g_app.secret_mf.buf);
+    close_secret_dialog();
+    ck_status_dbus_secret_reply(true, val);
+    memset(val, 0, sizeof(val));
+    usleep(60000);
+    ck_status_hw_poll(&g_app.model);
+    refresh_all_ui();
+}
+
+static void cb_secret_cancel(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    close_secret_dialog();
+    ck_status_dbus_secret_reply(false, NULL);
+}
+
+static void ensure_secret_dialog(void) {
+    if (g_app.secret_dlg_shell || !g_app.toplevel) return;
+
+    Arg args[6];
+    int n = 0;
+    XtSetArg(args[n], XmNtitle, "Network Authentication Required"); n++;
+    XtSetArg(args[n], XmNallowShellResize, True); n++;
+    XtSetArg(args[n], XmNtransientFor, g_app.toplevel); n++;
+    g_app.secret_dlg_shell = XmCreateDialogShell(g_app.toplevel, "nmSecretAgentShell", args, n);
+
+    Widget rc = XtVaCreateManagedWidget(
+        "secDlgRC", xmRowColumnWidgetClass, g_app.secret_dlg_shell,
+        XmNorientation, XmVERTICAL,
+        XmNmarginWidth, 14,
+        XmNmarginHeight, 12,
+        XmNspacing, 6,
+        XmNwidth, 400,
+        NULL
+    );
+
+    g_app.secret_hdr_lbl = XtVaCreateManagedWidget(
+        "secHdr", xmLabelWidgetClass, rc,
+        XmNalignment, XmALIGNMENT_BEGINNING, NULL
+    );
+    g_app.secret_sub_lbl = XtVaCreateManagedWidget(
+        "secSub", xmLabelWidgetClass, rc,
+        XmNalignment, XmALIGNMENT_BEGINNING, NULL
+    );
+
+    g_app.secret_mf.tf = XtVaCreateManagedWidget("secPassTF", xmTextFieldWidgetClass, rc, XmNcolumns, 32, NULL);
+    XtAddCallback(g_app.secret_mf.tf, XmNmodifyVerifyCallback, masked_field_modify_cb, &g_app.secret_mf);
+    XtAddCallback(g_app.secret_mf.tf, XmNactivateCallback, cb_secret_submit, NULL);
+
+    g_app.secret_show_tb = XtVaCreateManagedWidget(
+        "secShowTB", xmToggleButtonWidgetClass, rc,
+        XmNlabelString, XmStringCreateLocalized("Show password"), NULL
+    );
+    XtAddCallback(g_app.secret_show_tb, XmNvalueChangedCallback, cb_secret_show_toggle, NULL);
+
+    XtVaCreateManagedWidget("secSep", xmSeparatorGadgetClass, rc, NULL);
+    Widget brow = XtVaCreateManagedWidget(
+        "secBtns", xmRowColumnWidgetClass, rc,
+        XmNorientation, XmHORIZONTAL, XmNspacing, 10, NULL
+    );
+    Widget b_ok = XtVaCreateManagedWidget(
+        "secConnectBtn", xmPushButtonWidgetClass, brow,
+        XmNlabelString, XmStringCreateLocalized("Authenticate"), NULL
+    );
+    XtAddCallback(b_ok, XmNactivateCallback, cb_secret_submit, NULL);
+
+    Widget b_cn = XtVaCreateManagedWidget(
+        "secCancelBtn", xmPushButtonWidgetClass, brow,
+        XmNlabelString, XmStringCreateLocalized("Cancel"), NULL
+    );
+    XtAddCallback(b_cn, XmNactivateCallback, cb_secret_cancel, NULL);
+
+    Atom wm_del = XInternAtom(g_app.dpy, "WM_DELETE_WINDOW", False);
+    XmAddWMProtocolCallback(g_app.secret_dlg_shell, wm_del, cb_secret_cancel, NULL);
+}
+
+static void on_nm_secret_prompt(const CkSecretRequest *req, void *userdata) {
+    (void)userdata;
+    if (!req || g_app.gauge_mode) return;
+    ensure_secret_dialog();
+    if (!g_app.secret_dlg_shell) return;
+
+    g_app.active_secret_req = *req;
+    char hdr[192], sub[192];
+    snprintf(hdr, sizeof(hdr), "Authentication required for %s \"%s\"",
+             req->is_vpn ? "VPN" : "Wi-Fi network", req->conn_id);
+    snprintf(sub, sizeof(sub), "Enter %s (%s):", req->secret_key, req->setting_name);
+    set_label_text(g_app.secret_hdr_lbl, hdr);
+    set_label_text(g_app.secret_sub_lbl, sub);
+
+    XmToggleButtonSetState(g_app.secret_show_tb, False, False);
+    g_app.secret_mf.echo_on = false;
+    masked_field_clear(&g_app.secret_mf);
+
+    g_app.secret_dlg_open = true;
+    popup_transient_dialog(g_app.secret_dlg_shell);
+    publish_status_state();
+}
+
+static void on_nm_secret_cancel(const char *conn_path, void *userdata) {
+    (void)conn_path;
+    (void)userdata;
+    close_secret_dialog();
+}
+
+/* -------------------------------------------------------------------------
+ * 3. Native Motif BlueZ Agent1 Pairing & Passkey Confirmation Dialog
+ * ------------------------------------------------------------------------- */
+static void close_bt_agent_dialog(void) {
+    g_app.bt_dlg_open = false;
+    if (g_app.bt_dlg_pin_tf) XmTextFieldSetString(g_app.bt_dlg_pin_tf, "");
+    if (g_app.bt_dlg_shell && XtIsRealized(g_app.bt_dlg_shell)) {
+        XtPopdown(g_app.bt_dlg_shell);
+    }
+    publish_status_state();
+}
+
+static void cb_bt_agent_accept(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    char entered[64] = {0};
+    if (g_app.bt_dlg_pin_tf) {
+        char *s = XmTextFieldGetString(g_app.bt_dlg_pin_tf);
+        if (s) {
+            snprintf(entered, sizeof(entered), "%s", s);
+            XtFree(s);
+        }
+    }
+    CkBtAgentReqType rtype = g_app.active_bt_req.type;
+    close_bt_agent_dialog();
+    if (rtype != CK_BT_AGENT_DISPLAY_PIN) {
+        ck_status_dbus_bt_agent_reply(true, entered);
+    }
+    usleep(60000);
+    ck_status_hw_poll(&g_app.model);
+    refresh_all_ui();
+}
+
+static void cb_bt_agent_reject(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    CkBtAgentReqType rtype = g_app.active_bt_req.type;
+    close_bt_agent_dialog();
+    if (rtype != CK_BT_AGENT_DISPLAY_PIN) {
+        ck_status_dbus_bt_agent_reply(false, NULL);
+    }
+}
+
+static void ensure_bt_agent_dialog(void) {
+    if (g_app.bt_dlg_shell || !g_app.toplevel) return;
+
+    Arg args[6];
+    int n = 0;
+    XtSetArg(args[n], XmNtitle, "Bluetooth Pairing Request"); n++;
+    XtSetArg(args[n], XmNallowShellResize, True); n++;
+    XtSetArg(args[n], XmNtransientFor, g_app.toplevel); n++;
+    g_app.bt_dlg_shell = XmCreateDialogShell(g_app.toplevel, "bluezAgentShell", args, n);
+
+    Widget rc = XtVaCreateManagedWidget(
+        "btDlgRC", xmRowColumnWidgetClass, g_app.bt_dlg_shell,
+        XmNorientation, XmVERTICAL,
+        XmNmarginWidth, 14,
+        XmNmarginHeight, 12,
+        XmNspacing, 8,
+        XmNwidth, 400,
+        NULL
+    );
+
+    g_app.bt_dlg_hdr_lbl = XtVaCreateManagedWidget(
+        "btDlgHdr", xmLabelWidgetClass, rc,
+        XmNalignment, XmALIGNMENT_BEGINNING, NULL
+    );
+    g_app.bt_dlg_code_lbl = XtVaCreateManagedWidget(
+        "btDlgCode", xmLabelWidgetClass, rc,
+        XmNalignment, XmALIGNMENT_CENTER, NULL
+    );
+
+    g_app.bt_dlg_pin_box = XtVaCreateWidget(
+        "btDlgPinBox", xmRowColumnWidgetClass, rc,
+        XmNorientation, XmVERTICAL, XmNspacing, 4, NULL
+    );
+    XtVaCreateManagedWidget("btPinPrompt", xmLabelWidgetClass, g_app.bt_dlg_pin_box,
+                            XmNlabelString, XmStringCreateLocalized("Enter PIN / Passkey:"),
+                            XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    g_app.bt_dlg_pin_tf = XtVaCreateManagedWidget("btDlgPinTF", xmTextFieldWidgetClass, g_app.bt_dlg_pin_box,
+                                                  XmNcolumns, 20, NULL);
+    XtAddCallback(g_app.bt_dlg_pin_tf, XmNactivateCallback, cb_bt_agent_accept, NULL);
+
+    XtVaCreateManagedWidget("btDlgSep", xmSeparatorGadgetClass, rc, NULL);
+    Widget brow = XtVaCreateManagedWidget(
+        "btDlgBtns", xmRowColumnWidgetClass, rc,
+        XmNorientation, XmHORIZONTAL, XmNspacing, 10, NULL
+    );
+    g_app.bt_dlg_accept_btn = XtVaCreateManagedWidget(
+        "btDlgAcceptBtn", xmPushButtonWidgetClass, brow,
+        XmNlabelString, XmStringCreateLocalized("Confirm & Pair"), NULL
+    );
+    XtAddCallback(g_app.bt_dlg_accept_btn, XmNactivateCallback, cb_bt_agent_accept, NULL);
+
+    g_app.bt_dlg_reject_btn = XtVaCreateManagedWidget(
+        "btDlgRejectBtn", xmPushButtonWidgetClass, brow,
+        XmNlabelString, XmStringCreateLocalized("Reject"), NULL
+    );
+    XtAddCallback(g_app.bt_dlg_reject_btn, XmNactivateCallback, cb_bt_agent_reject, NULL);
+
+    Atom wm_del = XInternAtom(g_app.dpy, "WM_DELETE_WINDOW", False);
+    XmAddWMProtocolCallback(g_app.bt_dlg_shell, wm_del, cb_bt_agent_reject, NULL);
+}
+
+static void on_bt_agent_prompt(const CkBtAgentRequest *req, void *userdata) {
+    (void)userdata;
+    if (!req || g_app.gauge_mode) return;
+    ensure_bt_agent_dialog();
+    if (!g_app.bt_dlg_shell) return;
+
+    g_app.active_bt_req = *req;
+    char hdr[256], code[128];
+
+    if (req->type == CK_BT_AGENT_CONFIRM_PASSKEY) {
+        snprintf(hdr, sizeof(hdr),
+                 "Bluetooth device \"%s\" wants to pair.\nDoes this numeric code match on the device?",
+                 req->device_label);
+        snprintf(code, sizeof(code), "[  %06u  ]", (unsigned int)req->passkey);
+        XtUnmanageChild(g_app.bt_dlg_pin_box);
+        set_label_text(g_app.bt_dlg_accept_btn, "Confirm & Pair");
+        set_label_text(g_app.bt_dlg_reject_btn, "Reject");
+        XtManageChild(g_app.bt_dlg_reject_btn);
+    } else if (req->type == CK_BT_AGENT_REQ_PINCODE || req->type == CK_BT_AGENT_REQ_PASSKEY) {
+        snprintf(hdr, sizeof(hdr), "Enter %s for Bluetooth device \"%s\":",
+                 req->type == CK_BT_AGENT_REQ_PINCODE ? "PIN code" : "6-digit passkey",
+                 req->device_label);
+        code[0] = '\0';
+        XmTextFieldSetString(g_app.bt_dlg_pin_tf, "");
+        XtManageChild(g_app.bt_dlg_pin_box);
+        set_label_text(g_app.bt_dlg_accept_btn, "Pair");
+        set_label_text(g_app.bt_dlg_reject_btn, "Cancel");
+        XtManageChild(g_app.bt_dlg_reject_btn);
+    } else if (req->type == CK_BT_AGENT_DISPLAY_PIN) {
+        snprintf(hdr, sizeof(hdr), "Type this pairing code on \"%s\":", req->device_label);
+        snprintf(code, sizeof(code), "[  %s  ]", req->pincode);
+        XtUnmanageChild(g_app.bt_dlg_pin_box);
+        set_label_text(g_app.bt_dlg_accept_btn, "OK");
+        XtUnmanageChild(g_app.bt_dlg_reject_btn);
+    } else {
+        snprintf(hdr, sizeof(hdr), "Allow Bluetooth service access for \"%s\"%s%s?",
+                 req->device_label,
+                 req->service_uuid[0] ? "\nService UUID: " : "",
+                 req->service_uuid);
+        code[0] = '\0';
+        XtUnmanageChild(g_app.bt_dlg_pin_box);
+        set_label_text(g_app.bt_dlg_accept_btn, "Allow");
+        set_label_text(g_app.bt_dlg_reject_btn, "Deny");
+        XtManageChild(g_app.bt_dlg_reject_btn);
+    }
+
+    set_label_text(g_app.bt_dlg_hdr_lbl, hdr);
+    set_label_text(g_app.bt_dlg_code_lbl, code);
+    g_app.bt_dlg_open = true;
+    popup_transient_dialog(g_app.bt_dlg_shell);
+    publish_status_state();
+}
+
+static void on_bt_agent_cancel(void *userdata) {
+    (void)userdata;
+    close_bt_agent_dialog();
+}
+
+/* -------------------------------------------------------------------------
+ * Theme & Cairo Rendering
+ * ------------------------------------------------------------------------- */
 static void pixel_to_rgb(Display *dpy, Colormap cmap, Pixel px, double *r, double *g, double *b) {
     XColor xc = {.pixel = px};
     if (dpy && XQueryColor(dpy, cmap, &xc)) {
@@ -202,7 +998,6 @@ static void draw_aa_battery_cell(
     double cap_w = fmax(2.0, floor(body_h * 0.24));
     double cap_h = fmax(4.0, floor(body_h * 0.46));
 
-    /* Metallic 3D AA shell + positive nub */
     cairo_set_source_rgb(cr, 0.72, 0.76, 0.80);
     cairo_set_line_width(cr, (body_h >= 24.0) ? 2.0 : 1.0);
     cairo_rectangle(cr, x + 0.5, y + 0.5, body_w - 1.0, body_h - 1.0);
@@ -212,7 +1007,6 @@ static void draw_aa_battery_cell(
     cairo_rectangle(cr, x + body_w + 0.5, y + floor((body_h - cap_h) * 0.5), cap_w, cap_h);
     cairo_fill(cr);
 
-    /* 4 compact segments inside the AA-proportioned body (~2.3:1 ratio) */
     int cells = 4;
     double pad = (body_h >= 24.0) ? 4.0 : 2.0;
     double gap = (body_h >= 24.0) ? 3.0 : 1.5;
@@ -233,10 +1027,6 @@ static void draw_aa_battery_cell(
     }
 }
 
-/* -------------------------------------------------------------------------
- * Shared 4-Quadrant Sun/IBM Instrument Cluster Renderer
- * Used by both Front Panel --gauge (66x54, borderless) and WM_HINTS icon (48/96)
- * ------------------------------------------------------------------------- */
 static void render_instrument_cluster(cairo_t *cr, int w, int h, bool with_outer_bevel) {
     const CkStatusModel *m = &g_app.model;
     cairo_set_source_rgb(cr, g_app.bg_r, g_app.bg_g, g_app.bg_b);
@@ -254,7 +1044,6 @@ static void render_instrument_cluster(cairo_t *cr, int w, int h, bool with_outer
     double q2_x = pad + half_w + gap_mid;
     double q2_w = w - pad - q2_x;
 
-    /* Dark recessed instrument wells (classic 1995 Sun/IBM dark slate meter face) */
     cairo_set_source_rgb(cr, 0.13, 0.16, 0.19);
     cairo_rectangle(cr, pad, pad, half_w, top_h);
     cairo_rectangle(cr, q2_x, pad, q2_w, top_h);
@@ -265,7 +1054,6 @@ static void render_instrument_cluster(cairo_t *cr, int w, int h, bool with_outer
     draw_bevel_box(cr, q2_x, pad, q2_w, top_h, true);
     draw_bevel_box(cr, pad, bot_y, w - pad * 2.0, bot_h, true);
 
-    /* Quadrant 1 (Top-Left): 4-bar Wi-Fi / Network signal meter */
     int active_bars = 0;
     if (m->net.connected) {
         if (m->net.wifi_present && m->net.signal_pct > 0) {
@@ -281,24 +1069,17 @@ static void render_instrument_cluster(cairo_t *cr, int w, int h, bool with_outer
     for (int b = 0; b < 4; ++b) {
         double bh = floor((top_h - 5.0) * (0.30 + 0.23 * b));
         double by = pad + top_h - 2.5 - bh;
-        if (b < active_bars) {
-            cairo_set_source_rgb(cr, 0.22, 0.84, 0.58);
-        } else {
-            cairo_set_source_rgb(cr, 0.28, 0.33, 0.37);
-        }
+        if (b < active_bars) cairo_set_source_rgb(cr, 0.22, 0.84, 0.58);
+        else cairo_set_source_rgb(cr, 0.28, 0.33, 0.37);
         cairo_rectangle(cr, bx0 + b * (bw + gap), by, bw, bh);
         cairo_fill(cr);
     }
 
-    /* Quadrant 2 (Top-Right): Bluetooth + Unread Notification / SNI amber lamp */
     double bt_cx = q2_x + q2_w * 0.31;
     double bt_cy = pad + top_h * 0.50;
     double bt_r = fmin(q2_w * 0.24, top_h * 0.35);
-    if (m->bt.adapter_present && m->bt.powered) {
-        cairo_set_source_rgb(cr, 0.35, 0.68, 0.98);
-    } else {
-        cairo_set_source_rgb(cr, 0.35, 0.38, 0.42);
-    }
+    if (m->bt.adapter_present && m->bt.powered) cairo_set_source_rgb(cr, 0.35, 0.68, 0.98);
+    else cairo_set_source_rgb(cr, 0.35, 0.38, 0.42);
     cairo_set_line_width(cr, (w >= 64) ? 1.5 : 1.2);
     cairo_move_to(cr, bt_cx, bt_cy - bt_r);
     cairo_line_to(cr, bt_cx, bt_cy + bt_r);
@@ -309,22 +1090,15 @@ static void render_instrument_cluster(cairo_t *cr, int w, int h, bool with_outer
     cairo_line_to(cr, bt_cx, bt_cy - bt_r);
     cairo_stroke(cr);
 
-    /* Notification / SNI indicator lamp on right half of Q2 */
     double lamp_cx = q2_x + q2_w * 0.72;
     double lamp_cy = bt_cy;
     double lamp_r = fmin(q2_w * 0.21, top_h * 0.30);
-    if (m->unread_count > 0) {
-        cairo_set_source_rgb(cr, 0.98, 0.66, 0.16); /* Lit Sun amber alert */
-    } else if (m->sni_count > 0) {
-        cairo_set_source_rgb(cr, 0.32, 0.78, 0.82); /* Active SNI host cyan */
-    } else {
-        cairo_set_source_rgb(cr, 0.28, 0.32, 0.35);
-    }
+    if (m->unread_count > 0) cairo_set_source_rgb(cr, 0.98, 0.66, 0.16);
+    else if (m->sni_count > 0) cairo_set_source_rgb(cr, 0.32, 0.78, 0.82);
+    else cairo_set_source_rgb(cr, 0.28, 0.32, 0.35);
     cairo_arc(cr, lamp_cx, lamp_cy, lamp_r, 0, 2.0 * M_PI);
     cairo_fill(cr);
 
-    /* Bottom Well: AA-Proportioned Battery (+ AC plug & %) when battery present;
-     * Classic CDE AC Power Plug + live CPU % when no battery is present! */
     double gx = pad + 3.0;
     double gy = bot_y + 2.0;
     double gw = (w - pad * 2.0) - 6.0;
@@ -333,7 +1107,7 @@ static void render_instrument_cluster(cairo_t *cr, int w, int h, bool with_outer
     if (m->battery.present) {
         int pct = (m->battery.capacity_pct >= 0) ? m->battery.capacity_pct : 0;
         double bat_h = fmax(9.0, fmin(13.0, floor(gh * 0.64)));
-        double bat_w = floor(bat_h * 2.25); /* Standard AA ~2.25:1 width:height ratio */
+        double bat_w = floor(bat_h * 2.25);
         double bat_y = gy + floor((gh - bat_h) * 0.5);
         draw_aa_battery_cell(cr, gx, bat_y, bat_w, bat_h, pct, m->battery.ac_online);
 
@@ -355,17 +1129,13 @@ static void render_instrument_cluster(cairo_t *cr, int w, int h, bool with_outer
         cairo_move_to(cr, text_x, gy + (gh + ext.height) * 0.5 - 0.5);
         cairo_show_text(cr, txt);
     } else {
-        /* Desktop workstation without battery: NEVER draw battery bars!
-         * Show the classic CDE 3D AC Power Plug icon + live CPU usage % */
         double p_sz = fmin(18.0, gh);
         draw_ac_plug_sprite(cr, gx + 1.0, gy + floor((gh - p_sz) * 0.5), p_sz, false);
 
         char txt[24];
         snprintf(txt, sizeof(txt), "%d%%", m->load.cpu_usage_pct);
         cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
-        cairo_set_font_size(cr, (w < 60) ? 8.5 : 9.5);
         cairo_text_extents_t ext;
-        cairo_text_extents(cr, "CPU", &ext);
         cairo_set_source_rgb(cr, 0.68, 0.76, 0.82);
         cairo_set_font_size(cr, 7.5);
         cairo_move_to(cr, gx + p_sz + 4.0, gy + gh * 0.44);
@@ -379,9 +1149,6 @@ static void render_instrument_cluster(cairo_t *cr, int w, int h, bool with_outer
     }
 }
 
-/* -------------------------------------------------------------------------
- * Query WM_ICON_SIZE and publish live WM_HINTS icon_pixmap
- * ------------------------------------------------------------------------- */
 static void query_icon_target_size(int *out_w, int *out_h) {
     *out_w = 48;
     *out_h = 48;
@@ -408,9 +1175,7 @@ static void update_wm_icon_pixmap(void) {
         g_app.icon_w = iw;
         g_app.icon_h = ih;
     }
-    cairo_surface_t *surf = cairo_xlib_surface_create(
-        g_app.dpy, g_app.icon_pixmap, g_app.visual, iw, ih
-    );
+    cairo_surface_t *surf = cairo_xlib_surface_create(g_app.dpy, g_app.icon_pixmap, g_app.visual, iw, ih);
     cairo_t *cr = cairo_create(surf);
     render_instrument_cluster(cr, iw, ih, true);
     cairo_destroy(cr);
@@ -429,12 +1194,9 @@ static void update_wm_icon_pixmap(void) {
     XFlush(g_app.dpy);
 }
 
-/* -------------------------------------------------------------------------
- * Pin / Unpin Live Status Gauge in CDE Front Panel (~/.dt/types/fp_dynamic)
- * ------------------------------------------------------------------------- */
 static void get_gauge_fp_path(char *out, size_t sz) {
     const char *home = getenv("HOME");
-    snprintf(out, sz, "%s/.dt/types/ckstatus_gauge.fp", (home && home[0]) ? home : "/tmp");
+    snprintf(out, sz, "%s/.dt/types/ckstatus_gauge.fp", (home && home[0]) ? home : "/var/tmp");
 }
 
 static bool is_gauge_pinned_in_fp(void) {
@@ -507,7 +1269,7 @@ static void set_gauge_pinned_in_fp(bool pin) {
 }
 
 /* -------------------------------------------------------------------------
- * Toast Notification Banner (Authentic CDE 3D-Beveled Top-Right/Bottom-Right)
+ * Toast Notification Banner
  * ------------------------------------------------------------------------- */
 static void dismiss_toast_timeout_cb(XtPointer client_data, XtIntervalId *id) {
     (void)client_data;
@@ -519,9 +1281,7 @@ static void dismiss_toast_timeout_cb(XtPointer client_data, XtIntervalId *id) {
 }
 
 static void toast_click_eh(Widget w, XtPointer client_data, XEvent *ev, Boolean *cont) {
-    (void)w;
-    (void)client_data;
-    (void)cont;
+    (void)w; (void)client_data; (void)cont;
     if (!ev || ev->type != ButtonPress) return;
     if (g_app.toast_timer) {
         XtRemoveTimeOut(g_app.toast_timer);
@@ -560,33 +1320,17 @@ static void ensure_toast_banner(void) {
         XmNspacing, 4,
         NULL
     );
-    g_app.toast_app_lbl = XtVaCreateManagedWidget(
-        "toastApp", xmLabelWidgetClass, rc,
-        XmNalignment, XmALIGNMENT_BEGINNING,
-        NULL
-    );
+    g_app.toast_app_lbl = XtVaCreateManagedWidget("toastApp", xmLabelWidgetClass, rc,
+                                                  XmNalignment, XmALIGNMENT_BEGINNING, NULL);
     XtVaCreateManagedWidget("toastSep", xmSeparatorGadgetClass, rc, NULL);
-    g_app.toast_sum_lbl = XtVaCreateManagedWidget(
-        "toastSummary", xmLabelWidgetClass, rc,
-        XmNalignment, XmALIGNMENT_BEGINNING,
-        NULL
-    );
-    g_app.toast_body_lbl = XtVaCreateManagedWidget(
-        "toastBody", xmLabelWidgetClass, rc,
-        XmNalignment, XmALIGNMENT_BEGINNING,
-        NULL
-    );
+    g_app.toast_sum_lbl = XtVaCreateManagedWidget("toastSummary", xmLabelWidgetClass, rc,
+                                                  XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    g_app.toast_body_lbl = XtVaCreateManagedWidget("toastBody", xmLabelWidgetClass, rc,
+                                                   XmNalignment, XmALIGNMENT_BEGINNING, NULL);
     XtAddEventHandler(outer, ButtonPressMask, False, toast_click_eh, NULL);
     XtAddEventHandler(rc, ButtonPressMask, False, toast_click_eh, NULL);
     XtAddEventHandler(g_app.toast_sum_lbl, ButtonPressMask, False, toast_click_eh, NULL);
     XtAddEventHandler(g_app.toast_body_lbl, ButtonPressMask, False, toast_click_eh, NULL);
-}
-
-static void set_label_text(Widget lbl, const char *txt) {
-    if (!lbl) return;
-    XmString xs = XmStringCreateLocalized((char *)(txt ? txt : ""));
-    XtVaSetValues(lbl, XmNlabelString, xs, NULL);
-    XmStringFree(xs);
 }
 
 static void wrap_toast_body(const char *src, char *dst, size_t dst_sz, int max_col) {
@@ -603,7 +1347,6 @@ static void wrap_toast_body(const char *src, char *dst, size_t dst_sz, int max_c
             col = 0;
             continue;
         }
-        /* Find next word length */
         const char *w_end = p;
         while (*w_end && *w_end != ' ' && *w_end != '\t' && *w_end != '\n') w_end++;
         int w_len = (int)(w_end - p);
@@ -637,8 +1380,7 @@ static void on_dbus_toast(const CkNotification *notif, void *userdata) {
     ensure_toast_banner();
     if (!g_app.toast_shell) return;
 
-    char hdr[128];
-    char wrapped_body[512];
+    char hdr[128], wrapped_body[512];
     const char *urg = (notif->urgency == 2) ? " [CRITICAL]" : "";
     snprintf(hdr, sizeof(hdr), "%s  |  %s%s", notif->app_name, notif->time_str, urg);
     wrap_toast_body(notif->body, wrapped_body, sizeof(wrapped_body), 48);
@@ -702,8 +1444,7 @@ static void on_dbus_raise_tab(const char *tab_name, void *userdata) {
  * Console Header Instrument Strip & Power Fuel-Gauge Canvas Drawing
  * ------------------------------------------------------------------------- */
 static void draw_header_strip_cb(Widget w, XtPointer client_data, XtPointer call_data) {
-    (void)client_data;
-    (void)call_data;
+    (void)client_data; (void)call_data;
     if (!XtIsRealized(w)) return;
     Dimension ww = 0, wh = 0;
     XtVaGetValues(w, XmNwidth, &ww, XmNheight, &wh, NULL);
@@ -723,7 +1464,7 @@ static void draw_header_strip_cb(Widget w, XtPointer client_data, XtPointer call
         "BLUETOOTH",
         "NOTIFICATIONS & TRAY"
     };
-    char vals[4][64];
+    char vals[4][96];
 
     if (m->battery.present) {
         snprintf(vals[0], sizeof(vals[0]), "%d%%  (%s)", m->battery.capacity_pct, m->battery.status_text);
@@ -742,7 +1483,9 @@ static void draw_header_strip_cb(Widget w, XtPointer client_data, XtPointer call
         snprintf(vals[1], sizeof(vals[1]), "Offline");
     }
     if (m->bt.adapter_present) {
-        snprintf(vals[2], sizeof(vals[2]), "%s (%d dev)", m->bt.powered ? "Powered On" : "Off", m->bt.device_count);
+        snprintf(vals[2], sizeof(vals[2]), "%s (%d dev)",
+                 m->bt.powered ? (m->bt.discovering ? "Scanning" : "Powered On") : "Off",
+                 m->bt.device_count);
     } else {
         snprintf(vals[2], sizeof(vals[2]), "No Adapter");
     }
@@ -771,11 +1514,8 @@ static void draw_header_strip_cb(Widget w, XtPointer client_data, XtPointer call
         cairo_show_text(cr, titles[i]);
 
         cairo_set_font_size(cr, 11.5);
-        if ((i == 3 && m->unread_count > 0)) {
-            cairo_set_source_rgb(cr, 0.98, 0.72, 0.22);
-        } else {
-            cairo_set_source_rgb(cr, 0.34, 0.90, 0.62);
-        }
+        if ((i == 3 && m->unread_count > 0)) cairo_set_source_rgb(cr, 0.98, 0.72, 0.22);
+        else cairo_set_source_rgb(cr, 0.34, 0.90, 0.62);
         cairo_move_to(cr, cx + 8.0, cy + 36.0);
         cairo_show_text(cr, vals[i]);
         cairo_restore(cr);
@@ -786,8 +1526,7 @@ static void draw_header_strip_cb(Widget w, XtPointer client_data, XtPointer call
 }
 
 static void header_strip_click_eh(Widget w, XtPointer client_data, XEvent *ev, Boolean *cont) {
-    (void)client_data;
-    (void)cont;
+    (void)client_data; (void)cont;
     if (!ev || ev->type != ButtonPress || ev->xbutton.button != Button1) return;
     Dimension ww = 1;
     XtVaGetValues(w, XmNwidth, &ww, NULL);
@@ -799,8 +1538,7 @@ static void header_strip_click_eh(Widget w, XtPointer client_data, XEvent *ev, B
 }
 
 static void draw_power_gauge_cb(Widget w, XtPointer client_data, XtPointer call_data) {
-    (void)client_data;
-    (void)call_data;
+    (void)client_data; (void)call_data;
     if (!XtIsRealized(w)) return;
     Dimension ww = 0, wh = 0;
     XtVaGetValues(w, XmNwidth, &ww, XmNheight, &wh, NULL);
@@ -818,7 +1556,6 @@ static void draw_power_gauge_cb(Widget w, XtPointer client_data, XtPointer call_
     const CkSystemLoadState *ld = &g_app.model.load;
 
     if (b->present) {
-        /* Realistic AA-proportioned battery (~2.35:1 ratio) on the left + AC plug & load info on the right */
         int pct = (b->capacity_pct >= 0) ? b->capacity_pct : 0;
         double bat_h = fmax(28.0, fmin(38.0, (double)wh - 24.0));
         double bat_w = floor(bat_h * 2.35);
@@ -850,8 +1587,6 @@ static void draw_power_gauge_cb(Widget w, XtPointer client_data, XtPointer call_
         cairo_move_to(cr, info_x, (double)wh * 0.74);
         cairo_show_text(cr, line2);
     } else {
-        /* Desktop workstation with NO battery: do NOT draw battery bars!
-         * Show the classic CDE 3D AC Power Plug icon + AC Mains & CPU/Load readout */
         draw_ac_plug_sprite(cr, 16.0, floor(((double)wh - 40.0) * 0.5), 40.0, true);
 
         char line1[128], line2[160];
@@ -875,9 +1610,6 @@ static void draw_power_gauge_cb(Widget w, XtPointer client_data, XtPointer call_
     cairo_surface_destroy(surf);
 }
 
-/* -------------------------------------------------------------------------
- * Build XImage/Pixmap from SNI ARGB32 IconPixmap for Motif Tray Buttons
- * ------------------------------------------------------------------------- */
 static Pixmap create_pixmap_from_argb(const uint32_t *argb, int w, int h) {
     if (!g_app.dpy || !argb || w <= 0 || h <= 0) return None;
     int dst_sz = 24;
@@ -888,7 +1620,6 @@ static Pixmap create_pixmap_from_argb(const uint32_t *argb, int w, int h) {
     cairo_set_source_rgb(cr, g_app.bg_r, g_app.bg_g, g_app.bg_b);
     cairo_paint(cr);
 
-    /* Convert unpremultiplied ARGB32 to premultiplied CAIRO_FORMAT_ARGB32 */
     cairo_surface_t *img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
     unsigned char *dst_px = cairo_image_surface_get_data(img);
     int stride = cairo_image_surface_get_stride(img);
@@ -916,8 +1647,7 @@ static Pixmap create_pixmap_from_argb(const uint32_t *argb, int w, int h) {
 }
 
 static void sni_btn_event_eh(Widget w, XtPointer client_data, XEvent *ev, Boolean *cont) {
-    (void)w;
-    (void)cont;
+    (void)w; (void)cont;
     if (!ev || ev->type != ButtonPress) return;
     int idx = (int)(intptr_t)client_data;
     if (idx < 0 || idx >= g_app.model.sni_count) return;
@@ -946,11 +1676,8 @@ static void rebuild_sni_strip(void) {
         snprintf(caption, sizeof(caption), " %s (%s) ",
                  it->title[0] ? it->title : it->id, it->status);
         XmString xs = XmStringCreateLocalized(caption);
-        Widget btn = XtVaCreateManagedWidget(
-            "sniItemBtn", xmPushButtonWidgetClass, g_app.sni_strip_rc,
-            XmNlabelString, xs,
-            NULL
-        );
+        Widget btn = XtVaCreateManagedWidget("sniItemBtn", xmPushButtonWidgetClass, g_app.sni_strip_rc,
+                                             XmNlabelString, xs, NULL);
         XmStringFree(xs);
         if (it->argb_pixels && it->icon_w > 0 && it->icon_h > 0) {
             Pixmap pm = create_pixmap_from_argb(it->argb_pixels, it->icon_w, it->icon_h);
@@ -966,25 +1693,25 @@ static void rebuild_sni_strip(void) {
 }
 
 /* -------------------------------------------------------------------------
- * Refresh All UI Views & Gauge
+ * Refresh All UI Views & Window State Publishing
  * ------------------------------------------------------------------------- */
-static void populate_xm_list(Widget list_w, char items[][256], int count) {
+static void populate_xm_list_keep_sel(Widget list_w, char items[][256], int count, int sel_idx) {
     if (!list_w) return;
     XmListDeleteAllItems(list_w);
     if (count <= 0) return;
     XmString *xitems = (XmString *)calloc((size_t)count, sizeof(XmString));
     if (!xitems) return;
-    for (int i = 0; i < count; ++i) {
-        xitems[i] = XmStringCreateLocalized(items[i]);
-    }
+    for (int i = 0; i < count; ++i) xitems[i] = XmStringCreateLocalized(items[i]);
     XmListAddItemsUnselected(list_w, xitems, count, 1);
     for (int i = 0; i < count; ++i) XmStringFree(xitems[i]);
     free(xitems);
+    if (sel_idx >= 0 && sel_idx < count) {
+        XmListSelectPos(list_w, sel_idx + 1, False);
+    }
 }
 
 static void draw_gauge_cb(Widget w, XtPointer client_data, XtPointer call_data) {
-    (void)client_data;
-    (void)call_data;
+    (void)client_data; (void)call_data;
     if (!XtIsRealized(w)) return;
     Dimension ww = 0, wh = 0;
     XtVaGetValues(w, XmNwidth, &ww, XmNheight, &wh, NULL);
@@ -995,6 +1722,99 @@ static void draw_gauge_cb(Widget w, XtPointer client_data, XtPointer call_data) 
     render_instrument_cluster(cr, (int)ww, (int)wh, false);
     cairo_destroy(cr);
     cairo_surface_destroy(surf);
+}
+
+static const char *tab_name_slug(CkStatusTab t) {
+    switch (t) {
+        case CK_TAB_OVERVIEW:      return "overview";
+        case CK_TAB_NOTIFICATIONS: return "notifications";
+        case CK_TAB_POWER:         return "power";
+        case CK_TAB_NETWORK:       return "network";
+        case CK_TAB_BLUETOOTH:     return "bluetooth";
+        default:                   return "overview";
+    }
+}
+
+static void publish_status_state(void) {
+    if (g_app.gauge_mode || !g_app.dpy || !g_app.toplevel || !XtIsRealized(g_app.toplevel)) return;
+    Window win = XtWindow(g_app.toplevel);
+    if (!win) return;
+    if (!g_app.atom_state) g_app.atom_state = XInternAtom(g_app.dpy, "_CK_STATUS_STATE", False);
+    if (!g_app.atom_utf8) g_app.atom_utf8 = XInternAtom(g_app.dpy, "UTF8_STRING", False);
+
+    const CkStatusModel *m = &g_app.model;
+    char json[12288];
+    char ssid_e[128], mp_t[256], mp_a[256], mp_st[64], sec_id[192], bt_lbl[192];
+    json_esc(m->net.ssid, ssid_e, sizeof(ssid_e));
+    json_esc(m->mpris.title, mp_t, sizeof(mp_t));
+    json_esc(m->mpris.artist, mp_a, sizeof(mp_a));
+    json_esc(m->mpris.playback_status, mp_st, sizeof(mp_st));
+    json_esc(g_app.active_secret_req.conn_id, sec_id, sizeof(sec_id));
+    json_esc(g_app.active_bt_req.device_label, bt_lbl, sizeof(bt_lbl));
+
+    size_t off = 0;
+    off += (size_t)snprintf(
+        json + off, sizeof(json) - off,
+        "{\"tab\":\"%s\",\"wifi_enabled\":%s,\"active_ssid\":\"%s\","
+        "\"wifi_dlg_open\":%s,\"secret_dlg_open\":%s,\"secret_conn\":\"%s\","
+        "\"bt_powered\":%s,\"bt_discovering\":%s,\"bt_dlg_open\":%s,\"bt_dlg_device\":\"%s\",\"bt_dlg_passkey\":%u,"
+        "\"mpris_available\":%s,\"mpris_status\":\"%s\",\"mpris_title\":\"%s\",\"mpris_artist\":\"%s\","
+        "\"aps\":[",
+        tab_name_slug(g_app.current_tab),
+        m->net.wifi_enabled ? "true" : "false",
+        ssid_e,
+        g_app.wifi_dlg_open ? "true" : "false",
+        g_app.secret_dlg_open ? "true" : "false",
+        sec_id,
+        m->bt.powered ? "true" : "false",
+        m->bt.discovering ? "true" : "false",
+        g_app.bt_dlg_open ? "true" : "false",
+        bt_lbl,
+        (unsigned int)g_app.active_bt_req.passkey,
+        m->mpris.available ? "true" : "false",
+        mp_st, mp_t, mp_a
+    );
+
+    for (int i = 0; i < m->net.ap_count && off + 220 < sizeof(json); ++i) {
+        char s[128];
+        json_esc(m->net.aps[i].ssid, s, sizeof(s));
+        off += (size_t)snprintf(
+            json + off, sizeof(json) - off,
+            "%s{\"ssid\":\"%s\",\"sec\":%d,\"saved\":%s,\"in_use\":%s}",
+            i > 0 ? "," : "", s, (int)m->net.aps[i].security,
+            m->net.aps[i].saved ? "true" : "false",
+            m->net.aps[i].in_use ? "true" : "false"
+        );
+    }
+    off += (size_t)snprintf(json + off, sizeof(json) - off, "],\"vpns\":[");
+    for (int i = 0; i < m->net.vpn_count && off + 220 < sizeof(json); ++i) {
+        char vid[192];
+        json_esc(m->net.vpns[i].id, vid, sizeof(vid));
+        off += (size_t)snprintf(
+            json + off, sizeof(json) - off,
+            "%s{\"id\":\"%s\",\"active\":%s}",
+            i > 0 ? "," : "", vid, m->net.vpns[i].active ? "true" : "false"
+        );
+    }
+    off += (size_t)snprintf(json + off, sizeof(json) - off, "],\"bt_devices\":[");
+    for (int i = 0; i < m->bt.device_count && off + 220 < sizeof(json); ++i) {
+        char dn[128], da[64];
+        json_esc(m->bt.devices[i].name, dn, sizeof(dn));
+        json_esc(m->bt.devices[i].address, da, sizeof(da));
+        off += (size_t)snprintf(
+            json + off, sizeof(json) - off,
+            "%s{\"name\":\"%s\",\"addr\":\"%s\",\"paired\":%s,\"trusted\":%s,\"connected\":%s}",
+            i > 0 ? "," : "", dn, da,
+            m->bt.devices[i].paired ? "true" : "false",
+            m->bt.devices[i].trusted ? "true" : "false",
+            m->bt.devices[i].connected ? "true" : "false"
+        );
+    }
+    snprintf(json + off, sizeof(json) - off, "]}");
+
+    XChangeProperty(g_app.dpy, win, g_app.atom_state, g_app.atom_utf8, 8, PropModeReplace,
+                    (const unsigned char *)json, (int)strlen(json));
+    XFlush(g_app.dpy);
 }
 
 static void refresh_all_ui(void) {
@@ -1015,26 +1835,56 @@ static void refresh_all_ui(void) {
 
     const CkStatusModel *m = &g_app.model;
 
-    /* Overview summary */
-    char ov[896];
+    char au_line[384];
+    if (m->audio.available) {
+        snprintf(au_line, sizeof(au_line), "%s (%d%%%s)  |  Mic: %s (%d%%%s)",
+                 m->audio.sink_desc[0] ? m->audio.sink_desc : "Default",
+                 m->audio.sink_vol_pct,
+                 m->audio.sink_muted ? ", Muted" : "",
+                 m->audio.source_desc[0] ? m->audio.source_desc : "Default",
+                 m->audio.source_vol_pct,
+                 m->audio.source_muted ? ", Muted" : "");
+    } else {
+        snprintf(au_line, sizeof(au_line), "Open Audio Mixer (ck-mixer) to configure PipeWire / ALSA");
+    }
+
+    char ov[1408];
     snprintf(
         ov, sizeof(ov),
         "Power Source:      %s%s\n"
         "Primary Network:   %s  (%s)\n"
         "Bluetooth Radio:   %s\n"
+        "Audio Routing:     %s\n"
         "Software Updates:  %s\n"
-        "Notifications:     %d total (%d unread)  |  Do Not Disturb: %s\n"
-        "StatusNotifier:    %d active background tray item(s)",
+        "Notifications:     %d total (%d unread)  |  Do Not Disturb: %s",
         m->battery.present ? m->battery.status_text : "Workstation AC",
         m->battery.present ? "" : " (No internal battery)",
-        m->net.connected ? (m->net.primary_iface[0] ? m->net.primary_iface : "Online") : "Disconnected",
+        m->net.connected ? (m->net.ssid[0] ? m->net.ssid :
+                            (m->net.primary_iface[0] ? m->net.primary_iface : "Online")) : "Disconnected",
         m->net.ipv4[0] ? m->net.ipv4 : "no IPv4",
         m->bt.adapter_present ? (m->bt.powered ? "Powered On" : "Powered Off") : "Not Present",
+        au_line,
         m->updates.summary[0] ? m->updates.summary : "Up to date",
-        m->notif_count, m->unread_count, m->dnd_enabled ? "ON" : "OFF",
-        m->sni_count
+        m->notif_count, m->unread_count, m->dnd_enabled ? "ON" : "OFF"
     );
     set_label_text(g_app.ov_summary_lbl, ov);
+
+    char mpris_txt[448];
+    if (m->mpris.available) {
+        snprintf(mpris_txt, sizeof(mpris_txt), "Media (%s — %s):  %s%s%s",
+                 m->mpris.identity,
+                 m->mpris.playback_status,
+                 m->mpris.title[0] ? m->mpris.title : "(Untitled)",
+                 m->mpris.artist[0] ? " — " : "",
+                 m->mpris.artist);
+    } else {
+        snprintf(mpris_txt, sizeof(mpris_txt), "Media Player (MPRIS):  (No active session player)");
+    }
+    set_label_text(g_app.ov_media_lbl, mpris_txt);
+    if (g_app.ov_mpris_prev_btn) XtSetSensitive(g_app.ov_mpris_prev_btn, m->mpris.available ? True : False);
+    if (g_app.ov_mpris_play_btn) XtSetSensitive(g_app.ov_mpris_play_btn, m->mpris.available ? True : False);
+    if (g_app.ov_mpris_next_btn) XtSetSensitive(g_app.ov_mpris_next_btn, m->mpris.available ? True : False);
+
     if (g_app.ov_dnd_toggle) XmToggleButtonSetState(g_app.ov_dnd_toggle, m->dnd_enabled, False);
     if (g_app.ov_wifi_toggle) XmToggleButtonSetState(g_app.ov_wifi_toggle, m->net.wifi_enabled, False);
     if (g_app.ov_bt_toggle) XmToggleButtonSetState(g_app.ov_bt_toggle, m->bt.powered, False);
@@ -1048,17 +1898,16 @@ static void refresh_all_ui(void) {
     if (g_app.notif_dnd_toggle) XmToggleButtonSetState(g_app.notif_dnd_toggle, m->dnd_enabled, False);
 
     char nlines[CK_STATUS_MAX_NOTIFICATIONS][256];
-    int n_items = m->notif_count;
-    if (n_items == 0) {
+    if (m->notif_count == 0) {
         snprintf(nlines[0], sizeof(nlines[0]), "(No desktop notifications received in this session)");
-        populate_xm_list(g_app.notif_list, nlines, 1);
+        populate_xm_list_keep_sel(g_app.notif_list, nlines, 1, -1);
     } else {
-        for (int i = 0; i < n_items; ++i) {
+        for (int i = 0; i < m->notif_count; ++i) {
             const CkNotification *n = &m->notifs[i];
             snprintf(nlines[i], sizeof(nlines[i]), "%s[%s] %s: %s -- %s",
                      n->unread ? "* " : "  ", n->time_str, n->app_name, n->summary, n->body);
         }
-        populate_xm_list(g_app.notif_list, nlines, n_items);
+        populate_xm_list_keep_sel(g_app.notif_list, nlines, m->notif_count, -1);
     }
     rebuild_sni_strip();
 
@@ -1101,23 +1950,19 @@ static void refresh_all_ui(void) {
     }
     set_label_text(g_app.pwr_detail_lbl, pwr);
 
-    /* Network tab */
+    /* Network & VPN tab */
     char net_txt[512];
     snprintf(
         net_txt, sizeof(net_txt),
-        "Primary Interface: %s  (%s)\n"
-        "IPv4 Address:      %s\n"
-        "IPv6 Address:      %s\n"
-        "Traffic Counters:  RX %.2f MiB  /  TX %.2f MiB\n"
+        "Primary Interface: %s (%s)   |   IPv4: %s   |   RX %.1f / TX %.1f MiB\n"
         "Wi-Fi Subsystem:   %s%s",
         m->net.primary_iface[0] ? m->net.primary_iface : "(none)",
         m->net.connected ? "Link Up" : "Offline",
         m->net.ipv4[0] ? m->net.ipv4 : "--",
-        m->net.ipv6[0] ? m->net.ipv6 : "--",
         (double)m->net.rx_bytes / (1024.0 * 1024.0),
         (double)m->net.tx_bytes / (1024.0 * 1024.0),
-        m->net.wifi_present ? (m->net.wifi_enabled ? "Enabled " : "Disabled ") : "No wireless adapter",
-        m->net.ssid[0] ? m->net.ssid : ""
+        m->net.wifi_present ? (m->net.wifi_enabled ? "Enabled — " : "Disabled ") : "No wireless adapter",
+        m->net.ssid[0] ? m->net.ssid : (m->net.wifi_present ? "Not associated" : "")
     );
     set_label_text(g_app.net_detail_lbl, net_txt);
     if (g_app.net_wifi_toggle) XmToggleButtonSetState(g_app.net_wifi_toggle, m->net.wifi_enabled, False);
@@ -1126,46 +1971,79 @@ static void refresh_all_ui(void) {
     if (m->net.ap_count == 0) {
         snprintf(aplines[0], sizeof(aplines[0]),
                  m->net.wifi_present ? "(No Wi-Fi access points reported)" : "(Wired Ethernet workstation - no Wi-Fi hardware)");
-        populate_xm_list(g_app.net_ap_list, aplines, 1);
+        populate_xm_list_keep_sel(g_app.net_ap_list, aplines, 1, -1);
     } else {
+        if (g_app.selected_ap_idx >= m->net.ap_count) g_app.selected_ap_idx = 0;
         for (int i = 0; i < m->net.ap_count; ++i) {
             const CkWifiAp *ap = &m->net.aps[i];
-            snprintf(aplines[i], sizeof(aplines[i]), "%s%-32s  Signal: %3d%%  %s",
-                     ap->in_use ? "* " : "  ", ap->ssid, ap->signal_pct, ap->secured ? "[WPA/RSN]" : "[Open]");
+            const char *sec_lbl = "[Open]";
+            if (ap->security == CK_WIFI_SEC_WPA_EAP) sec_lbl = "[WPA-Enterprise 802.1X]";
+            else if (ap->security == CK_WIFI_SEC_WPA_PSK) sec_lbl = ap->rsn_sae ? "[WPA3-SAE]" : "[WPA2/WPA3-PSK]";
+            snprintf(aplines[i], sizeof(aplines[i]), "%s%-26s  Signal: %3d%%  %s%s",
+                     ap->in_use ? "* " : "  ",
+                     ap->ssid,
+                     ap->signal_pct,
+                     sec_lbl,
+                     ap->saved ? "  [Saved]" : "");
         }
-        populate_xm_list(g_app.net_ap_list, aplines, m->net.ap_count);
+        populate_xm_list_keep_sel(g_app.net_ap_list, aplines, m->net.ap_count, g_app.selected_ap_idx);
+    }
+
+    char vpnlines[CK_STATUS_MAX_VPNS][256];
+    if (m->net.vpn_count == 0) {
+        snprintf(vpnlines[0], sizeof(vpnlines[0]), "(No saved NetworkManager VPN or WireGuard profiles)");
+        populate_xm_list_keep_sel(g_app.net_vpn_list, vpnlines, 1, -1);
+    } else {
+        if (g_app.selected_vpn_idx >= m->net.vpn_count) g_app.selected_vpn_idx = 0;
+        for (int i = 0; i < m->net.vpn_count; ++i) {
+            const CkVpnProfile *vp = &m->net.vpns[i];
+            snprintf(vpnlines[i], sizeof(vpnlines[i]), "%s%-30s  [%s]  —  %s",
+                     vp->active ? "* " : "  ",
+                     vp->id,
+                     vp->type,
+                     vp->active ? "Connected" : "Disconnected");
+        }
+        populate_xm_list_keep_sel(g_app.net_vpn_list, vpnlines, m->net.vpn_count, g_app.selected_vpn_idx);
     }
 
     /* Bluetooth tab */
-    char bt_txt[256];
+    char bt_txt[320];
     snprintf(
         bt_txt, sizeof(bt_txt),
-        "Bluetooth Adapter: %s\n"
-        "Radio State:       %s  (BlueZ D-Bus: %s)",
+        "Bluetooth Adapter: %s   |   BlueZ Agent: Active (KeyboardDisplay)\n"
+        "Radio State:       %s%s   (BlueZ D-Bus: %s)",
         m->bt.adapter_present ? m->bt.adapter_name : "No Bluetooth controller detected",
         m->bt.powered ? "Powered ON" : "Powered OFF",
+        m->bt.discovering ? " — Discovering nearby devices..." : "",
         m->bt.bluez_available ? "Active" : "Unavailable"
     );
     set_label_text(g_app.bt_detail_lbl, bt_txt);
     if (g_app.bt_power_toggle) XmToggleButtonSetState(g_app.bt_power_toggle, m->bt.powered, False);
+    if (g_app.bt_scan_toggle) XmToggleButtonSetState(g_app.bt_scan_toggle, m->bt.discovering, False);
 
     char btlines[CK_STATUS_MAX_BT_DEVICES][256];
     if (m->bt.device_count == 0) {
-        snprintf(btlines[0], sizeof(btlines[0]), "(No paired or discovered Bluetooth devices)");
-        populate_xm_list(g_app.bt_dev_list, btlines, 1);
+        snprintf(btlines[0], sizeof(btlines[0]), "(No paired or discovered Bluetooth devices — click Scan Devices)");
+        populate_xm_list_keep_sel(g_app.bt_dev_list, btlines, 1, -1);
     } else {
+        if (g_app.selected_bt_idx >= m->bt.device_count) g_app.selected_bt_idx = 0;
         for (int i = 0; i < m->bt.device_count; ++i) {
             const CkBtDevice *dv = &m->bt.devices[i];
-            snprintf(btlines[i], sizeof(btlines[i]), "%s%-28s  [%s]  %s",
-                     dv->connected ? "* " : "  ", dv->name, dv->address,
-                     dv->connected ? "Connected" : (dv->paired ? "Paired" : "Available"));
+            snprintf(btlines[i], sizeof(btlines[i]), "%s%-24s  [%s]  %s%s",
+                     dv->connected ? "* " : "  ",
+                     dv->name,
+                     dv->address,
+                     dv->connected ? "Connected" : (dv->paired ? "Paired" : "Discovered"),
+                     dv->trusted ? " [Trusted]" : "");
         }
-        populate_xm_list(g_app.bt_dev_list, btlines, m->bt.device_count);
+        populate_xm_list_keep_sel(g_app.bt_dev_list, btlines, m->bt.device_count, g_app.selected_bt_idx);
     }
+
+    publish_status_state();
 }
 
 /* -------------------------------------------------------------------------
- * UI Callbacks & Periodic Poll Timer
+ * UI Callbacks & Automation IPC
  * ------------------------------------------------------------------------- */
 static void switch_to_tab(CkStatusTab tab) {
     if (tab < 0 || tab >= CK_TAB_COUNT) return;
@@ -1182,11 +2060,12 @@ static void switch_to_tab(CkStatusTab tab) {
     if (tab == CK_TAB_NOTIFICATIONS && g_app.model.unread_count > 0) {
         ck_status_model_mark_all_read(&g_app.model);
         refresh_all_ui();
+    } else {
+        publish_status_state();
     }
 }
 
 static void tab_btn_cb(Widget w, XtPointer client_data, XtPointer call_data) {
-    (void)w;
     XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
     if (cbs && !cbs->set) {
         XmToggleButtonSetState(w, True, False);
@@ -1196,16 +2075,14 @@ static void tab_btn_cb(Widget w, XtPointer client_data, XtPointer call_data) {
 }
 
 static void toggle_dnd_cb(Widget w, XtPointer client_data, XtPointer call_data) {
-    (void)w;
-    (void)client_data;
+    (void)w; (void)client_data;
     XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
     g_app.model.dnd_enabled = (cbs && cbs->set);
     refresh_all_ui();
 }
 
 static void toggle_wifi_cb(Widget w, XtPointer client_data, XtPointer call_data) {
-    (void)w;
-    (void)client_data;
+    (void)w; (void)client_data;
     XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
     ck_status_net_set_wifi_enabled(&g_app.model, cbs && cbs->set);
     ck_status_hw_poll(&g_app.model);
@@ -1213,19 +2090,112 @@ static void toggle_wifi_cb(Widget w, XtPointer client_data, XtPointer call_data)
 }
 
 static void toggle_bt_cb(Widget w, XtPointer client_data, XtPointer call_data) {
-    (void)w;
-    (void)client_data;
+    (void)w; (void)client_data;
     XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
     ck_status_bt_set_powered(&g_app.model, cbs && cbs->set);
     ck_status_hw_poll(&g_app.model);
     refresh_all_ui();
 }
 
+static void toggle_bt_scan_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data;
+    XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
+    ck_status_bt_set_discovery(&g_app.model, cbs && cbs->set);
+    ck_status_hw_poll(&g_app.model);
+    refresh_all_ui();
+}
+
 static void toggle_pin_gauge_cb(Widget w, XtPointer client_data, XtPointer call_data) {
-    (void)w;
-    (void)client_data;
+    (void)w; (void)client_data;
     XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
     set_gauge_pinned_in_fp(cbs && cbs->set);
+    refresh_all_ui();
+}
+
+static void net_ap_select_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data;
+    XmListCallbackStruct *cbs = (XmListCallbackStruct *)call_data;
+    if (cbs && cbs->item_position >= 1) {
+        g_app.selected_ap_idx = cbs->item_position - 1;
+    }
+}
+
+static void connect_selected_wifi_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    int idx = g_app.selected_ap_idx;
+    if (idx < 0 || idx >= g_app.model.net.ap_count) return;
+    const CkWifiAp *ap = &g_app.model.net.aps[idx];
+
+    if (ap->saved && ap->saved_conn_path[0]) {
+        ck_status_net_activate_saved(ap->saved_conn_path, ap->device_dbus_path, ap->ap_dbus_path);
+        usleep(60000);
+        ck_status_dbus_step();
+        ck_status_hw_poll(&g_app.model);
+        refresh_all_ui();
+        return;
+    }
+    if (ap->security == CK_WIFI_SEC_OPEN) {
+        CkWifiOnboardingReq req;
+        memset(&req, 0, sizeof(req));
+        snprintf(req.ssid, sizeof(req.ssid), "%s", ap->ssid);
+        snprintf(req.device_path, sizeof(req.device_path), "%s", ap->device_dbus_path);
+        snprintf(req.ap_path, sizeof(req.ap_path), "%s", ap->ap_dbus_path);
+        req.security = CK_WIFI_SEC_OPEN;
+        ck_status_net_add_and_activate_wifi(&req);
+        usleep(60000);
+        ck_status_hw_poll(&g_app.model);
+        refresh_all_ui();
+        return;
+    }
+    open_wifi_onboarding_dialog(ap, false);
+}
+
+static void disconnect_wifi_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    if (g_app.model.net.active_wifi_conn_path[0]) {
+        ck_status_net_deactivate_active(g_app.model.net.active_wifi_conn_path);
+        ck_status_hw_poll(&g_app.model);
+        refresh_all_ui();
+    }
+}
+
+static void hidden_wifi_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    open_wifi_onboarding_dialog(NULL, true);
+}
+
+static void net_vpn_select_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data;
+    XmListCallbackStruct *cbs = (XmListCallbackStruct *)call_data;
+    if (cbs && cbs->item_position >= 1) {
+        g_app.selected_vpn_idx = cbs->item_position - 1;
+    }
+}
+
+static void vpn_action_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)call_data;
+    bool connect = ((intptr_t)client_data != 0);
+    int idx = g_app.selected_vpn_idx;
+    if (idx < 0 || idx >= g_app.model.net.vpn_count) return;
+    const CkVpnProfile *vp = &g_app.model.net.vpns[idx];
+    if (connect) {
+        ck_status_net_activate_saved(vp->conn_path, "/", "/");
+    } else if (vp->active && vp->active_conn_path[0]) {
+        ck_status_net_deactivate_active(vp->active_conn_path);
+    }
+    usleep(60000);
+    ck_status_dbus_step();
+    ck_status_hw_poll(&g_app.model);
+    refresh_all_ui();
+}
+
+static void mpris_btn_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)call_data;
+    const char *method = (const char *)client_data;
+    if (!method) return;
+    ck_status_mpris_action(&g_app.model.mpris, method);
+    usleep(50000);
+    ck_status_hw_poll(&g_app.model);
     refresh_all_ui();
 }
 
@@ -1256,6 +2226,7 @@ static void spawn_cmd_cb(Widget w, XtPointer client_data, XtPointer call_data) {
     const char *cmd = (const char *)client_data;
     if (!cmd) return;
     if (fork() == 0) {
+        setsid();
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         _exit(127);
     }
@@ -1280,14 +2251,45 @@ static void bt_connect_action_cb(Widget w, XtPointer client_data, XtPointer call
     }
 }
 
+static void bt_pair_action_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    int idx = g_app.selected_bt_idx;
+    if (idx >= 0 && idx < g_app.model.bt.device_count) {
+        ck_status_bt_pair_device(g_app.model.bt.devices[idx].dbus_path);
+        usleep(60000);
+        ck_status_dbus_step();
+        ck_status_hw_poll(&g_app.model);
+        refresh_all_ui();
+    }
+}
+
+static void bt_trust_toggle_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    int idx = g_app.selected_bt_idx;
+    if (idx >= 0 && idx < g_app.model.bt.device_count) {
+        bool next_trust = !g_app.model.bt.devices[idx].trusted;
+        ck_status_bt_set_device_trusted(g_app.model.bt.devices[idx].dbus_path, next_trust);
+        ck_status_hw_poll(&g_app.model);
+        refresh_all_ui();
+    }
+}
+
+static void bt_forget_action_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    int idx = g_app.selected_bt_idx;
+    if (idx >= 0 && idx < g_app.model.bt.device_count && g_app.model.bt.adapter_path[0]) {
+        ck_status_bt_remove_device(g_app.model.bt.adapter_path, g_app.model.bt.devices[idx].dbus_path);
+        ck_status_hw_poll(&g_app.model);
+        refresh_all_ui();
+    }
+}
+
 static void open_software_updates_cb(Widget w, XtPointer client_data, XtPointer call_data) {
     (void)w; (void)client_data; (void)call_data;
     const char *store = g_app.model.updates.store_cmd;
     if (fork() == 0) {
         setsid();
-        if (store && store[0]) {
-            execlp(store, store, (char *)NULL);
-        }
+        if (store && store[0]) execlp(store, store, (char *)NULL);
         execl("/usr/dt/bin/dtterm", "dtterm", "-title", "System Package Updates",
               "-e", "/bin/sh", "-c",
               "echo '=== Upgradable APT Packages ==='; apt list --upgradable 2>/dev/null; "
@@ -1308,6 +2310,7 @@ static void open_quick_launch_cb(Widget w, XtPointer client_data, XtPointer call
 
 static void refresh_now_cb(Widget w, XtPointer client_data, XtPointer call_data) {
     (void)w; (void)client_data; (void)call_data;
+    ck_status_dbus_step();
     ck_status_hw_poll(&g_app.model);
     refresh_all_ui();
 }
@@ -1336,12 +2339,133 @@ static void about_cb(Widget w, XtPointer client_data, XtPointer call_data) {
     if (nb) {
         about_add_standard_pages(
             nb, 1, "Status", "CK Core System Status & Notifications",
-            "Workstation & Laptop Power, Wi-Fi, Bluetooth,\n"
-            "Desktop Notifications & StatusNotifier Host for CK Core CDE.",
+            "Workstation & Laptop Power, Native Wi-Fi/VPN Onboarding,\n"
+            "BlueZ Pairing Agent, MPRIS & StatusNotifier Host for CK Core CDE.",
             True
         );
     }
     if (about_shell) XtPopup(about_shell, XtGrabNone);
+}
+
+static CkStatusTab parse_tab_arg(const char *s);
+
+static void handle_status_ipc(const char *cmd) {
+    if (!cmd || !cmd[0]) return;
+    if (strncmp(cmd, "tab:", 4) == 0) {
+        switch_to_tab(parse_tab_arg(cmd + 4));
+        refresh_all_ui();
+    } else if (strcmp(cmd, "poll") == 0) {
+        ck_status_dbus_step();
+        ck_status_hw_poll(&g_app.model);
+        refresh_all_ui();
+    } else if (strncmp(cmd, "wifi-select-connect:", 20) == 0) {
+        int idx = atoi(cmd + 20);
+        if (idx >= 0 && idx < g_app.model.net.ap_count) {
+            g_app.selected_ap_idx = idx;
+            connect_selected_wifi_cb(NULL, NULL, NULL);
+        }
+    } else if (strncmp(cmd, "wifi-dlg-submit-psk:", 20) == 0) {
+        if (g_app.wifi_dlg_open) {
+            masked_field_set_value(&g_app.wifi_psk_mf, cmd + 20);
+            cb_wifi_dlg_connect(NULL, NULL, NULL);
+        }
+    } else if (strncmp(cmd, "wifi-dlg-submit-eap:", 20) == 0) {
+        /* Format: eap:phase2:identity:password */
+        if (g_app.wifi_dlg_open) {
+            char buf[1025];
+            snprintf(buf, sizeof(buf), "%s", cmd + 20);
+            char *sv = NULL;
+            char *eap = strtok_r(buf, ":", &sv);
+            char *p2 = strtok_r(NULL, ":", &sv);
+            char *id = strtok_r(NULL, ":", &sv);
+            char *pw = strtok_r(NULL, "", &sv);
+            if (eap && strcasecmp(eap, "ttls") == 0) cb_wifi_eap_radio(g_app.wifi_eap_ttls_tb, (XtPointer)1, NULL);
+            else cb_wifi_eap_radio(g_app.wifi_eap_peap_tb, (XtPointer)0, NULL);
+            if (p2 && strcasecmp(p2, "pap") == 0) cb_wifi_p2_radio(g_app.wifi_p2_pap_tb, (XtPointer)1, NULL);
+            else cb_wifi_p2_radio(g_app.wifi_p2_mschap_tb, (XtPointer)0, NULL);
+            if (id && g_app.wifi_ident_tf) XmTextFieldSetString(g_app.wifi_ident_tf, id);
+            if (pw) masked_field_set_value(&g_app.wifi_eap_pass_mf, pw);
+            cb_wifi_dlg_connect(NULL, NULL, NULL);
+        }
+    } else if (strncmp(cmd, "vpn-connect:", 12) == 0) {
+        int idx = atoi(cmd + 12);
+        if (idx >= 0 && idx < g_app.model.net.vpn_count) {
+            g_app.selected_vpn_idx = idx;
+            vpn_action_cb(NULL, (XtPointer)1, NULL);
+        }
+    } else if (strncmp(cmd, "vpn-disconnect:", 15) == 0) {
+        int idx = atoi(cmd + 15);
+        if (idx >= 0 && idx < g_app.model.net.vpn_count) {
+            g_app.selected_vpn_idx = idx;
+            vpn_action_cb(NULL, (XtPointer)0, NULL);
+        }
+    } else if (strncmp(cmd, "secret-submit:", 14) == 0) {
+        if (g_app.secret_dlg_open) {
+            masked_field_set_value(&g_app.secret_mf, cmd + 14);
+            cb_secret_submit(NULL, NULL, NULL);
+        }
+    } else if (strcmp(cmd, "secret-cancel") == 0) {
+        if (g_app.secret_dlg_open) cb_secret_cancel(NULL, NULL, NULL);
+    } else if (strncmp(cmd, "bt-scan:", 8) == 0) {
+        ck_status_bt_set_discovery(&g_app.model, atoi(cmd + 8) != 0);
+        ck_status_hw_poll(&g_app.model);
+        refresh_all_ui();
+    } else if (strncmp(cmd, "bt-pair:", 8) == 0) {
+        int idx = atoi(cmd + 8);
+        if (idx >= 0 && idx < g_app.model.bt.device_count) {
+            g_app.selected_bt_idx = idx;
+            bt_pair_action_cb(NULL, NULL, NULL);
+        }
+    } else if (strncmp(cmd, "bt-trust:", 9) == 0) {
+        int idx = atoi(cmd + 9);
+        if (idx >= 0 && idx < g_app.model.bt.device_count) {
+            g_app.selected_bt_idx = idx;
+            bt_trust_toggle_cb(NULL, NULL, NULL);
+        }
+    } else if (strncmp(cmd, "bt-forget:", 10) == 0) {
+        int idx = atoi(cmd + 10);
+        if (idx >= 0 && idx < g_app.model.bt.device_count) {
+            g_app.selected_bt_idx = idx;
+            bt_forget_action_cb(NULL, NULL, NULL);
+        }
+    } else if (strncmp(cmd, "bt-agent-accept", 15) == 0) {
+        if (g_app.bt_dlg_open) {
+            if (cmd[15] == ':' && g_app.bt_dlg_pin_tf) {
+                XmTextFieldSetString(g_app.bt_dlg_pin_tf, (char *)(cmd + 16));
+            }
+            cb_bt_agent_accept(NULL, NULL, NULL);
+        }
+    } else if (strcmp(cmd, "bt-agent-reject") == 0) {
+        if (g_app.bt_dlg_open) cb_bt_agent_reject(NULL, NULL, NULL);
+    } else if (strncmp(cmd, "mpris:", 6) == 0) {
+        ck_status_mpris_action(&g_app.model.mpris, cmd + 6);
+        usleep(50000);
+        ck_status_hw_poll(&g_app.model);
+        refresh_all_ui();
+    }
+}
+
+static void status_prop_eh(Widget w, XtPointer client_data, XEvent *ev, Boolean *cont) {
+    (void)client_data; (void)cont;
+    if (!ev || ev->type != PropertyNotify || !g_app.dpy) return;
+    if (!g_app.atom_ipc) g_app.atom_ipc = XInternAtom(g_app.dpy, "_CK_STATUS_IPC", False);
+    if (ev->xproperty.atom != g_app.atom_ipc || ev->xproperty.state != PropertyNewValue) return;
+
+    Atom actual = None;
+    int fmt = 0;
+    unsigned long nitems = 0, rem = 0;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(g_app.dpy, XtWindow(w), g_app.atom_ipc, 0, 1024, True, AnyPropertyType,
+                           &actual, &fmt, &nitems, &rem, &data) == Success && data) {
+        if (nitems > 0) {
+            char cmd[1025];
+            size_t cp = nitems < sizeof(cmd) - 1 ? (size_t)nitems : sizeof(cmd) - 1;
+            memcpy(cmd, data, cp);
+            cmd[cp] = '\0';
+            handle_status_ipc(cmd);
+        }
+        XFree(data);
+    }
 }
 
 static void dbus_fd_input_cb(XtPointer client_data, int *source, XtInputId *id) {
@@ -1358,7 +2482,7 @@ static void periodic_timer_cb(XtPointer client_data, XtIntervalId *id) {
 }
 
 /* -------------------------------------------------------------------------
- * Gauge Mode Input Handling (4-Quadrant Clicks + Right-Click Popup Menu)
+ * Gauge Mode Input Handling
  * ------------------------------------------------------------------------- */
 static void launch_status_tab(const char *tab) {
     if (fork() == 0) {
@@ -1386,24 +2510,17 @@ static void gauge_button_eh(Widget w, XtPointer client_data, XEvent *ev, Boolean
     if (ev->xbutton.button == Button1) {
         Dimension ww = 54, wh = 48;
         XtVaGetValues(w, XmNwidth, &ww, XmNheight, &wh, NULL);
-        if (ev->xbutton.y >= (int)wh / 2) {
-            launch_status_tab("power");
-        } else if (ev->xbutton.x < (int)ww / 2) {
-            launch_status_tab("network");
-        } else if (ev->xbutton.x < ((int)ww * 3) / 4) {
-            launch_status_tab("bluetooth");
-        } else {
-            launch_status_tab("notifications");
-        }
+        if (ev->xbutton.y >= (int)wh / 2) launch_status_tab("power");
+        else if (ev->xbutton.x < (int)ww / 2) launch_status_tab("network");
+        else if (ev->xbutton.x < ((int)ww * 3) / 4) launch_status_tab("bluetooth");
+        else launch_status_tab("notifications");
     }
 }
 
 static void build_gauge_ui(void) {
     Widget form = XtVaCreateManagedWidget(
         "gaugeForm", xmFormWidgetClass, g_app.toplevel,
-        XmNwidth, 74,
-        XmNheight, 54,
-        NULL
+        XmNwidth, 74, XmNheight, 54, NULL
     );
     g_app.gauge_canvas = XtVaCreateManagedWidget(
         "gaugeCanvas", xmDrawingAreaWidgetClass, form,
@@ -1411,9 +2528,7 @@ static void build_gauge_ui(void) {
         XmNbottomAttachment, XmATTACH_FORM,
         XmNleftAttachment, XmATTACH_FORM,
         XmNrightAttachment, XmATTACH_FORM,
-        XmNwidth, 74,
-        XmNheight, 54,
-        NULL
+        XmNwidth, 74, XmNheight, 54, NULL
     );
     XtAddCallback(g_app.gauge_canvas, XmNexposeCallback, draw_gauge_cb, NULL);
     XtAddCallback(g_app.gauge_canvas, XmNresizeCallback, draw_gauge_cb, NULL);
@@ -1452,10 +2567,17 @@ static Widget add_menu_item(Widget menu, const char *label, XtCallbackProc cb, X
     return btn;
 }
 
+static Widget make_push_btn(Widget parent, const char *name, const char *label, XtCallbackProc cb, XtPointer data) {
+    XmString xs = XmStringCreateLocalized((char *)label);
+    Widget b = XtVaCreateManagedWidget((char *)name, xmPushButtonWidgetClass, parent, XmNlabelString, xs, NULL);
+    XmStringFree(xs);
+    if (cb) XtAddCallback(b, XmNactivateCallback, cb, data);
+    return b;
+}
+
 static void build_console_ui(void) {
     g_app.main_win = XtVaCreateManagedWidget("mainWin", xmMainWindowWidgetClass, g_app.toplevel, NULL);
 
-    /* Menu Bar */
     Widget mbar = XmCreateMenuBar(g_app.main_win, "menuBar", NULL, 0);
     XtManageChild(mbar);
 
@@ -1471,6 +2593,7 @@ static void build_console_ui(void) {
     XtVaCreateManagedWidget("Panel", xmCascadeButtonWidgetClass, mbar, XmNsubMenuId, panel_pd, NULL);
     add_menu_item(panel_pd, "Clear Unread Switch Lamp", mark_read_cb, NULL);
     add_menu_item(panel_pd, "Audio Mixer (ck-mixer)", spawn_cmd_cb, (XtPointer)"ck-mixer");
+    add_menu_item(panel_pd, "Microphone & Input Level (ck-mixer)", spawn_cmd_cb, (XtPointer)"ck-mixer --tab inputs");
     add_menu_item(panel_pd, "Display & Monitors (dtstyle)", spawn_cmd_cb, (XtPointer)"dtstyle");
 
     Widget help_pd = XmCreatePulldownMenu(mbar, "helpPD", NULL, 0);
@@ -1478,16 +2601,14 @@ static void build_console_ui(void) {
     XtVaSetValues(mbar, XmNmenuHelpWidget, help_cas, NULL);
     add_menu_item(help_pd, "About System Status...", about_cb, NULL);
 
-    /* Main Work Form */
     Widget work = XtVaCreateManagedWidget(
         "workForm", xmFormWidgetClass, g_app.main_win,
-        XmNwidth, 660,
-        XmNheight, 440,
+        XmNwidth, 750,
+        XmNheight, 530,
         NULL
     );
     XtVaSetValues(g_app.main_win, XmNmenuBar, mbar, XmNworkWindow, work, NULL);
 
-    /* Top Instrument Strip */
     Widget hdr_frame = XtVaCreateManagedWidget(
         "hdrFrame", xmFrameWidgetClass, work,
         XmNtopAttachment, XmATTACH_FORM,
@@ -1499,16 +2620,12 @@ static void build_console_ui(void) {
         XmNshadowType, XmSHADOW_OUT,
         NULL
     );
-    g_app.header_canvas = XtVaCreateManagedWidget(
-        "headerCanvas", xmDrawingAreaWidgetClass, hdr_frame,
-        XmNheight, 58,
-        NULL
-    );
+    g_app.header_canvas = XtVaCreateManagedWidget("headerCanvas", xmDrawingAreaWidgetClass, hdr_frame,
+                                                  XmNheight, 58, NULL);
     XtAddCallback(g_app.header_canvas, XmNexposeCallback, draw_header_strip_cb, NULL);
     XtAddCallback(g_app.header_canvas, XmNresizeCallback, draw_header_strip_cb, NULL);
     XtAddEventHandler(g_app.header_canvas, ButtonPressMask, False, header_strip_click_eh, NULL);
 
-    /* Segmented Tab Bar */
     Widget tab_rc = XtVaCreateManagedWidget(
         "tabBar", xmRowColumnWidgetClass, work,
         XmNorientation, XmHORIZONTAL,
@@ -1531,7 +2648,7 @@ static void build_console_ui(void) {
             XmNlabelString, xs,
             XmNindicatorOn, False,
             XmNshadowThickness, 2,
-            XmNmarginWidth, 10,
+            XmNmarginWidth, 8,
             XmNmarginHeight, 4,
             NULL
         );
@@ -1568,21 +2685,31 @@ static void build_console_ui(void) {
         );
     }
 
-    /* --- Page 0: Overview --- */
+    /* --- Page 0: Overview + Media/Audio Quick Controls --- */
     Widget p0_rc = XtVaCreateManagedWidget(
         "ovRC", xmRowColumnWidgetClass, g_app.tab_pages[CK_TAB_OVERVIEW],
         XmNorientation, XmVERTICAL,
-        XmNspacing, 8,
+        XmNspacing, 6,
         XmNtopAttachment, XmATTACH_FORM,
         XmNleftAttachment, XmATTACH_FORM,
         XmNrightAttachment, XmATTACH_FORM,
         NULL
     );
-    g_app.ov_summary_lbl = XtVaCreateManagedWidget(
-        "ovSummary", xmLabelWidgetClass, p0_rc,
-        XmNalignment, XmALIGNMENT_BEGINNING,
-        NULL
+    g_app.ov_summary_lbl = XtVaCreateManagedWidget("ovSummary", xmLabelWidgetClass, p0_rc,
+                                                   XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    XtVaCreateManagedWidget("ovSepM", xmSeparatorGadgetClass, p0_rc, NULL);
+
+    g_app.ov_media_lbl = XtVaCreateManagedWidget("ovMediaLbl", xmLabelWidgetClass, p0_rc,
+                                                 XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    Widget media_rc = XtVaCreateManagedWidget(
+        "ovMediaRow", xmRowColumnWidgetClass, p0_rc,
+        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 6, NULL
     );
+    g_app.ov_mpris_prev_btn = make_push_btn(media_rc, "mprisPrev", "|<< Prev", mpris_btn_cb, (XtPointer)"Previous");
+    g_app.ov_mpris_play_btn = make_push_btn(media_rc, "mprisPlay", "Play / Pause", mpris_btn_cb, (XtPointer)"PlayPause");
+    g_app.ov_mpris_next_btn = make_push_btn(media_rc, "mprisNext", "Next >>|", mpris_btn_cb, (XtPointer)"Next");
+    make_push_btn(media_rc, "ovMixerBtn", "Audio & Mic Mixer...", spawn_cmd_cb, (XtPointer)"ck-mixer");
+
     XtVaCreateManagedWidget("ovSep", xmSeparatorGadgetClass, p0_rc, NULL);
     XmString x_pin = XmStringCreateLocalized("Pin Live 4-Quadrant Status Gauge in Main Front Panel (~/.dt/types)");
     g_app.ov_pin_toggle = XtVaCreateManagedWidget("ovPin", xmToggleButtonWidgetClass, p0_rc, XmNlabelString, x_pin, NULL);
@@ -1594,109 +2721,70 @@ static void build_console_ui(void) {
     XmStringFree(x_dnd);
     XtAddCallback(g_app.ov_dnd_toggle, XmNvalueChangedCallback, toggle_dnd_cb, NULL);
 
-    XmString x_wf = XmStringCreateLocalized("Enable Wi-Fi Radio (NetworkManager)");
-    g_app.ov_wifi_toggle = XtVaCreateManagedWidget("ovWifi", xmToggleButtonWidgetClass, p0_rc, XmNlabelString, x_wf, NULL);
+    Widget radio_row = XtVaCreateManagedWidget(
+        "ovRadioRow", xmRowColumnWidgetClass, p0_rc,
+        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 12, NULL
+    );
+    XmString x_wf = XmStringCreateLocalized("Enable Wi-Fi Radio");
+    g_app.ov_wifi_toggle = XtVaCreateManagedWidget("ovWifi", xmToggleButtonWidgetClass, radio_row, XmNlabelString, x_wf, NULL);
     XmStringFree(x_wf);
     XtAddCallback(g_app.ov_wifi_toggle, XmNvalueChangedCallback, toggle_wifi_cb, NULL);
 
-    XmString x_bt = XmStringCreateLocalized("Enable Bluetooth Adapter (BlueZ)");
-    g_app.ov_bt_toggle = XtVaCreateManagedWidget("ovBt", xmToggleButtonWidgetClass, p0_rc, XmNlabelString, x_bt, NULL);
+    XmString x_bt = XmStringCreateLocalized("Enable Bluetooth Adapter");
+    g_app.ov_bt_toggle = XtVaCreateManagedWidget("ovBt", xmToggleButtonWidgetClass, radio_row, XmNlabelString, x_bt, NULL);
     XmStringFree(x_bt);
     XtAddCallback(g_app.ov_bt_toggle, XmNvalueChangedCallback, toggle_bt_cb, NULL);
 
     Widget ov_act_rc = XtVaCreateManagedWidget(
         "ovActRow", xmRowColumnWidgetClass, p0_rc,
-        XmNorientation, XmHORIZONTAL,
-        XmNpacking, XmPACK_TIGHT,
-        XmNspacing, 8,
-        NULL
+        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 8, NULL
     );
-    XmString x_sw = XmStringCreateLocalized("Software & Security Updates...");
-    Widget b_sw = XtVaCreateManagedWidget("bSwUpd", xmPushButtonWidgetClass, ov_act_rc, XmNlabelString, x_sw, NULL);
-    XmStringFree(x_sw);
-    XtAddCallback(b_sw, XmNactivateCallback, open_software_updates_cb, NULL);
-
-    XmString x_ql = XmStringCreateLocalized("Quick Launch Apps (Super)...");
-    Widget b_ql = XtVaCreateManagedWidget("bQuickLaunch", xmPushButtonWidgetClass, ov_act_rc, XmNlabelString, x_ql, NULL);
-    XmStringFree(x_ql);
-    XtAddCallback(b_ql, XmNactivateCallback, open_quick_launch_cb, NULL);
+    make_push_btn(ov_act_rc, "bSwUpd", "Software & Security Updates...", open_software_updates_cb, NULL);
+    make_push_btn(ov_act_rc, "bQuickLaunch", "Quick Launch Apps (Super)...", open_quick_launch_cb, NULL);
 
     /* --- Page 1: Notifications & StatusNotifier Tray --- */
     Widget p1 = g_app.tab_pages[CK_TAB_NOTIFICATIONS];
-    Widget sni_hdr = XtVaCreateManagedWidget(
-        "sniHdr", xmLabelWidgetClass, p1,
-        XmNtopAttachment, XmATTACH_FORM,
-        XmNleftAttachment, XmATTACH_FORM,
-        XmNalignment, XmALIGNMENT_BEGINNING,
-        NULL
-    );
+    Widget sni_hdr = XtVaCreateManagedWidget("sniHdr", xmLabelWidgetClass, p1,
+                                             XmNtopAttachment, XmATTACH_FORM,
+                                             XmNleftAttachment, XmATTACH_FORM,
+                                             XmNalignment, XmALIGNMENT_BEGINNING, NULL);
     set_label_text(sni_hdr, "Active Background System Tray (StatusNotifierWatcher):");
     Widget sni_frame = XtVaCreateManagedWidget(
         "sniFrame", xmFrameWidgetClass, p1,
-        XmNtopAttachment, XmATTACH_WIDGET,
-        XmNtopWidget, sni_hdr,
-        XmNtopOffset, 4,
-        XmNleftAttachment, XmATTACH_FORM,
-        XmNrightAttachment, XmATTACH_FORM,
-        XmNshadowType, XmSHADOW_IN,
-        NULL
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, sni_hdr, XmNtopOffset, 4,
+        XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM,
+        XmNshadowType, XmSHADOW_IN, NULL
     );
     g_app.sni_strip_rc = XtVaCreateManagedWidget(
         "sniStrip", xmRowColumnWidgetClass, sni_frame,
-        XmNorientation, XmHORIZONTAL,
-        XmNpacking, XmPACK_TIGHT,
-        XmNspacing, 6,
-        XmNmarginHeight, 6,
-        XmNmarginWidth, 8,
-        NULL
+        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT,
+        XmNspacing, 6, XmNmarginHeight, 6, XmNmarginWidth, 8, NULL
     );
     g_app.sni_empty_lbl = XtVaCreateManagedWidget("sniEmpty", xmLabelWidgetClass, g_app.sni_strip_rc, NULL);
     set_label_text(g_app.sni_empty_lbl, "(No background tray apps currently registered)");
 
     g_app.notif_count_lbl = XtVaCreateManagedWidget(
         "notifCnt", xmLabelWidgetClass, p1,
-        XmNtopAttachment, XmATTACH_WIDGET,
-        XmNtopWidget, sni_frame,
-        XmNtopOffset, 8,
-        XmNleftAttachment, XmATTACH_FORM,
-        NULL
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, sni_frame, XmNtopOffset, 8,
+        XmNleftAttachment, XmATTACH_FORM, NULL
     );
     Widget nbtn_rc = XtVaCreateManagedWidget(
         "nbtnRC", xmRowColumnWidgetClass, p1,
-        XmNorientation, XmHORIZONTAL,
-        XmNspacing, 6,
-        XmNbottomAttachment, XmATTACH_FORM,
-        XmNleftAttachment, XmATTACH_FORM,
-        NULL
+        XmNorientation, XmHORIZONTAL, XmNspacing, 6,
+        XmNbottomAttachment, XmATTACH_FORM, XmNleftAttachment, XmATTACH_FORM, NULL
     );
     XmString x_nd = XmStringCreateLocalized("Do Not Disturb");
     g_app.notif_dnd_toggle = XtVaCreateManagedWidget("nDnd", xmToggleButtonWidgetClass, nbtn_rc, XmNlabelString, x_nd, NULL);
     XmStringFree(x_nd);
     XtAddCallback(g_app.notif_dnd_toggle, XmNvalueChangedCallback, toggle_dnd_cb, NULL);
-
-    XmString x_mr = XmStringCreateLocalized("Mark All Read");
-    Widget b_mr = XtVaCreateManagedWidget("bMr", xmPushButtonWidgetClass, nbtn_rc, XmNlabelString, x_mr, NULL);
-    XmStringFree(x_mr);
-    XtAddCallback(b_mr, XmNactivateCallback, mark_read_cb, NULL);
-
-    XmString x_cl = XmStringCreateLocalized("Clear History");
-    Widget b_cl = XtVaCreateManagedWidget("bCl", xmPushButtonWidgetClass, nbtn_rc, XmNlabelString, x_cl, NULL);
-    XmStringFree(x_cl);
-    XtAddCallback(b_cl, XmNactivateCallback, clear_notifs_cb, NULL);
+    make_push_btn(nbtn_rc, "bMr", "Mark All Read", mark_read_cb, NULL);
+    make_push_btn(nbtn_rc, "bCl", "Clear History", clear_notifs_cb, NULL);
 
     g_app.notif_list = XmCreateScrolledList(p1, "notifList", NULL, 0);
-    XtVaSetValues(
-        XtParent(g_app.notif_list),
-        XmNtopAttachment, XmATTACH_WIDGET,
-        XmNtopWidget, g_app.notif_count_lbl,
-        XmNtopOffset, 4,
-        XmNbottomAttachment, XmATTACH_WIDGET,
-        XmNbottomWidget, nbtn_rc,
-        XmNbottomOffset, 6,
-        XmNleftAttachment, XmATTACH_FORM,
-        XmNrightAttachment, XmATTACH_FORM,
-        NULL
-    );
+    XtVaSetValues(XtParent(g_app.notif_list),
+                  XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.notif_count_lbl, XmNtopOffset, 4,
+                  XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, nbtn_rc, XmNbottomOffset, 6,
+                  XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, NULL);
     XtManageChild(g_app.notif_list);
 
     /* --- Page 2: Power & Battery --- */
@@ -1706,109 +2794,106 @@ static void build_console_ui(void) {
         XmNtopAttachment, XmATTACH_FORM,
         XmNleftAttachment, XmATTACH_FORM,
         XmNrightAttachment, XmATTACH_FORM,
-        XmNheight, 64,
-        NULL
+        XmNheight, 64, NULL
     );
     XtAddCallback(g_app.pwr_canvas, XmNexposeCallback, draw_power_gauge_cb, NULL);
     XtAddCallback(g_app.pwr_canvas, XmNresizeCallback, draw_power_gauge_cb, NULL);
     g_app.pwr_detail_lbl = XtVaCreateManagedWidget(
         "pwrDetail", xmLabelWidgetClass, p2,
-        XmNtopAttachment, XmATTACH_WIDGET,
-        XmNtopWidget, g_app.pwr_canvas,
-        XmNtopOffset, 12,
-        XmNleftAttachment, XmATTACH_FORM,
-        XmNalignment, XmALIGNMENT_BEGINNING,
-        NULL
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.pwr_canvas, XmNtopOffset, 12,
+        XmNleftAttachment, XmATTACH_FORM, XmNalignment, XmALIGNMENT_BEGINNING, NULL
     );
 
-    /* --- Page 3: Network & Wi-Fi --- */
+    /* --- Page 3: Network, Wi-Fi Onboarding & VPN --- */
     Widget p3 = g_app.tab_pages[CK_TAB_NETWORK];
     g_app.net_detail_lbl = XtVaCreateManagedWidget(
         "netDetail", xmLabelWidgetClass, p3,
-        XmNtopAttachment, XmATTACH_FORM,
-        XmNleftAttachment, XmATTACH_FORM,
-        XmNalignment, XmALIGNMENT_BEGINNING,
-        NULL
+        XmNtopAttachment, XmATTACH_FORM, XmNleftAttachment, XmATTACH_FORM,
+        XmNalignment, XmALIGNMENT_BEGINNING, NULL
     );
+
+    Widget vpn_bar = XtVaCreateManagedWidget(
+        "vpnBar", xmRowColumnWidgetClass, p3,
+        XmNorientation, XmHORIZONTAL, XmNspacing, 6,
+        XmNbottomAttachment, XmATTACH_FORM, XmNleftAttachment, XmATTACH_FORM, NULL
+    );
+    make_push_btn(vpn_bar, "vpnConnBtn", "Connect VPN", vpn_action_cb, (XtPointer)1);
+    make_push_btn(vpn_bar, "vpnDiscBtn", "Disconnect VPN", vpn_action_cb, (XtPointer)0);
+    make_push_btn(vpn_bar, "bNmt", "Advanced Network Editor...", spawn_cmd_cb,
+                  (XtPointer)"command -v nm-connection-editor >/dev/null 2>&1 && exec nm-connection-editor || exec dtterm -e nmtui");
+
+    g_app.net_vpn_list = XmCreateScrolledList(p3, "netVpnList", NULL, 0);
+    XtVaSetValues(XtParent(g_app.net_vpn_list),
+                  XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, vpn_bar, XmNbottomOffset, 4,
+                  XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM,
+                  XmNtopAttachment, XmATTACH_POSITION, XmNtopPosition, 70, NULL);
+    XtAddCallback(g_app.net_vpn_list, XmNbrowseSelectionCallback, net_vpn_select_cb, NULL);
+    XtManageChild(g_app.net_vpn_list);
+
+    Widget vpn_hdr = XtVaCreateManagedWidget(
+        "vpnHdr", xmLabelWidgetClass, p3,
+        XmNlabelString, XmStringCreateLocalized("VPN & WireGuard Connections:"),
+        XmNalignment, XmALIGNMENT_BEGINNING,
+        XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, XtParent(g_app.net_vpn_list), XmNbottomOffset, 2,
+        XmNleftAttachment, XmATTACH_FORM, NULL
+    );
+
     Widget net_bar = XtVaCreateManagedWidget(
         "netBar", xmRowColumnWidgetClass, p3,
-        XmNorientation, XmHORIZONTAL,
-        XmNspacing, 8,
-        XmNbottomAttachment, XmATTACH_FORM,
-        XmNleftAttachment, XmATTACH_FORM,
-        NULL
+        XmNorientation, XmHORIZONTAL, XmNspacing, 6,
+        XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, vpn_hdr, XmNbottomOffset, 6,
+        XmNleftAttachment, XmATTACH_FORM, NULL
     );
-    XmString x_nwf = XmStringCreateLocalized("Wi-Fi Radio Enabled");
+    XmString x_nwf = XmStringCreateLocalized("Wi-Fi Radio");
     g_app.net_wifi_toggle = XtVaCreateManagedWidget("nWf", xmToggleButtonWidgetClass, net_bar, XmNlabelString, x_nwf, NULL);
     XmStringFree(x_nwf);
     XtAddCallback(g_app.net_wifi_toggle, XmNvalueChangedCallback, toggle_wifi_cb, NULL);
-
-    XmString x_nmt = XmStringCreateLocalized("Configure Connections...");
-    Widget b_nmt = XtVaCreateManagedWidget("bNmt", xmPushButtonWidgetClass, net_bar, XmNlabelString, x_nmt, NULL);
-    XmStringFree(x_nmt);
-    XtAddCallback(b_nmt, XmNactivateCallback, spawn_cmd_cb,
-                  (XtPointer)"command -v nm-connection-editor >/dev/null 2>&1 && exec nm-connection-editor || exec dtterm -e nmtui");
+    make_push_btn(net_bar, "wifiConnBtn", "Connect Wi-Fi...", connect_selected_wifi_cb, NULL);
+    make_push_btn(net_bar, "wifiDiscBtn", "Disconnect Wi-Fi", disconnect_wifi_cb, NULL);
+    make_push_btn(net_bar, "wifiHiddenBtn", "Hidden Wi-Fi...", hidden_wifi_cb, NULL);
 
     g_app.net_ap_list = XmCreateScrolledList(p3, "netApList", NULL, 0);
-    XtVaSetValues(
-        XtParent(g_app.net_ap_list),
-        XmNtopAttachment, XmATTACH_WIDGET,
-        XmNtopWidget, g_app.net_detail_lbl,
-        XmNtopOffset, 8,
-        XmNbottomAttachment, XmATTACH_WIDGET,
-        XmNbottomWidget, net_bar,
-        XmNbottomOffset, 6,
-        XmNleftAttachment, XmATTACH_FORM,
-        XmNrightAttachment, XmATTACH_FORM,
-        NULL
-    );
+    XtVaSetValues(XtParent(g_app.net_ap_list),
+                  XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.net_detail_lbl, XmNtopOffset, 6,
+                  XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, net_bar, XmNbottomOffset, 4,
+                  XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, NULL);
+    XtAddCallback(g_app.net_ap_list, XmNbrowseSelectionCallback, net_ap_select_cb, NULL);
+    XtAddCallback(g_app.net_ap_list, XmNdefaultActionCallback, connect_selected_wifi_cb, NULL);
     XtManageChild(g_app.net_ap_list);
 
-    /* --- Page 4: Bluetooth --- */
+    /* --- Page 4: Bluetooth Discovery & Pairing Agent --- */
     Widget p4 = g_app.tab_pages[CK_TAB_BLUETOOTH];
     g_app.bt_detail_lbl = XtVaCreateManagedWidget(
         "btDetail", xmLabelWidgetClass, p4,
-        XmNtopAttachment, XmATTACH_FORM,
-        XmNleftAttachment, XmATTACH_FORM,
-        XmNalignment, XmALIGNMENT_BEGINNING,
-        NULL
+        XmNtopAttachment, XmATTACH_FORM, XmNleftAttachment, XmATTACH_FORM,
+        XmNalignment, XmALIGNMENT_BEGINNING, NULL
     );
     Widget bt_bar = XtVaCreateManagedWidget(
         "btBar", xmRowColumnWidgetClass, p4,
-        XmNorientation, XmHORIZONTAL,
-        XmNspacing, 8,
-        XmNbottomAttachment, XmATTACH_FORM,
-        XmNleftAttachment, XmATTACH_FORM,
-        NULL
+        XmNorientation, XmHORIZONTAL, XmNspacing, 6,
+        XmNbottomAttachment, XmATTACH_FORM, XmNleftAttachment, XmATTACH_FORM, NULL
     );
-    XmString x_btp = XmStringCreateLocalized("Adapter Powered");
+    XmString x_btp = XmStringCreateLocalized("Powered");
     g_app.bt_power_toggle = XtVaCreateManagedWidget("btPwr", xmToggleButtonWidgetClass, bt_bar, XmNlabelString, x_btp, NULL);
     XmStringFree(x_btp);
     XtAddCallback(g_app.bt_power_toggle, XmNvalueChangedCallback, toggle_bt_cb, NULL);
 
-    XmString x_btc = XmStringCreateLocalized("Connect Selected");
-    Widget b_btc = XtVaCreateManagedWidget("btConn", xmPushButtonWidgetClass, bt_bar, XmNlabelString, x_btc, NULL);
-    XmStringFree(x_btc);
-    XtAddCallback(b_btc, XmNactivateCallback, bt_connect_action_cb, (XtPointer)1);
+    XmString x_bts = XmStringCreateLocalized("Scan Devices");
+    g_app.bt_scan_toggle = XtVaCreateManagedWidget("btScan", xmToggleButtonWidgetClass, bt_bar, XmNlabelString, x_bts, NULL);
+    XmStringFree(x_bts);
+    XtAddCallback(g_app.bt_scan_toggle, XmNvalueChangedCallback, toggle_bt_scan_cb, NULL);
 
-    XmString x_btd = XmStringCreateLocalized("Disconnect Selected");
-    Widget b_btd = XtVaCreateManagedWidget("btDisc", xmPushButtonWidgetClass, bt_bar, XmNlabelString, x_btd, NULL);
-    XmStringFree(x_btd);
-    XtAddCallback(b_btd, XmNactivateCallback, bt_connect_action_cb, (XtPointer)0);
+    make_push_btn(bt_bar, "btPair", "Pair", bt_pair_action_cb, NULL);
+    make_push_btn(bt_bar, "btConn", "Connect", bt_connect_action_cb, (XtPointer)1);
+    make_push_btn(bt_bar, "btDisc", "Disconnect", bt_connect_action_cb, (XtPointer)0);
+    make_push_btn(bt_bar, "btTrust", "Trust / Untrust", bt_trust_toggle_cb, NULL);
+    make_push_btn(bt_bar, "btForget", "Forget", bt_forget_action_cb, NULL);
 
     g_app.bt_dev_list = XmCreateScrolledList(p4, "btDevList", NULL, 0);
-    XtVaSetValues(
-        XtParent(g_app.bt_dev_list),
-        XmNtopAttachment, XmATTACH_WIDGET,
-        XmNtopWidget, g_app.bt_detail_lbl,
-        XmNtopOffset, 8,
-        XmNbottomAttachment, XmATTACH_WIDGET,
-        XmNbottomWidget, bt_bar,
-        XmNbottomOffset, 6,
-        XmNleftAttachment, XmATTACH_FORM,
-        XmNrightAttachment, XmATTACH_FORM,
-        NULL
-    );
+    XtVaSetValues(XtParent(g_app.bt_dev_list),
+                  XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.bt_detail_lbl, XmNtopOffset, 8,
+                  XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, bt_bar, XmNbottomOffset, 6,
+                  XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, NULL);
     XtAddCallback(g_app.bt_dev_list, XmNbrowseSelectionCallback, bt_select_cb, NULL);
     XtManageChild(g_app.bt_dev_list);
 
@@ -1868,7 +2953,6 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* Single-instance handoff for interactive invocations when daemon is already active */
     if (!g_app.gauge_mode && !g_app.daemon_hidden && !g_app.standalone &&
         bus_name_has_owner("org.ckcore.Status")) {
         ck_status_dbus_raise_existing(req_tab_str);
@@ -1904,6 +2988,10 @@ int main(int argc, char **argv) {
     ck_status_hw_poll(&g_app.model);
     if (!g_app.gauge_mode) {
         ck_status_set_raise_callback(on_dbus_raise_tab);
+        ck_status_dbus_set_agent_callbacks(
+            on_nm_secret_prompt, on_nm_secret_cancel,
+            on_bt_agent_prompt, on_bt_agent_cancel
+        );
         ck_status_dbus_init(&g_app.model, on_dbus_toast, on_dbus_state_changed, NULL);
         build_console_ui();
     } else {
@@ -1912,8 +3000,10 @@ int main(int argc, char **argv) {
 
     XtRealizeWidget(g_app.toplevel);
     refresh_theme_colors(g_app.toplevel);
+    if (!g_app.gauge_mode) {
+        XtAddEventHandler(g_app.toplevel, PropertyChangeMask, False, status_prop_eh, NULL);
+    }
 
-    /* Ensure WM_CLASS res_name matches ck-status-gauge BEFORE MapNotify for .fp TYPE client */
     XClassHint ch = {
         .res_name = (char *)app_name,
         .res_class = (char *)"CkStatus",
@@ -1932,6 +3022,10 @@ int main(int argc, char **argv) {
     int dbus_fd = ck_status_dbus_get_fd();
     if (dbus_fd >= 0) {
         XtAppAddInput(g_app.app_ctx, dbus_fd, (XtPointer)XtInputReadMask, dbus_fd_input_cb, NULL);
+    }
+    int sys_fd = ck_status_dbus_get_sys_fd();
+    if (sys_fd >= 0) {
+        XtAppAddInput(g_app.app_ctx, sys_fd, (XtPointer)XtInputReadMask, dbus_fd_input_cb, NULL);
     }
 
     refresh_all_ui();

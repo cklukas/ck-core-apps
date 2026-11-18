@@ -26,8 +26,10 @@ In addition to a C compiler (`gcc-14` / `clang`), C++20 compiler (`g++-14` / `cl
 | Dependency | Used by |
 | --- | --- |
 | `libx11-dev`, `libxt-dev`, `libxpm-dev`, `libxinerama-dev` | All Motif/CDE applications |
-| `libcairo2-dev` | [`ck-clock`](companions/ck-clock.md) |
-| `libasound2-dev` (`-lasound`) | [`ck-mixer`](tools/ck-mixer.md) |
+| `libcairo2-dev` | [`ck-clock`](companions/ck-clock.md), [`ck-status`](companions/ck-status.md) |
+| `libdbus-1-dev` (`-ldbus-1`) | [`ck-status`](companions/ck-status.md), [`ck-polkit-agent`](tools/ck-polkit-agent.md) |
+| `libpulse-dev` (`-lpulse`), `libasound2-dev` (`-lasound`) | [`ck-mixer`](tools/ck-mixer.md), [`ck-status`](companions/ck-status.md) |
+| `libwayland-dev`, `wayland-protocols` | [`ck-grab`](tools/ck-grab.md), [`ck-launch`](tools/ck-launch.md) |
 | `libxfixes-dev`, `libpng-dev` | [`ck-grab`](tools/ck-grab.md) |
 | `libcurl4-openssl-dev`, `libxft-dev`, `libfontconfig1-dev`, `libfreetype-dev` | [`ck-coins`](companions/ck-coins.md) |
 | CEF binary archive (`./download_cef.sh`) | [`ck-browser`](companions/ck-browser.md) |

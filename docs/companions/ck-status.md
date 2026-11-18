@@ -1,12 +1,12 @@
 ---
 title: System Status & Notifications (ck-status)
 sidebar_label: System Status
-description: Workstation and laptop power/battery, Wi-Fi/network, Bluetooth, FreeDesktop Notifications server, StatusNotifier system tray, and Front Panel live gauge for CK Core CDE.
+description: Workstation and laptop power/battery, native Motif Wi-Fi/VPN onboarding, NetworkManager SecretAgent, BlueZ pairing agent, MPRIS media transport, FreeDesktop Notifications server, StatusNotifier tray, and Front Panel gauge for CK Core CDE.
 ---
 
 # System Status & Notifications (`ck-status`)
 
-`ck-status` (`CkStatus` X application class) provides modern Linux desktop notifications, `StatusNotifier` background tray hosting, and laptop/workstation hardware status controls in an authentic 1995 SunSoft / IBM CDE Motif interface that runs identically on **CDE (Wayland)** and **CDE (X11 / XLibre)**.
+`ck-status` (`CkStatus` X application class) provides modern Linux desktop notifications, `StatusNotifier` background tray hosting, native Wi-Fi/VPN onboarding, Bluetooth discovery and pairing, MPRIS media transport, and laptop/workstation hardware telemetry in an authentic 1995 SunSoft / IBM CDE Motif interface that runs identically on **CDE (Wayland)** and **CDE (X11 / XLibre)**.
 
 ## Subsystems
 
@@ -15,8 +15,9 @@ description: Workstation and laptop power/battery, Wi-Fi/network, Bluetooth, Fre
 | **Desktop Notifications** | `org.freedesktop.Notifications` (`/org/freedesktop/Notifications`) | Hosts standard Linux notifications (`notify-send`, browsers, mailers), displays 3D-beveled CDE toast banners above the Front Panel, supports *Do Not Disturb*, maintains a session history list, and toggles `$HOME/.dt/notifications.unread` for the Front Panel's central Switch indicator lamp. |
 | **System Tray (`SNI`)** | `org.kde.StatusNotifierWatcher` & `org.freedesktop.StatusNotifierWatcher` (`/StatusNotifierWatcher`) | Hosts modern Linux background tray items, decodes network-byte-order ARGB32 `IconPixmap` icons onto Motif controls, tracks `NameOwnerChanged` disconnects, and dispatches `Activate`, `SecondaryActivate`, and `ContextMenu`. |
 | **Power & System Load** | `/sys/class/power_supply/*` + `/sys/firmware/acpi/platform_profile` + `/proc/stat` + `/proc/loadavg` | Displays an AA-proportioned 4-cell battery, AC mains power plug icon, charge percentage, watt draw, runtime/charge estimate, CPU activity percentage, load averages, and platform power profile on laptops; omits battery bars on desktop workstations without a battery and shows AC mains + CPU/system load instead. |
-| **Network & Wi-Fi** | `org.freedesktop.NetworkManager` + `/sys/class/net/*` + `/proc/net/wireless` + `getifaddrs()` | Displays primary link status, IPv4/IPv6 addresses, RX/TX byte counters, Wi-Fi radio enable toggle, scanned SSIDs with signal bars, and one-click connection setup (`nm-connection-editor` or `dtterm -e nmtui`). |
-| **Bluetooth** | `org.bluez` (`ObjectManager`) + `/sys/class/bluetooth/*` | Displays adapter power state, toggles `org.bluez.Adapter1.Powered`, lists paired/discovered devices, and invokes `Connect` / `Disconnect`. |
+| **Network, Wi-Fi Onboarding & VPN** | `org.freedesktop.NetworkManager` + `org.freedesktop.NetworkManager.SecretAgent` (`/org/freedesktop/NetworkManager/SecretAgent`) | Lists scanned Wi-Fi networks (`[Open]`, `[WPA2/WPA3-PSK]`, `[WPA3-SAE]`, `[WPA-Enterprise 802.1X]`, `[Saved]`) and saved **VPN / WireGuard** profiles; onboards new Personal (`wpa-psk`/`sae`), Enterprise `802.1X` (`PEAP`/`TTLS`, `MSCHAPv2`/`PAP`, identity, CA cert / system CA, password), Open, and **Hidden Wi-Fi** networks via native Motif dialogs (`AddAndActivateConnection`); activates/disconnects VPNs; and answers `SecretAgent.GetSecrets` prompts asynchronously for saved Wi-Fi and VPN (`a{ss}`) connections. |
+| **Bluetooth & Pairing Agent** | `org.bluez` (`ObjectManager`, `Adapter1`, `Device1`) + `org.bluez.Agent1` (`/org/ckcore/bluez/agent`) | Registers as the session's `KeyboardDisplay` default BlueZ pairing agent; toggles adapter power and live **Scan Devices** (`StartDiscovery` / `StopDiscovery`); executes **Pair**, **Connect**, **Disconnect**, **Trust / Untrust**, and **Forget** (`RemoveDevice`); and presents non-blocking Motif modals for 6-digit passkey numeric comparison (`RequestConfirmation`), PIN/passkey entry, display codes, and service authorization. |
+| **Audio Summary & MPRIS Media** | `libpulse` + `org.mpris.MediaPlayer2.Player` | Displays default PipeWire / PulseAudio output sink and microphone volume/mute status, one-click launch of [`ck-mixer`](../tools/ck-mixer.md), and active MPRIS media player track/artist status with **Prev**, **Play / Pause**, and **Next** transport controls on *Overview*. |
 | **Software & Security Updates** | `/var/lib/update-notifier/updates-available` (`CK_STATUS_UPDATES_FILE`) | Reports pending package and security update counts on the *Overview* tab and launches the installed Software Center (*Ubuntu App Center*, *Software Updater*, *GNOME Software*, *Synaptic*, or APT terminal inspection). |
 
 ## Front Panel integration and modes
@@ -34,6 +35,6 @@ ck-status [--tab overview|notifications|power|network|bluetooth]
           [--daemon] [--gauge] [--pin-gauge | --unpin-gauge] [--standalone]
 ```
 
-- `--daemon`: Starts unmapped as the session notification and `StatusNotifierWatcher` service (automatically invoked by `Xsession.wayland`); subsequent `ck-status --tab <name>` invocations raise and switch the running instance over `org.ckcore.Status`.
+- `--daemon`: Starts unmapped as the session notification, `StatusNotifierWatcher`, `NetworkManager` `SecretAgent`, and `BlueZ` `Agent1` service (automatically invoked by `Xsession.wayland` and X11 session startup); subsequent `ck-status --tab <name>` invocations raise and switch the running instance over `org.ckcore.Status`.
 - `--gauge`: Runs as a compact `74×54` Front Panel `TYPE client` instrument cluster (`WM_CLASS` `ck-status-gauge`).
 - `--pin-gauge` / `--unpin-gauge`: Installs or removes `~/.dt/types/ckstatus_gauge.fp` and reloads the Front Panel.

@@ -2,6 +2,20 @@
 
 ## 2026-11-18
 
+- Add **`ck-launch`**, a `Super` / `Alt+F2` keyboard-driven Motif quick-launcher
+  (`src/ck-launch/`, `tests/ck_launch_test.c`, `docs/tools/ck-launch.md`) with
+  instant fuzzy search across XDG `.desktop` applications (`XDG_DATA_HOME` /
+  `XDG_DATA_DIRS` override precedence, Flatpak/Snap directories, `Terminal=true`
+  `dtterm` wrapping), open windows (`zwlr_foreign_toplevel_manager_v1` on
+  Wayland and `_NET_CLIENT_LIST` / `_NET_ACTIVE_WINDOW` on X11/XLibre), CDE
+  settings/actions, Software Center discovery, and inline calculator
+  expressions (`=`, `+`, `-`, `*`, `/`, `%`, `^`, `sqrt`, trig/log, hex) (WP-12).
+- Add pending package & security update reporting (`CK_STATUS_UPDATES_FILE` /
+  `/var/lib/update-notifier/updates-available`) and *Software & Security
+  Updates...* / *Quick Launch* actions to `ck-status` (`Overview` tab).
+
+## 2026-11-18
+
 - Include CK-Core CDE copyright, GitHub repository URL
   (`https://github.com/cklukas/ck-core-cde`), and runtime `DtVersion` on the
   *CDE* tab of shared About dialogs (`src/shared/about_dialog.c`,

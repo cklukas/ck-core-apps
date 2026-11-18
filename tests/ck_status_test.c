@@ -72,12 +72,26 @@ int main(void) {
                    " face | tus | link level noise |  nwid  crypt   frag\n"
                    " wlan0: 0000   56.  -54.  -256        0      0      0\n");
 
+    char upd_file[660];
+    snprintf(upd_file, sizeof(upd_file), "%s/updates-available", work);
+    write_str_file(
+        upd_file,
+        "9 updates can be applied immediately.\n"
+        "3 of these updates are standard security updates.\n"
+    );
+
     setenv("HOME", home, 1);
     setenv("CK_STATUS_SYSFS_ROOT", sysfs, 1);
     setenv("CK_STATUS_PROC_NET_WIRELESS", proc_w, 1);
+    setenv("CK_STATUS_UPDATES_FILE", upd_file, 1);
 
     CkStatusModel model = {0};
     ck_status_hw_poll(&model);
+
+    assert(model.updates.available == true);
+    assert(model.updates.total_updates == 9);
+    assert(model.updates.security_updates == 3);
+    assert(strstr(model.updates.summary, "3 security updates") != NULL);
 
     assert(model.battery.present == true);
     assert(model.battery.discharging == true);

@@ -765,10 +765,86 @@ static void poll_system_load(CkSystemLoadState *load) {
     }
 }
 
+static bool hw_prog_in_path(const char *prog) {
+    if (!prog || !prog[0]) return false;
+    const char *p = getenv("PATH");
+    if (!p || !p[0]) p = "/usr/dt/bin:/usr/local/bin:/usr/bin:/bin";
+    while (*p) {
+        const char *col = strchr(p, ':');
+        size_t len = col ? (size_t)(col - p) : strlen(p);
+        if (len > 0 && len < 512) {
+            char cand[640];
+            memcpy(cand, p, len);
+            cand[len] = '/';
+            safe_copy(cand + len + 1, sizeof(cand) - len - 1, prog);
+            if (access(cand, X_OK) == 0) return true;
+        }
+        if (!col) break;
+        p = col + 1;
+    }
+    return false;
+}
+
+static void poll_updates(CkUpdateState *upd) {
+    memset(upd, 0, sizeof(*upd));
+
+    const char *stores[][2] = {
+        {"update-manager", "Software Updater"},
+        {"snap-store",     "Ubuntu App Center"},
+        {"gnome-software", "Software Center"},
+        {"synaptic",       "Synaptic Package Manager"},
+    };
+    for (size_t i = 0; i < sizeof(stores) / sizeof(stores[0]); ++i) {
+        if (hw_prog_in_path(stores[i][0])) {
+            safe_copy(upd->store_cmd, sizeof(upd->store_cmd), stores[i][0]);
+            safe_copy(upd->store_label, sizeof(upd->store_label), stores[i][1]);
+            break;
+        }
+    }
+
+    const char *stamp = getenv("CK_STATUS_UPDATES_FILE");
+    if (!stamp || !stamp[0]) {
+        stamp = "/var/lib/update-notifier/updates-available";
+    }
+    FILE *fp = fopen(stamp, "r");
+    if (fp) {
+        upd->available = true;
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            int n = 0;
+            if (sscanf(line, "%d update", &n) == 1 || sscanf(line, "%d package", &n) == 1) {
+                if (strstr(line, "security")) {
+                    upd->security_updates = n;
+                } else if (upd->total_updates == 0) {
+                    upd->total_updates = n;
+                }
+            } else if (strstr(line, "security update") && sscanf(line, "%d", &n) == 1) {
+                upd->security_updates = n;
+            }
+        }
+        fclose(fp);
+    }
+
+    if (upd->security_updates > 0) {
+        snprintf(upd->summary, sizeof(upd->summary),
+                 "%d pending (%d security update%s)",
+                 upd->total_updates >= upd->security_updates ? upd->total_updates : upd->security_updates,
+                 upd->security_updates,
+                 upd->security_updates == 1 ? "" : "s");
+    } else if (upd->total_updates > 0) {
+        snprintf(upd->summary, sizeof(upd->summary),
+                 "%d package update%s available",
+                 upd->total_updates, upd->total_updates == 1 ? "" : "s");
+    } else {
+        safe_copy(upd->summary, sizeof(upd->summary), "Up to date (0 pending security updates)");
+    }
+}
+
 void ck_status_hw_poll(CkStatusModel *model) {
     if (!model) return;
     poll_battery(&model->battery);
     poll_system_load(&model->load);
+    poll_updates(&model->updates);
     poll_network(&model->net);
     poll_bluetooth(&model->bt);
 }

@@ -1016,12 +1016,13 @@ static void refresh_all_ui(void) {
     const CkStatusModel *m = &g_app.model;
 
     /* Overview summary */
-    char ov[768];
+    char ov[896];
     snprintf(
         ov, sizeof(ov),
         "Power Source:      %s%s\n"
         "Primary Network:   %s  (%s)\n"
         "Bluetooth Radio:   %s\n"
+        "Software Updates:  %s\n"
         "Notifications:     %d total (%d unread)  |  Do Not Disturb: %s\n"
         "StatusNotifier:    %d active background tray item(s)",
         m->battery.present ? m->battery.status_text : "Workstation AC",
@@ -1029,6 +1030,7 @@ static void refresh_all_ui(void) {
         m->net.connected ? (m->net.primary_iface[0] ? m->net.primary_iface : "Online") : "Disconnected",
         m->net.ipv4[0] ? m->net.ipv4 : "no IPv4",
         m->bt.adapter_present ? (m->bt.powered ? "Powered On" : "Powered Off") : "Not Present",
+        m->updates.summary[0] ? m->updates.summary : "Up to date",
         m->notif_count, m->unread_count, m->dnd_enabled ? "ON" : "OFF",
         m->sni_count
     );
@@ -1275,6 +1277,32 @@ static void bt_connect_action_cb(Widget w, XtPointer client_data, XtPointer call
         ck_status_bt_set_device_connected(g_app.model.bt.devices[idx].dbus_path, connect);
         ck_status_hw_poll(&g_app.model);
         refresh_all_ui();
+    }
+}
+
+static void open_software_updates_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    const char *store = g_app.model.updates.store_cmd;
+    if (fork() == 0) {
+        setsid();
+        if (store && store[0]) {
+            execlp(store, store, (char *)NULL);
+        }
+        execl("/usr/dt/bin/dtterm", "dtterm", "-title", "System Package Updates",
+              "-e", "/bin/sh", "-c",
+              "echo '=== Upgradable APT Packages ==='; apt list --upgradable 2>/dev/null; "
+              "echo ''; echo 'Run: sudo apt update && sudo apt upgrade'; exec ${SHELL:-/bin/sh}",
+              (char *)NULL);
+        _exit(127);
+    }
+}
+
+static void open_quick_launch_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    if (fork() == 0) {
+        setsid();
+        execlp("ck-launch", "ck-launch", (char *)NULL);
+        _exit(127);
     }
 }
 
@@ -1575,6 +1603,23 @@ static void build_console_ui(void) {
     g_app.ov_bt_toggle = XtVaCreateManagedWidget("ovBt", xmToggleButtonWidgetClass, p0_rc, XmNlabelString, x_bt, NULL);
     XmStringFree(x_bt);
     XtAddCallback(g_app.ov_bt_toggle, XmNvalueChangedCallback, toggle_bt_cb, NULL);
+
+    Widget ov_act_rc = XtVaCreateManagedWidget(
+        "ovActRow", xmRowColumnWidgetClass, p0_rc,
+        XmNorientation, XmHORIZONTAL,
+        XmNpacking, XmPACK_TIGHT,
+        XmNspacing, 8,
+        NULL
+    );
+    XmString x_sw = XmStringCreateLocalized("Software & Security Updates...");
+    Widget b_sw = XtVaCreateManagedWidget("bSwUpd", xmPushButtonWidgetClass, ov_act_rc, XmNlabelString, x_sw, NULL);
+    XmStringFree(x_sw);
+    XtAddCallback(b_sw, XmNactivateCallback, open_software_updates_cb, NULL);
+
+    XmString x_ql = XmStringCreateLocalized("Quick Launch Apps (Super)...");
+    Widget b_ql = XtVaCreateManagedWidget("bQuickLaunch", xmPushButtonWidgetClass, ov_act_rc, XmNlabelString, x_ql, NULL);
+    XmStringFree(x_ql);
+    XtAddCallback(b_ql, XmNactivateCallback, open_quick_launch_cb, NULL);
 
     /* --- Page 1: Notifications & StatusNotifier Tray --- */
     Widget p1 = g_app.tab_pages[CK_TAB_NOTIFICATIONS];

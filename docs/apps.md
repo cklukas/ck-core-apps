@@ -6,12 +6,13 @@ description: Complete directory of desktop utilities, live companions, browser, 
 
 # Application catalogue
 
-`ck-core-apps` builds **15 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
+`ck-core-apps` builds **16 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
 
 ## Desktop tools
 
 | Application | Summary | Persistence |
 | --- | --- | --- |
+| [`ck-launch`](tools/ck-launch.md) | `Super` / `Alt+F2` instant Motif quick-launcher searching XDG `.desktop` apps, open Wayland/X11 windows, CDE settings, and inline math. | Singleton X11 IPC (`_CK_LAUNCH_SINGLETON`) |
 | [`ck-about`](tools/ck-about.md) | Tabbed CDE, Motif toolkit, and OS version inspector (`XmNotebook`). | CDE session (`geometry`, active tab) |
 | [`ck-calc`](tools/ck-calc.md) | Basic immediate-execution and Scientific expression calculator with CDE palette styling and clipboard menu. | `~/.config/ck-core/ck-calc.view` + CDE session |
 | [`ck-character-map`](tools/ck-character-map.md) | X11 core font and glyph browser with sample preview, font file lookup, and UTF-8 clipboard copy. | CDE session (`geometry`, font/style/size) |

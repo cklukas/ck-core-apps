@@ -116,8 +116,18 @@ typedef struct {
 } CkSystemLoadState;
 
 typedef struct {
+    bool available;
+    int total_updates;
+    int security_updates;
+    char summary[128];
+    char store_cmd[128];
+    char store_label[64];
+} CkUpdateState;
+
+typedef struct {
     CkBatteryState battery;
     CkSystemLoadState load;
+    CkUpdateState updates;
     CkNetState net;
     CkBtState bt;
 

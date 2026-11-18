@@ -37,6 +37,7 @@ nav:
       - docs/dynamic-icons.md
   - title: Desktop Tools
     pages:
+      - docs/tools/ck-launch.md
       - docs/tools/ck-about.md
       - docs/tools/ck-calc.md
       - docs/tools/ck-character-map.md

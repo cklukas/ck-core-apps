@@ -83,6 +83,8 @@ $output/bin/ck-clock
 $output/bin/ck-calc
 $output/bin/ck-character-map
 $output/bin/ck-grab
+$output/bin/ck-status
+$output/bin/ck-launch
 $output/bin/ck-eyes
 $output/bin/ck-coins
 $output/bin/ck-nibbles

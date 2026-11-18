@@ -17,6 +17,7 @@ description: Workstation and laptop power/battery, Wi-Fi/network, Bluetooth, Fre
 | **Power & System Load** | `/sys/class/power_supply/*` + `/sys/firmware/acpi/platform_profile` + `/proc/stat` + `/proc/loadavg` | Displays an AA-proportioned 4-cell battery, AC mains power plug icon, charge percentage, watt draw, runtime/charge estimate, CPU activity percentage, load averages, and platform power profile on laptops; omits battery bars on desktop workstations without a battery and shows AC mains + CPU/system load instead. |
 | **Network & Wi-Fi** | `org.freedesktop.NetworkManager` + `/sys/class/net/*` + `/proc/net/wireless` + `getifaddrs()` | Displays primary link status, IPv4/IPv6 addresses, RX/TX byte counters, Wi-Fi radio enable toggle, scanned SSIDs with signal bars, and one-click connection setup (`nm-connection-editor` or `dtterm -e nmtui`). |
 | **Bluetooth** | `org.bluez` (`ObjectManager`) + `/sys/class/bluetooth/*` | Displays adapter power state, toggles `org.bluez.Adapter1.Powered`, lists paired/discovered devices, and invokes `Connect` / `Disconnect`. |
+| **Software & Security Updates** | `/var/lib/update-notifier/updates-available` (`CK_STATUS_UPDATES_FILE`) | Reports pending package and security update counts on the *Overview* tab and launches the installed Software Center (*Ubuntu App Center*, *Software Updater*, *GNOME Software*, *Synaptic*, or APT terminal inspection). |
 
 ## Front Panel integration and modes
 

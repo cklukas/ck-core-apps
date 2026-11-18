@@ -22,14 +22,21 @@
 #include <X11/extensions/Xfixes.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/cursorfont.h>
+#include <X11/keysym.h>
 #include <X11/xpm.h>
 #include <png.h>
 
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../shared/about_dialog.h"
@@ -41,7 +48,8 @@
 
 typedef enum {
     TARGET_FULL_SCREEN = 0,
-    TARGET_WINDOW = 1
+    TARGET_WINDOW = 1,
+    TARGET_REGION = 2
 } GrabTarget;
 
 typedef enum {
@@ -58,6 +66,7 @@ typedef struct {
     Widget target_option;
     Widget target_item_full;
     Widget target_item_window;
+    Widget target_item_region;
     Widget delay_scale;
     Widget include_frame_toggle;
     Widget include_cursor_toggle;
@@ -69,7 +78,9 @@ typedef struct {
     Widget format_item_png;
     Widget format_item_xpm;
     Widget create_button;
+    Widget copy_clip_button;
     Widget close_button;
+    Widget status_label;
     Widget grid_widget;
     Widget separator;
     SessionData *session_data;
@@ -86,6 +97,10 @@ typedef struct {
     char *last_dir;
     char *pending_path;
     int shell_locked;
+    int has_explicit_crop;
+    int crop_x, crop_y, crop_w, crop_h;
+    int region_canceled;
+    XtIntervalId title_timer_id;
 } GrabApp;
 
 static GrabApp G = {0};
@@ -182,7 +197,7 @@ static int clamp_int(int v, int lo, int hi)
 
 static void grab_load_settings_from_config(void)
 {
-    G.target = (GrabTarget)clamp_int(config_read_int_map(GRAB_SETTINGS_FILENAME, KEY_TARGET, G.target), 0, 1);
+    G.target = (GrabTarget)clamp_int(config_read_int_map(GRAB_SETTINGS_FILENAME, KEY_TARGET, G.target), 0, 2);
     G.delay_seconds = clamp_int(config_read_int_map(GRAB_SETTINGS_FILENAME, KEY_DELAY, G.delay_seconds), 0, 10);
     G.include_frame = config_read_int_map(GRAB_SETTINGS_FILENAME, KEY_INCLUDE_FRAME, G.include_frame) ? 1 : 0;
     G.include_cursor = config_read_int_map(GRAB_SETTINGS_FILENAME, KEY_INCLUDE_CURSOR, G.include_cursor) ? 1 : 0;
@@ -194,7 +209,7 @@ static void grab_apply_session_settings(void)
 {
     if (!G.session_data) return;
     if (session_data_has(G.session_data, KEY_TARGET)) {
-        G.target = (GrabTarget)clamp_int(session_data_get_int(G.session_data, KEY_TARGET, G.target), 0, 1);
+        G.target = (GrabTarget)clamp_int(session_data_get_int(G.session_data, KEY_TARGET, G.target), 0, 2);
     }
     if (session_data_has(G.session_data, KEY_DELAY)) {
         G.delay_seconds = clamp_int(session_data_get_int(G.session_data, KEY_DELAY, G.delay_seconds), 0, 10);
@@ -507,43 +522,299 @@ static void overlay_cursor_on_image(Display *dpy, XImage *img, Window win)
     XFree(cursor);
 }
 
+static XImage *crop_ximage_scaled(Display *dpy, const XImage *src,
+                                  int rx, int ry, int rw, int rh,
+                                  int ref_w, int ref_h)
+{
+    if (!dpy || !src || rw <= 0 || rh <= 0) return NULL;
+    if (ref_w <= 0) ref_w = src->width;
+    if (ref_h <= 0) ref_h = src->height;
+
+    int sx = (rx * src->width) / ref_w;
+    int sy = (ry * src->height) / ref_h;
+    int sw = (rw * src->width + ref_w / 2) / ref_w;
+    int sh = (rh * src->height + ref_h / 2) / ref_h;
+
+    if (sx < 0) { sw += sx; sx = 0; }
+    if (sy < 0) { sh += sy; sy = 0; }
+    if (sx + sw > src->width) sw = src->width - sx;
+    if (sy + sh > src->height) sh = src->height - sy;
+    if (sw <= 0 || sh <= 0) return NULL;
+
+    int scr = DefaultScreen(dpy);
+    Visual *vis = DefaultVisual(dpy, scr);
+    int depth = DefaultDepth(dpy, scr);
+    char *bytes = (char *)calloc((size_t)sw * (size_t)sh, 4);
+    if (!bytes) return NULL;
+
+    XImage *dst = XCreateImage(dpy, vis, (unsigned int)depth, ZPixmap, 0,
+                               bytes, (unsigned int)sw, (unsigned int)sh, 32, 0);
+    if (!dst) {
+        free(bytes);
+        return NULL;
+    }
+
+    for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+            XPutPixel(dst, x, y, XGetPixel((XImage *)src, sx + x, sy + y));
+        }
+    }
+    return dst;
+}
+
+static void set_x11_region_active_prop(Display *dpy, const char *val)
+{
+    if (!dpy) return;
+    Window root = DefaultRootWindow(dpy);
+    Atom a = XInternAtom(dpy, "_DT_GRAB_REGION_ACTIVE", False);
+    XChangeProperty(dpy, root, a, XA_STRING, 8, PropModeReplace,
+                    (const unsigned char *)val, (int)strlen(val));
+    XSync(dpy, False);
+}
+
+static int select_region_x11(Display *dpy, const XImage *frozen_img,
+                             int *out_x, int *out_y, int *out_w, int *out_h)
+{
+    if (!dpy || !frozen_img) return 0;
+    int scr = DefaultScreen(dpy);
+    Window root = RootWindow(dpy, scr);
+    int sw = DisplayWidth(dpy, scr);
+    int sh = DisplayHeight(dpy, scr);
+    int depth = DefaultDepth(dpy, scr);
+    Visual *vis = DefaultVisual(dpy, scr);
+
+    char *dim_bytes = (char *)calloc((size_t)sw * (size_t)sh, 4);
+    if (!dim_bytes) return 0;
+    XImage *dim_img = XCreateImage(dpy, vis, (unsigned int)depth, ZPixmap, 0,
+                                   dim_bytes, (unsigned int)sw, (unsigned int)sh, 32, 0);
+    if (!dim_img) {
+        free(dim_bytes);
+        return 0;
+    }
+
+    PixelFormat fmt = get_pixel_format(frozen_img);
+    for (int y = 0; y < sh; ++y) {
+        int fy = (y * frozen_img->height) / sh;
+        if (fy >= frozen_img->height) fy = frozen_img->height - 1;
+        for (int x = 0; x < sw; ++x) {
+            int fx = (x * frozen_img->width) / sw;
+            if (fx >= frozen_img->width) fx = frozen_img->width - 1;
+            unsigned char r, g, b;
+            pixel_to_rgb(frozen_img, &fmt, XGetPixel((XImage *)frozen_img, fx, fy), &r, &g, &b);
+            XPutPixel(dim_img, x, y,
+                      rgb_to_pixel(&fmt,
+                                   (unsigned char)((r * 55u) / 100u),
+                                   (unsigned char)((g * 55u) / 100u),
+                                   (unsigned char)((b * 55u) / 100u)));
+        }
+    }
+
+    XSetWindowAttributes xswa;
+    memset(&xswa, 0, sizeof(xswa));
+    xswa.override_redirect = True;
+    xswa.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask |
+                      PointerMotionMask | KeyPressMask;
+    Cursor cross = XCreateFontCursor(dpy, XC_crosshair);
+    xswa.cursor = cross;
+
+    Window overlay = XCreateWindow(
+        dpy, root, 0, 0, (unsigned int)sw, (unsigned int)sh, 0,
+        depth, InputOutput, vis,
+        CWOverrideRedirect | CWEventMask | CWCursor, &xswa
+    );
+
+    Pixmap pm_dim = XCreatePixmap(dpy, overlay, (unsigned int)sw, (unsigned int)sh, (unsigned int)depth);
+    Pixmap pm_bright = XCreatePixmap(dpy, overlay, (unsigned int)sw, (unsigned int)sh, (unsigned int)depth);
+    Pixmap pm_work = XCreatePixmap(dpy, overlay, (unsigned int)sw, (unsigned int)sh, (unsigned int)depth);
+    GC gc = XCreateGC(dpy, overlay, 0, NULL);
+
+    XPutImage(dpy, pm_dim, gc, dim_img, 0, 0, 0, 0, (unsigned int)sw, (unsigned int)sh);
+    XPutImage(dpy, pm_bright, gc, (XImage *)frozen_img, 0, 0, 0, 0,
+              (unsigned int)(frozen_img->width < sw ? frozen_img->width : sw),
+              (unsigned int)(frozen_img->height < sh ? frozen_img->height : sh));
+    XDestroyImage(dim_img);
+
+    XColor gold, exact;
+    unsigned long border_px = WhitePixel(dpy, scr);
+    if (XAllocNamedColor(dpy, DefaultColormap(dpy, scr), "#F4C542", &gold, &exact)) {
+        border_px = gold.pixel;
+    }
+
+    XSetWindowBackgroundPixmap(dpy, overlay, pm_dim);
+    XMapRaised(dpy, overlay);
+    XClearWindow(dpy, overlay);
+    XSync(dpy, False);
+
+    (void)XGrabPointer(dpy, overlay, False,
+                       ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                       GrabModeAsync, GrabModeAsync, overlay, cross, CurrentTime);
+    (void)XGrabKeyboard(dpy, overlay, False, GrabModeAsync, GrabModeAsync, CurrentTime);
+    set_x11_region_active_prop(dpy, "1");
+
+    int dragging = 0, done = 0, cancelled = 0;
+    int sx = 0, sy = 0, ex = 0, ey = 0;
+
+    while (!done) {
+        XEvent ev;
+        XNextEvent(dpy, &ev);
+        if (ev.type == KeyPress) {
+            KeySym ks = XLookupKeysym(&ev.xkey, 0);
+            if (ks == XK_Escape) {
+                cancelled = 1;
+                done = 1;
+            }
+        } else if (ev.type == ButtonPress) {
+            if (ev.xbutton.button == Button3) {
+                cancelled = 1;
+                done = 1;
+            } else if (ev.xbutton.button == Button1) {
+                dragging = 1;
+                sx = ex = ev.xbutton.x_root;
+                sy = ey = ev.xbutton.y_root;
+            }
+        } else if (ev.type == MotionNotify && dragging) {
+            while (XCheckTypedWindowEvent(dpy, overlay, MotionNotify, &ev)) {
+                /* coalesce queued motion events */
+            }
+            ex = ev.xmotion.x_root;
+            ey = ev.xmotion.y_root;
+            int x0 = sx < ex ? sx : ex;
+            int y0 = sy < ey ? sy : ey;
+            int rw = abs(ex - sx);
+            int rh = abs(ey - sy);
+            XCopyArea(dpy, pm_dim, pm_work, gc, 0, 0, (unsigned int)sw, (unsigned int)sh, 0, 0);
+            if (rw > 1 && rh > 1) {
+                XCopyArea(dpy, pm_bright, pm_work, gc, x0, y0, (unsigned int)rw, (unsigned int)rh, x0, y0);
+                XSetForeground(dpy, gc, border_px);
+                XSetLineAttributes(dpy, gc, 2, LineSolid, CapButt, JoinMiter);
+                XDrawRectangle(dpy, pm_work, gc, x0, y0, (unsigned int)rw, (unsigned int)rh);
+            }
+            XCopyArea(dpy, pm_work, overlay, gc, 0, 0, (unsigned int)sw, (unsigned int)sh, 0, 0);
+            XFlush(dpy);
+        } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1 && dragging) {
+            ex = ev.xbutton.x_root;
+            ey = ev.xbutton.y_root;
+            dragging = 0;
+            done = 1;
+        }
+    }
+
+    set_x11_region_active_prop(dpy, "0");
+    XUngrabKeyboard(dpy, CurrentTime);
+    XUngrabPointer(dpy, CurrentTime);
+    XFreeGC(dpy, gc);
+    XFreePixmap(dpy, pm_work);
+    XFreePixmap(dpy, pm_bright);
+    XFreePixmap(dpy, pm_dim);
+    XDestroyWindow(dpy, overlay);
+    XFreeCursor(dpy, cross);
+    XSync(dpy, False);
+
+    int rx = sx < ex ? sx : ex;
+    int ry = sy < ey ? sy : ey;
+    int rw = abs(ex - sx);
+    int rh = abs(ey - sy);
+    if (cancelled || rw < 2 || rh < 2) return 0;
+    *out_x = rx;
+    *out_y = ry;
+    *out_w = rw;
+    *out_h = rh;
+    return 1;
+}
+
 static int capture_current_image(void)
 {
     Display *dpy = XtDisplay(G.toplevel);
     if (!dpy) return 0;
 
+    G.region_canceled = 0;
     free_capture_image();
+
+    int wl_target = (G.target == TARGET_WINDOW) ? 1 : 0;
 
     /* Under Wayland (WAYLAND_DISPLAY set), prefer zwlr_screencopy_manager_v1
      * so native Wayland windows, server-side CDE frames, backdrops, and cursor
      * are captured alongside rootless XWayland windows. */
-    if (ck_grab_capture_wayland(
-            dpy,
-            (G.target == TARGET_WINDOW) ? 1 : 0,
-            G.include_frame,
-            G.include_cursor,
-            &G.capture_image,
-            &G.capture_width,
-            &G.capture_height)) {
+    int captured_wayland = ck_grab_capture_wayland(
+        dpy,
+        wl_target,
+        G.include_frame,
+        G.include_cursor,
+        &G.capture_image,
+        &G.capture_width,
+        &G.capture_height
+    );
+
+    if (!captured_wayland) {
+        Window target = None;
+        if (G.target == TARGET_FULL_SCREEN || G.target == TARGET_REGION) {
+            target = DefaultRootWindow(dpy);
+        } else {
+            Window active = get_active_window(dpy);
+            if (active == None || active == PointerRoot) {
+                return 0;
+            }
+            target = resolve_capture_window(dpy, active, G.include_frame);
+        }
+
+        if (!capture_window_image(dpy, target, &G.capture_image, &G.capture_width, &G.capture_height)) {
+            return 0;
+        }
+        overlay_cursor_on_image(dpy, G.capture_image, target);
+    }
+
+    if (G.has_explicit_crop) {
+        XImage *cropped = crop_ximage_scaled(
+            dpy, G.capture_image,
+            G.crop_x, G.crop_y, G.crop_w, G.crop_h,
+            G.capture_image->width, G.capture_image->height
+        );
+        if (!cropped) {
+            free_capture_image();
+            return 0;
+        }
+        XDestroyImage(G.capture_image);
+        G.capture_image = cropped;
+        G.capture_width = cropped->width;
+        G.capture_height = cropped->height;
         return 1;
     }
 
-    Window target = None;
-    if (G.target == TARGET_FULL_SCREEN) {
-        target = DefaultRootWindow(dpy);
-    } else {
-        Window active = get_active_window(dpy);
-        if (active == None || active == PointerRoot) {
+    if (G.target == TARGET_REGION) {
+        int rx = 0, ry = 0, rw = 0, rh = 0;
+        int ref_w = G.capture_image->width;
+        int ref_h = G.capture_image->height;
+        int sel_rc = ck_grab_select_region_wayland(
+            dpy, G.capture_image, &rx, &ry, &rw, &rh, &ref_w, &ref_h
+        );
+        if (sel_rc == 0) {
+            /* Fall back to X11 rubber-band crosshair overlay */
+            ref_w = DisplayWidth(dpy, DefaultScreen(dpy));
+            ref_h = DisplayHeight(dpy, DefaultScreen(dpy));
+            if (!select_region_x11(dpy, G.capture_image, &rx, &ry, &rw, &rh)) {
+                G.region_canceled = 1;
+                free_capture_image();
+                return 0;
+            }
+        } else if (sel_rc < 0) {
+            G.region_canceled = 1;
+            free_capture_image();
             return 0;
         }
-        target = resolve_capture_window(dpy, active, G.include_frame);
+
+        XImage *cropped = crop_ximage_scaled(
+            dpy, G.capture_image, rx, ry, rw, rh, ref_w, ref_h
+        );
+        if (!cropped) {
+            free_capture_image();
+            return 0;
+        }
+        XDestroyImage(G.capture_image);
+        G.capture_image = cropped;
+        G.capture_width = cropped->width;
+        G.capture_height = cropped->height;
     }
 
-    if (!capture_window_image(dpy, target, &G.capture_image, &G.capture_width, &G.capture_height)) {
-        return 0;
-    }
-
-    overlay_cursor_on_image(dpy, G.capture_image, target);
     return 1;
 }
 
@@ -604,6 +875,490 @@ static int write_png_file(const char *path, XImage *img)
     png_destroy_write_struct(&png_ptr, &info_ptr);
     fclose(fp);
     return 1;
+}
+
+typedef struct {
+    unsigned char *buf;
+    size_t len;
+    size_t cap;
+    int failed;
+} PngMemBuf;
+
+static void png_mem_write_cb(png_structp png_ptr, png_bytep data, png_size_t length)
+{
+    PngMemBuf *mb = (PngMemBuf *)png_get_io_ptr(png_ptr);
+    if (!mb || mb->failed || length == 0) return;
+    if (mb->len + length > mb->cap) {
+        size_t new_cap = mb->cap ? mb->cap * 2 : 65536;
+        while (new_cap < mb->len + length) new_cap *= 2;
+        unsigned char *nb = (unsigned char *)realloc(mb->buf, new_cap);
+        if (!nb) {
+            mb->failed = 1;
+            png_error(png_ptr, "out of memory");
+            return;
+        }
+        mb->buf = nb;
+        mb->cap = new_cap;
+    }
+    memcpy(mb->buf + mb->len, data, length);
+    mb->len += length;
+}
+
+static void png_mem_flush_cb(png_structp png_ptr)
+{
+    (void)png_ptr;
+}
+
+static int encode_png_to_memory(XImage *img, unsigned char **out_buf, size_t *out_len)
+{
+    if (!img || !out_buf || !out_len) return 0;
+    *out_buf = NULL;
+    *out_len = 0;
+
+    PngMemBuf mb = {0};
+    png_structp png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    if (!png_ptr) return 0;
+    png_infop info_ptr = png_create_info_struct(png_ptr);
+    if (!info_ptr) {
+        png_destroy_write_struct(&png_ptr, NULL);
+        return 0;
+    }
+    if (setjmp(png_jmpbuf(png_ptr))) {
+        png_destroy_write_struct(&png_ptr, &info_ptr);
+        free(mb.buf);
+        return 0;
+    }
+
+    png_set_write_fn(png_ptr, &mb, png_mem_write_cb, png_mem_flush_cb);
+    png_set_IHDR(png_ptr, info_ptr,
+                 (png_uint_32)img->width, (png_uint_32)img->height,
+                 8, PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE,
+                 PNG_COMPRESSION_TYPE_BASE, PNG_FILTER_TYPE_BASE);
+    png_write_info(png_ptr, info_ptr);
+
+    PixelFormat fmt = get_pixel_format(img);
+    png_bytep row = (png_bytep)malloc((size_t)img->width * 4);
+    if (!row) {
+        png_destroy_write_struct(&png_ptr, &info_ptr);
+        free(mb.buf);
+        return 0;
+    }
+
+    for (int y = 0; y < img->height; ++y) {
+        png_bytep p = row;
+        for (int x = 0; x < img->width; ++x) {
+            unsigned long pix = XGetPixel(img, x, y);
+            unsigned char r, g, b;
+            pixel_to_rgb(img, &fmt, pix, &r, &g, &b);
+            *p++ = r;
+            *p++ = g;
+            *p++ = b;
+            *p++ = 255;
+        }
+        png_write_row(png_ptr, row);
+    }
+    free(row);
+
+    png_write_end(png_ptr, NULL);
+    png_destroy_write_struct(&png_ptr, &info_ptr);
+    if (mb.failed || !mb.buf || mb.len == 0) {
+        free(mb.buf);
+        return 0;
+    }
+    *out_buf = mb.buf;
+    *out_len = mb.len;
+    return 1;
+}
+
+typedef struct {
+    Window requestor;
+    Atom property;
+    size_t offset;
+    int active;
+} X11IncrTransfer;
+
+static int x11_ignore_badwindow(Display *dpy, XErrorEvent *ev)
+{
+    (void)dpy;
+    (void)ev;
+    return 0;
+}
+
+static int copy_png_x11_clipboard(const unsigned char *png_data, size_t png_len)
+{
+    if (!png_data || png_len == 0) return 0;
+
+    int pipefd[2];
+    if (pipe(pipefd) < 0) return 0;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return 0;
+    }
+
+    if (pid == 0) {
+        close(pipefd[0]);
+        pid_t gpid = fork();
+        if (gpid < 0) _exit(1);
+        if (gpid > 0) _exit(0);
+
+        setsid();
+        /* Close inherited X11/Wayland fds except pipefd[1] before opening fresh display */
+        long maxfd = sysconf(_SC_OPEN_MAX);
+        if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+        }
+        for (int fd = 3; fd < (int)maxfd; ++fd) {
+            if (fd != pipefd[1]) close(fd);
+        }
+
+        Display *dpy = XOpenDisplay(NULL);
+        if (!dpy) {
+            char fail = '0';
+            ssize_t wr = write(pipefd[1], &fail, 1);
+            (void)wr;
+            close(pipefd[1]);
+            _exit(1);
+        }
+        XSetErrorHandler(x11_ignore_badwindow);
+
+        Window owner = XCreateSimpleWindow(dpy, DefaultRootWindow(dpy),
+                                           -100, -100, 1, 1, 0, 0, 0);
+        Atom a_clipboard = XInternAtom(dpy, "CLIPBOARD", False);
+        Atom a_targets   = XInternAtom(dpy, "TARGETS", False);
+        Atom a_timestamp = XInternAtom(dpy, "TIMESTAMP", False);
+        Atom a_incr      = XInternAtom(dpy, "INCR", False);
+        Atom a_png       = XInternAtom(dpy, "image/png", False);
+        Atom a_xpng      = XInternAtom(dpy, "image/x-png", False);
+
+        /* Acquire reliable server timestamp via PropertyNotify */
+        Atom a_ts_prop = XInternAtom(dpy, "_CK_GRAB_CLIP_TS", False);
+        XSelectInput(dpy, owner, PropertyChangeMask);
+        unsigned char dummy = 1;
+        XChangeProperty(dpy, owner, a_ts_prop, XA_INTEGER, 8, PropModeReplace, &dummy, 1);
+        Time acquire_time = CurrentTime;
+        XEvent ts_ev;
+        while (1) {
+            XNextEvent(dpy, &ts_ev);
+            if (ts_ev.type == PropertyNotify && ts_ev.xproperty.window == owner) {
+                acquire_time = ts_ev.xproperty.time;
+                break;
+            }
+        }
+        XSelectInput(dpy, owner, 0);
+
+        XSetSelectionOwner(dpy, a_clipboard, owner, acquire_time);
+        XSync(dpy, False);
+        int ok = (XGetSelectionOwner(dpy, a_clipboard) == owner) ? 1 : 0;
+        char status = ok ? '1' : '0';
+        ssize_t wr = write(pipefd[1], &status, 1);
+        (void)wr;
+        close(pipefd[1]);
+        if (!ok) {
+            XDestroyWindow(dpy, owner);
+            XCloseDisplay(dpy);
+            _exit(1);
+        }
+
+        const size_t chunk_max = 196608; /* 192 KiB safe ICCCM chunk */
+        X11IncrTransfer incr = {0};
+
+        while (1) {
+            XEvent ev;
+            XNextEvent(dpy, &ev);
+
+            if (ev.type == SelectionClear && ev.xselectionclear.selection == a_clipboard) {
+                break;
+            }
+
+            if (ev.type == PropertyNotify && incr.active &&
+                ev.xproperty.window == incr.requestor &&
+                ev.xproperty.atom == incr.property &&
+                ev.xproperty.state == PropertyDelete) {
+                if (incr.offset >= png_len) {
+                    XChangeProperty(dpy, incr.requestor, incr.property, a_png, 8,
+                                    PropModeReplace, (const unsigned char *)"", 0);
+                    XSelectInput(dpy, incr.requestor, 0);
+                    XFlush(dpy);
+                    memset(&incr, 0, sizeof(incr));
+                } else {
+                    size_t rem = png_len - incr.offset;
+                    size_t n = rem > chunk_max ? chunk_max : rem;
+                    XChangeProperty(dpy, incr.requestor, incr.property, a_png, 8,
+                                    PropModeReplace, png_data + incr.offset, (int)n);
+                    incr.offset += n;
+                    XFlush(dpy);
+                }
+                continue;
+            }
+
+            if (ev.type == SelectionRequest) {
+                XSelectionRequestEvent *req = &ev.xselectionrequest;
+                XSelectionEvent resp;
+                memset(&resp, 0, sizeof(resp));
+                resp.type = SelectionNotify;
+                resp.display = req->display;
+                resp.requestor = req->requestor;
+                resp.selection = req->selection;
+                resp.target = req->target;
+                resp.property = None;
+                resp.time = req->time;
+
+                Atom prop = (req->property != None) ? req->property : req->target;
+
+                if (req->selection == a_clipboard) {
+                    if (req->target == a_targets) {
+                        Atom targets[4] = { a_targets, a_timestamp, a_png, a_xpng };
+                        XChangeProperty(dpy, req->requestor, prop, XA_ATOM, 32,
+                                        PropModeReplace, (const unsigned char *)targets, 4);
+                        resp.property = prop;
+                    } else if (req->target == a_timestamp) {
+                        long ts_val = (long)acquire_time;
+                        XChangeProperty(dpy, req->requestor, prop, XA_INTEGER, 32,
+                                        PropModeReplace, (const unsigned char *)&ts_val, 1);
+                        resp.property = prop;
+                    } else if (req->target == a_png || req->target == a_xpng) {
+                        if (png_len <= chunk_max) {
+                            XChangeProperty(dpy, req->requestor, prop, req->target, 8,
+                                            PropModeReplace, png_data, (int)png_len);
+                            resp.property = prop;
+                        } else {
+                            long total_sz = (long)png_len;
+                            XSelectInput(dpy, req->requestor, PropertyChangeMask);
+                            XChangeProperty(dpy, req->requestor, prop, a_incr, 32,
+                                            PropModeReplace, (const unsigned char *)&total_sz, 1);
+                            incr.requestor = req->requestor;
+                            incr.property = prop;
+                            incr.offset = 0;
+                            incr.active = 1;
+                            resp.property = prop;
+                        }
+                    }
+                }
+
+                XSendEvent(dpy, req->requestor, False, 0, (XEvent *)&resp);
+                XFlush(dpy);
+            }
+        }
+
+        XDestroyWindow(dpy, owner);
+        XCloseDisplay(dpy);
+        _exit(0);
+    }
+
+    close(pipefd[1]);
+    int wstatus = 0;
+    while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
+
+    char ready = '0';
+    ssize_t rd = read(pipefd[0], &ready, 1);
+    close(pipefd[0]);
+    return (rd == 1 && ready == '1') ? 1 : 0;
+}
+
+static int wait_for_x11_event(Display *dpy, int timeout_ms)
+{
+    if (XPending(dpy) > 0) return 1;
+    int xfd = ConnectionNumber(dpy);
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(xfd, &rfds);
+    struct timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    int rc = select(xfd + 1, &rfds, NULL, NULL, &tv);
+    return (rc > 0) ? 1 : 0;
+}
+
+static int paste_png_x11_clipboard(Display *dpy, unsigned char **out_data, size_t *out_len)
+{
+    if (!dpy || !out_data || !out_len) return 0;
+    *out_data = NULL;
+    *out_len = 0;
+
+    Atom a_clipboard = XInternAtom(dpy, "CLIPBOARD", False);
+    Atom a_png       = XInternAtom(dpy, "image/png", False);
+    Atom a_incr      = XInternAtom(dpy, "INCR", False);
+    Atom a_prop      = XInternAtom(dpy, "_CK_GRAB_PASTE_DATA", False);
+
+    if (XGetSelectionOwner(dpy, a_clipboard) == None) {
+        return 0;
+    }
+
+    Window req_win = XCreateSimpleWindow(dpy, DefaultRootWindow(dpy),
+                                         -100, -100, 1, 1, 0, 0, 0);
+    XSelectInput(dpy, req_win, PropertyChangeMask);
+    XDeleteProperty(dpy, req_win, a_prop);
+    XConvertSelection(dpy, a_clipboard, a_png, a_prop, req_win, CurrentTime);
+    XFlush(dpy);
+
+    int got_notify = 0;
+    Atom notify_prop = None;
+    for (int tries = 0; tries < 30 && !got_notify; ++tries) {
+        if (!wait_for_x11_event(dpy, 100)) continue;
+        while (XPending(dpy) > 0) {
+            XEvent ev;
+            XNextEvent(dpy, &ev);
+            if (ev.type == SelectionNotify && ev.xselection.requestor == req_win) {
+                notify_prop = ev.xselection.property;
+                got_notify = 1;
+                break;
+            }
+        }
+    }
+
+    if (!got_notify || notify_prop == None) {
+        XDestroyWindow(dpy, req_win);
+        return 0;
+    }
+
+    Atom actual_type = None;
+    int actual_format = 0;
+    unsigned long nitems = 0, bytes_after = 0;
+    unsigned char *prop_data = NULL;
+
+    if (XGetWindowProperty(dpy, req_win, a_prop, 0, LONG_MAX / 4, False,
+                           AnyPropertyType, &actual_type, &actual_format,
+                           &nitems, &bytes_after, &prop_data) != Success) {
+        XDestroyWindow(dpy, req_win);
+        return 0;
+    }
+
+    if (actual_type == a_incr) {
+        if (prop_data) XFree(prop_data);
+        XDeleteProperty(dpy, req_win, a_prop);
+        XFlush(dpy);
+
+        unsigned char *buf = NULL;
+        size_t len = 0, cap = 0;
+        int done = 0, failed = 0;
+
+        for (int tries = 0; tries < 50 && !done && !failed; ++tries) {
+            if (!wait_for_x11_event(dpy, 100)) continue;
+            while (XPending(dpy) > 0) {
+                XEvent ev;
+                XNextEvent(dpy, &ev);
+                if (ev.type == PropertyNotify &&
+                    ev.xproperty.window == req_win &&
+                    ev.xproperty.atom == a_prop &&
+                    ev.xproperty.state == PropertyNewValue) {
+                    unsigned char *chunk = NULL;
+                    Atom ct = None;
+                    int cf = 0;
+                    unsigned long cn = 0, cb = 0;
+                    if (XGetWindowProperty(dpy, req_win, a_prop, 0, LONG_MAX / 4, True,
+                                           AnyPropertyType, &ct, &cf, &cn, &cb, &chunk) == Success) {
+                        if (cn == 0) {
+                            if (chunk) XFree(chunk);
+                            done = 1;
+                            break;
+                        }
+                        if (len + cn > cap) {
+                            size_t ncap = cap ? cap * 2 : 65536;
+                            while (ncap < len + cn) ncap *= 2;
+                            unsigned char *nb = (unsigned char *)realloc(buf, ncap);
+                            if (!nb) {
+                                if (chunk) XFree(chunk);
+                                failed = 1;
+                                break;
+                            }
+                            buf = nb;
+                            cap = ncap;
+                        }
+                        memcpy(buf + len, chunk, cn);
+                        len += cn;
+                        XFree(chunk);
+                        XFlush(dpy);
+                    }
+                }
+            }
+        }
+
+        XDestroyWindow(dpy, req_win);
+        if (!done || failed || !buf || len == 0) {
+            free(buf);
+            return 0;
+        }
+        *out_data = buf;
+        *out_len = len;
+        return 1;
+    }
+
+    XDeleteProperty(dpy, req_win, a_prop);
+    XDestroyWindow(dpy, req_win);
+
+    if (!prop_data || nitems == 0) {
+        if (prop_data) XFree(prop_data);
+        return 0;
+    }
+
+    unsigned char *copy = (unsigned char *)malloc(nitems);
+    if (!copy) {
+        XFree(prop_data);
+        return 0;
+    }
+    memcpy(copy, prop_data, nitems);
+    XFree(prop_data);
+    *out_data = copy;
+    *out_len = (size_t)nitems;
+    return 1;
+}
+
+static int copy_image_to_clipboard(XImage *img)
+{
+    unsigned char *png_data = NULL;
+    size_t png_len = 0;
+    if (!encode_png_to_memory(img, &png_data, &png_len)) {
+        return 0;
+    }
+
+    int ok = 0;
+    const char *wl_disp = getenv("WAYLAND_DISPLAY");
+    if (wl_disp && wl_disp[0]) {
+        ok = ck_grab_copy_png_wayland(png_data, png_len);
+    }
+    if (!ok) {
+        ok = copy_png_x11_clipboard(png_data, png_len);
+    }
+
+    free(png_data);
+    return ok;
+}
+
+static int paste_png_from_clipboard(Display *dpy, const char *out_path)
+{
+    if (!out_path || !out_path[0]) return 0;
+    unsigned char *png_data = NULL;
+    size_t png_len = 0;
+    int ok = 0;
+
+    const char *wl_disp = getenv("WAYLAND_DISPLAY");
+    if (wl_disp && wl_disp[0]) {
+        ok = ck_grab_paste_png_wayland(&png_data, &png_len);
+    }
+    if (!ok && dpy) {
+        ok = paste_png_x11_clipboard(dpy, &png_data, &png_len);
+    }
+    if (!ok || !png_data || png_len == 0) {
+        free(png_data);
+        return 0;
+    }
+
+    FILE *fp = fopen(out_path, "wb");
+    if (!fp) {
+        free(png_data);
+        return 0;
+    }
+    size_t wr = fwrite(png_data, 1, png_len, fp);
+    fclose(fp);
+    free(png_data);
+    return (wr == png_len) ? 1 : 0;
 }
 
 static int write_xpm_file(const char *path, XImage *img)
@@ -924,7 +1679,7 @@ static void on_about(Widget w, XtPointer client, XtPointer call)
     about_add_standard_pages(notebook, 1,
                              "Grab",
                              "Grab - Screenshot Utility",
-                             "Capture screenshots of the full screen or\na window with optional delay.",
+                             "Capture screenshots of the full screen, active window,\nor interactive region, and save or copy to clipboard.",
                              True);
 
     XtVaSetValues(shell, XmNwidth, 640, XmNheight, 420, NULL);
@@ -967,12 +1722,23 @@ static void on_delay_changed(Widget w, XtPointer client, XtPointer call)
     save_setting_int(KEY_DELAY, G.delay_seconds);
 }
 
+static void restore_grab_title_cb(XtPointer client, XtIntervalId *id)
+{
+    (void)client;
+    (void)id;
+    G.title_timer_id = 0;
+    if (G.toplevel) {
+        XtVaSetValues(G.toplevel, XmNtitle, "Grab", NULL);
+    }
+}
+
 static void on_create_screenshot(Widget w, XtPointer client, XtPointer call)
 {
     (void)w;
     (void)client;
     (void)call;
-    if (G.hide_window) {
+    int hide_now = G.hide_window || (G.target == TARGET_REGION);
+    if (hide_now) {
         XtUnmapWidget(G.toplevel);
         XSync(XtDisplay(G.toplevel), False);
     }
@@ -982,20 +1748,69 @@ static void on_create_screenshot(Widget w, XtPointer client, XtPointer call)
     }
 
     if (!capture_current_image()) {
-        if (G.hide_window) {
+        if (hide_now) {
             XtMapWidget(G.toplevel);
             XSync(XtDisplay(G.toplevel), False);
         }
-        show_error_dialog("Capture Error", "Failed to capture the requested window.");
+        if (!G.region_canceled) {
+            show_error_dialog("Capture Error", "Failed to capture the requested target.");
+        }
         return;
     }
 
-    if (G.hide_window) {
+    if (hide_now) {
         XtMapWidget(G.toplevel);
         XSync(XtDisplay(G.toplevel), False);
     }
 
     show_save_dialog();
+}
+
+static void on_copy_to_clipboard(Widget w, XtPointer client, XtPointer call)
+{
+    (void)w;
+    (void)client;
+    (void)call;
+    int hide_now = G.hide_window || (G.target == TARGET_REGION);
+    if (hide_now) {
+        XtUnmapWidget(G.toplevel);
+        XSync(XtDisplay(G.toplevel), False);
+    }
+
+    if (G.delay_seconds > 0) {
+        sleep((unsigned int)G.delay_seconds);
+    }
+
+    if (!capture_current_image()) {
+        if (hide_now) {
+            XtMapWidget(G.toplevel);
+            XSync(XtDisplay(G.toplevel), False);
+        }
+        if (!G.region_canceled) {
+            show_error_dialog("Capture Error", "Failed to capture the requested target.");
+        }
+        return;
+    }
+
+    int ok = copy_image_to_clipboard(G.capture_image);
+    free_capture_image();
+
+    if (hide_now) {
+        XtMapWidget(G.toplevel);
+        XSync(XtDisplay(G.toplevel), False);
+    }
+
+    if (!ok) {
+        show_error_dialog("Clipboard Error", "Failed to copy screenshot PNG to the clipboard.");
+        return;
+    }
+
+    if (G.title_timer_id) {
+        XtRemoveTimeOut(G.title_timer_id);
+        G.title_timer_id = 0;
+    }
+    XtVaSetValues(G.toplevel, XmNtitle, "Grab - Copied to Clipboard", NULL);
+    G.title_timer_id = XtAppAddTimeOut(G.app, 2500, restore_grab_title_cb, NULL);
 }
 
 static void on_target_select(Widget w, XtPointer client, XtPointer call)
@@ -1148,11 +1963,26 @@ static void build_ui(void)
     XtAddCallback(G.target_item_window, XmNactivateCallback, on_target_select,
                   (XtPointer)(intptr_t)TARGET_WINDOW);
 
+    XmString s_region = make_string("Region (Drag Rectangle)");
+    G.target_item_region = XtVaCreateManagedWidget("targetRegion",
+                                                   xmPushButtonWidgetClass, target_pd,
+                                                   XmNlabelString, s_region,
+                                                   NULL);
+    XmStringFree(s_region);
+    XtAddCallback(G.target_item_region, XmNactivateCallback, on_target_select,
+                  (XtPointer)(intptr_t)TARGET_REGION);
+
+    Widget initial_target_item = G.target_item_full;
+    if (G.target == TARGET_WINDOW) {
+        initial_target_item = G.target_item_window;
+    } else if (G.target == TARGET_REGION) {
+        initial_target_item = G.target_item_region;
+    }
+
     Arg opt_args[4];
     int n = 0;
     XtSetArg(opt_args[n], XmNsubMenuId, target_pd); n++;
-    XtSetArg(opt_args[n], XmNmenuHistory,
-             (G.target == TARGET_WINDOW) ? G.target_item_window : G.target_item_full); n++;
+    XtSetArg(opt_args[n], XmNmenuHistory, initial_target_item); n++;
     G.target_option = XmCreateOptionMenu(row_form, "targetOption", opt_args, n);
     XtVaSetValues(G.target_option,
                   XmNmarginWidth, 0,
@@ -1216,12 +2046,12 @@ static void build_ui(void)
     Widget create_btn = XmCreatePushButtonGadget(G.work_form, "createButton", NULL, 0);
     XtVaSetValues(create_btn,
                   XmNlabelString, s_create,
-                  XmNmarginWidth, 12,
+                  XmNmarginWidth, 8,
                   XmNmarginHeight, 6,
                   XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 2,
+                  XmNleftPosition, 1,
                   XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 48,
+                  XmNrightPosition, 36,
                   XmNtopAttachment, XmATTACH_WIDGET,
                   XmNtopWidget, separator,
                   XmNtopOffset, 10,
@@ -1233,16 +2063,37 @@ static void build_ui(void)
     XtManageChild(create_btn);
     G.create_button = create_btn;
 
+    XmString s_copy = make_string("Copy to Clipboard");
+    Widget copy_btn = XmCreatePushButtonGadget(G.work_form, "copyClipboardButton", NULL, 0);
+    XtVaSetValues(copy_btn,
+                  XmNlabelString, s_copy,
+                  XmNmarginWidth, 8,
+                  XmNmarginHeight, 6,
+                  XmNleftAttachment, XmATTACH_POSITION,
+                  XmNleftPosition, 38,
+                  XmNrightAttachment, XmATTACH_POSITION,
+                  XmNrightPosition, 73,
+                  XmNtopAttachment, XmATTACH_WIDGET,
+                  XmNtopWidget, separator,
+                  XmNtopOffset, 10,
+                  XmNbottomAttachment, XmATTACH_FORM,
+                  XmNbottomOffset, 6,
+                  NULL);
+    XmStringFree(s_copy);
+    XtAddCallback(copy_btn, XmNactivateCallback, on_copy_to_clipboard, NULL);
+    XtManageChild(copy_btn);
+    G.copy_clip_button = copy_btn;
+
     XmString s_close = make_string("Close");
     Widget close_btn = XmCreatePushButtonGadget(G.work_form, "closeButton", NULL, 0);
     XtVaSetValues(close_btn,
                   XmNlabelString, s_close,
-                  XmNmarginWidth, 12,
+                  XmNmarginWidth, 8,
                   XmNmarginHeight, 6,
                   XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 52,
+                  XmNleftPosition, 75,
                   XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 98,
+                  XmNrightPosition, 99,
                   XmNtopAttachment, XmATTACH_WIDGET,
                   XmNtopWidget, separator,
                   XmNtopOffset, 10,
@@ -1271,6 +2122,7 @@ static void apply_initial_geometry_from_layout(void)
     if (result == XtGeometryYes || result == XtGeometryAlmost) {
         Dimension w = preferred.width;
         Dimension h = preferred.height;
+        if (w < 460) w = 460;
         if (w > 0 && h > 0) {
             XtVaSetValues(G.toplevel, XmNwidth, w, XmNheight, h, NULL);
         }
@@ -1370,6 +2222,10 @@ static void lock_shell_on_map(Widget w, XtPointer client, XEvent *event, Boolean
                 (unsigned)desired_shell_h);
     }
 
+    if (w_width < 460) {
+        XtVaSetValues(w, XmNwidth, 460, NULL);
+        w_width = 460;
+    }
     if (desired_shell_h > 0 && desired_shell_h != shell_h) {
         XtVaSetValues(w, XmNheight, desired_shell_h, NULL);
         w_height = desired_shell_h;
@@ -1385,8 +2241,28 @@ static void lock_shell_on_map(Widget w, XtPointer client, XEvent *event, Boolean
     G.shell_locked = 1;
 }
 
+static int parse_crop_geometry(const char *spec, int *x, int *y, int *w, int *h)
+{
+    if (!spec || !x || !y || !w || !h) return 0;
+    int cx = 0, cy = 0, cw = 0, ch = 0;
+    if (sscanf(spec, "%d,%d,%dx%d", &cx, &cy, &cw, &ch) == 4 ||
+        sscanf(spec, "%d,%d %dx%d", &cx, &cy, &cw, &ch) == 4 ||
+        sscanf(spec, "%dx%d+%d+%d", &cw, &ch, &cx, &cy) == 4) {
+        if (cw > 0 && ch > 0 && cx >= 0 && cy >= 0) {
+            *x = cx;
+            *y = cy;
+            *w = cw;
+            *h = ch;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void strip_cli_capture_args(int *argc_p, char **argv,
                                    const char **cli_out_path,
+                                   const char **cli_paste_path,
+                                   int *cli_clipboard,
                                    int *cli_target,
                                    int *cli_frame,
                                    int *cli_cursor,
@@ -1398,6 +2274,21 @@ static void strip_cli_capture_args(int *argc_p, char **argv,
     for (int i = 1; i < argc; ++i) {
         if ((strcmp(argv[i], "--capture") == 0 || strcmp(argv[i], "-o") == 0) && i + 1 < argc) {
             *cli_out_path = argv[++i];
+        } else if (strcmp(argv[i], "--paste-png") == 0 && i + 1 < argc) {
+            *cli_paste_path = argv[++i];
+        } else if (strcmp(argv[i], "--clipboard") == 0 || strcmp(argv[i], "-c") == 0) {
+            *cli_clipboard = 1;
+        } else if (strcmp(argv[i], "--region") == 0 || strcmp(argv[i], "-r") == 0) {
+            *cli_target = (int)TARGET_REGION;
+        } else if (strcmp(argv[i], "--crop") == 0 && i + 1 < argc) {
+            int cx = 0, cy = 0, cw = 0, ch = 0;
+            if (parse_crop_geometry(argv[++i], &cx, &cy, &cw, &ch)) {
+                G.has_explicit_crop = 1;
+                G.crop_x = cx;
+                G.crop_y = cy;
+                G.crop_w = cw;
+                G.crop_h = ch;
+            }
         } else if (strcmp(argv[i], "--window") == 0) {
             *cli_target = (int)TARGET_WINDOW;
         } else if (strcmp(argv[i], "--full-screen") == 0) {
@@ -1427,12 +2318,14 @@ int main(int argc, char *argv[])
 {
     int session_loaded = 0;
     const char *cli_out_path = NULL;
+    const char *cli_paste_path = NULL;
+    int cli_clipboard = 0;
     int cli_target = -1, cli_frame = -1, cli_cursor = -1, cli_delay = -1, cli_fmt = -1;
 
     XtSetLanguageProc(NULL, NULL, NULL);
 
-    strip_cli_capture_args(&argc, argv, &cli_out_path, &cli_target,
-                           &cli_frame, &cli_cursor, &cli_delay, &cli_fmt);
+    strip_cli_capture_args(&argc, argv, &cli_out_path, &cli_paste_path, &cli_clipboard,
+                           &cli_target, &cli_frame, &cli_cursor, &cli_delay, &cli_fmt);
 
     char *session_id = session_parse_argument(&argc, argv);
     G.session_data = session_data_create(session_id);
@@ -1450,6 +2343,17 @@ int main(int argc, char *argv[])
                   XmNiconName, "Grab",
                   NULL);
 
+    if (cli_paste_path && cli_paste_path[0]) {
+        int ok = paste_png_from_clipboard(XtDisplay(G.toplevel), cli_paste_path);
+        session_data_free(G.session_data);
+        free(G.last_dir);
+        if (!ok) {
+            fprintf(stderr, "ck-grab: failed to paste image/png from clipboard\n");
+            return 1;
+        }
+        return 0;
+    }
+
     if (G.session_data && session_load(G.toplevel, G.session_data)) {
         session_loaded = 1;
         grab_apply_session_settings();
@@ -1461,8 +2365,8 @@ int main(int argc, char *argv[])
     if (cli_delay >= 0) G.delay_seconds = cli_delay;
     if (cli_fmt >= 0) G.format = (GrabFormat)cli_fmt;
 
-    if (cli_out_path && cli_out_path[0]) {
-        if (cli_fmt < 0) {
+    if ((cli_out_path && cli_out_path[0]) || cli_clipboard) {
+        if (cli_out_path && cli_out_path[0] && cli_fmt < 0) {
             const char *dot = strrchr(cli_out_path, '.');
             if (dot && strcasecmp(dot, ".xpm") == 0) {
                 G.format = FORMAT_XPM;
@@ -1472,22 +2376,32 @@ int main(int argc, char *argv[])
             sleep((unsigned int)G.delay_seconds);
         }
         if (!capture_current_image()) {
-            fprintf(stderr, "ck-grab: failed to capture requested target\n");
+            if (!G.region_canceled) {
+                fprintf(stderr, "ck-grab: failed to capture requested target\n");
+            }
             session_data_free(G.session_data);
             free(G.last_dir);
-            return 1;
+            return G.region_canceled ? 2 : 1;
         }
-        int ok = (G.format == FORMAT_XPM)
+        int ok = 1;
+        if (cli_out_path && cli_out_path[0]) {
+            ok = (G.format == FORMAT_XPM)
                      ? write_xpm_file(cli_out_path, G.capture_image)
                      : write_png_file(cli_out_path, G.capture_image);
+            if (!ok) {
+                fprintf(stderr, "ck-grab: failed to write %s\n", cli_out_path);
+            }
+        }
+        if (ok && cli_clipboard) {
+            ok = copy_image_to_clipboard(G.capture_image);
+            if (!ok) {
+                fprintf(stderr, "ck-grab: failed to copy image/png to clipboard\n");
+            }
+        }
         free_capture_image();
         session_data_free(G.session_data);
         free(G.last_dir);
-        if (!ok) {
-            fprintf(stderr, "ck-grab: failed to write %s\n", cli_out_path);
-            return 1;
-        }
-        return 0;
+        return ok ? 0 : 1;
     }
 
     grab_sync_settings_to_session();

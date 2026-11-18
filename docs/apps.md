@@ -6,17 +6,18 @@ description: Complete directory of desktop utilities, live companions, browser, 
 
 # Application catalogue
 
-`ck-core-apps` builds **16 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
+`ck-core-apps` builds **17 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
 
 ## Desktop tools
 
 | Application | Summary | Persistence |
 | --- | --- | --- |
 | [`ck-launch`](tools/ck-launch.md) | `Super` / `Alt+F2` instant Motif quick-launcher searching XDG `.desktop` apps, open Wayland/X11 windows, CDE settings, and inline math. | Singleton X11 IPC (`_CK_LAUNCH_SINGLETON`) |
+| [`ck-polkit-agent`](tools/ck-polkit-agent.md) | Native Motif `org.freedesktop.PolicyKit1.AuthenticationAgent` session daemon presenting hardened CDE padlock authentication dialogs for `pkexec` and administrative actions. | Singleton X11 IPC (`_CK_POLKIT_AGENT_OWNER`) |
 | [`ck-about`](tools/ck-about.md) | Tabbed CDE, Motif toolkit, and OS version inspector (`XmNotebook`). | CDE session (`geometry`, active tab) |
 | [`ck-calc`](tools/ck-calc.md) | Basic immediate-execution and Scientific expression calculator with CDE palette styling and clipboard menu. | `~/.config/ck-core/ck-calc.view` + CDE session |
 | [`ck-character-map`](tools/ck-character-map.md) | X11 core font and glyph browser with sample preview, font file lookup, and UTF-8 clipboard copy. | CDE session (`geometry`, font/style/size) |
-| [`ck-grab`](tools/ck-grab.md) | Full-screen and active-window screenshot utility exporting PNG and XPM with cursor and frame toggles. | `~/.config/ck-core/ck-grab.{view,paths}` + CDE session |
+| [`ck-grab`](tools/ck-grab.md) | Full-screen, active-window, and interactive drag-region screenshot utility exporting PNG/XPM or copying `image/png` directly to the Wayland/X11 clipboard. | `~/.config/ck-core/ck-grab.{view,paths}` + CDE session |
 | [`ck-mixer`](tools/ck-mixer.md) | Multi-column ALSA playback volume control with live hardware event polling and channel filtering. | `~/.config/ck-core/ck-mixer.view` + session geometry |
 | [`ck-tasks`](tools/ck-tasks.md) | Multi-tab task manager covering X11 windows, `/proc` processes, init services, performance meters, and `utmp` users. | CDE session (`geometry`, active tab) |
 

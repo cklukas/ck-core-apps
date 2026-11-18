@@ -2,6 +2,21 @@
 
 ## 2026-11-18
 
+- Add **`ck-polkit-agent`**, a native CK Core Motif ABI 9 PolicyKit
+  authentication agent (`src/ck-polkit-agent/`,
+  `tests/ck_polkit_agent_test.c`, `docs/tools/ck-polkit-agent.md`) implementing
+  `org.freedesktop.PolicyKit1.AuthenticationAgent` (`BeginAuthentication`,
+  `CancelAuthentication`) over Polkit 124+ `/run/polkit/agent-helper.socket`
+  (`polkit-agent-helper-1 --socket-activated`) with classic pipe-spawned helper
+  fallback, `PR_SET_DUMPABLE=0` process hardening, volatile secret wiping, and
+  CDE padlock modal dialogs for both Wayland and X11 sessions (WP-14).
+- Extend **`ck-grab`** (`src/ck-grab/ck-grab.c`, `src/ck-grab/ck-grab-wayland.c`,
+  `docs/tools/ck-grab.md`) with interactive **Region (Drag Rectangle)** capture
+  (`--region` / `-r`, `--crop X,Y,WxH`; `zwlr_layer_shell_v1` `LAYER_OVERLAY`
+  crosshair selector on Wayland and `XGrabPointer` rubber-band crosshair on X11)
+  and direct **Copy to Clipboard** (`--clipboard` / `-c` and `--paste-png`,
+  publishing `image/png` via `zwlr_data_control_manager_v1` / `wl_data_device`
+  on Wayland and `CLIPBOARD` with ICCCM `INCR` support on X11) (WP-14).
 - Add **`ck-launch`**, a `Super` / `Alt+F2` keyboard-driven Motif quick-launcher
   (`src/ck-launch/`, `tests/ck_launch_test.c`, `docs/tools/ck-launch.md`) with
   instant fuzzy search across XDG `.desktop` applications (`XDG_DATA_HOME` /

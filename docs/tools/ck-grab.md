@@ -1,54 +1,57 @@
 ---
 title: Screen Capture (ck-grab)
 sidebar_label: Screen Capture
-description: X11 and Wayland full-screen and active-window screenshot utility exporting PNG and XPM images with optional cursor and window-frame capture.
+description: X11 and Wayland full-screen, active-window, and interactive region screenshot utility with PNG/XPM export and direct clipboard copy.
 ---
 
 # Screen Capture (`ck-grab`)
 
-`ck-grab` (`CkGrab` X application class, window title **Grab**) is a compact Motif screenshot tool for capturing either the full desktop or the currently active window, with optional capture delay, window manager frame inclusion, and pointer cursor compositing across both **X11/XLibre** (`XGetImage` + `XFixesGetCursorImage`) and **Wayland** (`zwlr_screencopy_manager_v1` under `dtwm-wayland` when `WAYLAND_DISPLAY` is set).
+`ck-grab` (`CkGrab` X application class, window title **Grab**) is a compact Motif screenshot utility for capturing the full desktop, the currently active window, or an interactively dragged rectangular region, with optional capture delay, window manager frame inclusion, pointer cursor compositing, PNG/XPM file export, and direct `image/png` clipboard copy across both **CDE (Wayland)** (`dtwm-wayland`) and **CDE (X11 / XLibre)** (`dtwm`).
 
 ## Capture options
 
 | Control / Menu item | Default | Description |
 | --- | --- | --- |
-| **Target** (`Full Screen` / `Active Window`) | `Full Screen` | Captures either the root window or the focused client window (`_NET_ACTIVE_WINDOW`, falling back to `XGetInputFocus`). |
+| **Target** (`Full Screen` / `Active Window` / `Region (Drag Rectangle)`) | `Full Screen` | Captures the full desktop, the focused client window (`_DT_ACTIVE_WINDOW_BOX` on Wayland; `_NET_ACTIVE_WINDOW` / `XGetInputFocus` on X11), or an interactively selected crosshair rectangle. |
 | **Delay (s)** (`0`–`10`) | `0` | Countdown in seconds before reading screen pixels, allowing menus or transient UI states to be staged. |
-| **Settings → Include Window Frame** | Enabled | Walks `XQueryTree` up to the top-level window-manager frame when **Target** is `Active Window`. Disabled when capturing `Full Screen`. |
-| **Settings → Include Mouse Cursor** | Enabled | Composites the live pointer image (`XFixesGetCursorImage`) onto the captured screenshot. |
-| **Settings → Hide Grab Window** | Enabled | Withdraws `ck-grab` before capturing so the tool does not appear in its own screenshot, then restores it afterward. |
+| **Settings → Include Window Frame** | Enabled | Includes the server-side or X11 CDE 3D bevel window frame when **Target** is `Active Window`. Disabled for `Full Screen` and `Region`. |
+| **Settings → Include Mouse Cursor** | Enabled | Composites the live pointer image onto the captured screenshot. |
+| **Settings → Hide Grab Window** | Enabled | Withdraws `ck-grab` before capturing so the utility does not appear in its own screenshot, then restores it afterward (always hidden during interactive `Region` selection). |
 
-## Saving screenshots
+## Saving or copying screenshots
 
-Clicking **Create Screenshot** (or pressing `Return`) captures the target image and opens **Save Screenshot As...** (`XmFileSelectionDialog`):
+- **Create Screenshot (`Return`):** Captures the selected target and opens **Save Screenshot As...** (`XmFileSelectionDialog`) supporting **PNG** (8-bit RGBA via `libpng`) and **XPM** (`XpmWriteFileFromImage`) with automatic extension completion and modal **Overwrite File?** confirmation.
+- **Copy to Clipboard:** Encodes the captured image as `image/png` in memory and publishes it directly to the desktop clipboard:
+  - **Wayland (`WAYLAND_DISPLAY`):** Spawns a background `zwlr_data_control_manager_v1` (with `wl_data_device_manager` fallback) selection owner serving `image/png` and `image/x-png` to both native Wayland and XWayland clients after `ck-grab` closes.
+  - **X11 (`CLIPBOARD`):** Spawns a background X11 `CLIPBOARD` owner serving `TARGETS`, `TIMESTAMP`, `image/png`, and `image/x-png` (including ICCCM `INCR` chunked transfers for large screenshots) until superseded by `SelectionClear`.
 
-- **Output formats:** Choose **PNG** (8-bit RGBA via `libpng`) or **XPM** (`XpmWriteFileFromImage`) from the dialog's **Format** selector.
-- **Automatic extension & overwrite check:** Changing the format updates the file filter (`*.png` or `*.xpm`) and appends the matching extension when omitted. Existing files prompt a modal **Overwrite File?** confirmation before writing.
+## Interactive region selection
+
+Selecting **Region (Drag Rectangle)** (or passing `--region` / `-r`, bound by default to `Shift+Print` in both `dtwm-wayland` and X11 `dtwm`) freezes the current desktop image and opens a dimmed fullscreen crosshair overlay (`zwlr_layer_shell_v1` `LAYER_OVERLAY` on Wayland; `override_redirect` `XGrabPointer` rubber-band overlay on X11):
+
+- **Left-drag:** Highlights the bright region inside a `2 px` CDE gold (`#F4C542`) border and crops to the released rectangle (scaled automatically on fractional-DPI Wayland outputs).
+- **Right-click or `Escape`:** Cancels region selection cleanly (`exit 2` on CLI).
 
 ## Keyboard shortcuts
 
 | Action | Shortcut |
 | --- | --- |
-| **Create Screenshot** | `Return` |
-| **Close** | `Escape` |
+| **Create Screenshot** (in dialog) | `Return` |
+| **Close / Cancel Region** | `Escape` |
 | **File → Exit** | `Alt+F4` |
+| **Desktop-wide Grab UI** (`dtwm` / `dtwm-wayland`) | `Print` |
+| **Desktop-wide Region → Clipboard** (`dtwm` / `dtwm-wayland`) | `Shift+Print` |
 
 ## Command-line options and persistence
 
 ```sh
-ck-grab [--capture <file> | -o <file>] [--window | --full-screen]
+ck-grab [--capture <file> | -o <file>] [--clipboard | -c] [--paste-png <file>]
+        [--window | --full-screen | --region | -r] [--crop X,Y,WxH]
         [--include-frame | --no-frame] [--include-cursor | --no-cursor]
         [--delay <0..10>] [--format png|xpm] [-session <session_id>] [Xt options...]
 ```
 
-- **Direct CLI capture (`--capture <file>` / `-o <file>`):** Captures the requested target immediately (after any `--delay`) and writes the PNG or XPM file without opening the interactive window. Under Wayland (`WAYLAND_DISPLAY`), `Full Screen` composites all active outputs via `zwlr_screencopy_manager_v1` and `Active Window` (`--window`) crops to `dtwm-wayland`'s `_DT_ACTIVE_WINDOW_BOX` (with or without its server-side CDE 3D bevel frame), capturing both native Wayland and XWayland windows cleanly.
-
-- **User configuration:**
-  - `$XDG_CONFIG_HOME/ck-core/ck-grab.view` (default `~/.config/ck-core/ck-grab.view`): persists `target`, `delay`, `include_frame`, `include_cursor`, `hide_window`, and `format`.
-  - `$XDG_CONFIG_HOME/ck-core/ck-grab.paths` (default `~/.config/ck-core/ck-grab.paths`): persists `last_dir` (the last directory visited in the save dialog, defaulting to `$HOME`).
-- **CDE session state:** Saves and restores window position (`x`, `y`, `w`, `h`) alongside `target`, `delay`, `include_frame`, `include_cursor`, `hide_window`, and `format`.
-
-## Current limitations
-
-- `ck-grab` captures either the full screen or the active window; interactive drag-rectangle region selection is not currently implemented.
-- Capture delay runs synchronously on the UI thread before taking the X11 snapshot.
+- `--capture <file>` / `-o <file>` and `--clipboard` / `-c` can be used independently or together to save to disk, copy `image/png` to the clipboard, or both without opening the main window.
+- `--crop X,Y,WxH`: Non-interactive rectangular crop applied directly to the captured image.
+- `--paste-png <file>`: Reads `image/png` from the active Wayland or X11 clipboard and writes it to `<file>`.
+- **User configuration:** `~/.config/ck-core/ck-grab.view` (`target`, `delay`, `include_frame`, `include_cursor`, `hide_window`, `format`) and `~/.config/ck-core/ck-grab.paths` (`last_dir`), plus CDE session geometry restore.

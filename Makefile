@@ -67,6 +67,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-grab \
             $(BIN_DIR)/ck-status \
             $(BIN_DIR)/ck-launch \
+            $(BIN_DIR)/ck-polkit-agent \
             $(BIN_DIR)/ck-eyes \
             $(BIN_DIR)/ck-coins \
             $(BIN_DIR)/ck-browser \
@@ -74,7 +75,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-mines \
             $(BIN_DIR)/ck-plasma-1
 
-.PHONY: all clean check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-launch ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-launch ck-polkit-agent ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -93,7 +94,7 @@ DBUS_LIBS := $(shell pkg-config --libs dbus-1 2>/dev/null)
 CAIRO_CFLAGS := $(shell pkg-config --cflags cairo 2>/dev/null)
 CAIRO_LIBS := $(shell pkg-config --libs cairo 2>/dev/null)
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -101,6 +102,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-status-test; \
 	fi
 	$(BUILD_DIR)/ck-launch-test
+	$(BUILD_DIR)/ck-polkit-agent-test
 
 $(BUILD_DIR)/ck-load-icon-label-state-test: tests/ck_load_icon_label_state_test.c src/ck-load/icon_label_state.c src/ck-load/icon_label_state.h
 	@mkdir -p $(dir $@)
@@ -118,6 +120,11 @@ $(BUILD_DIR)/ck-launch-test: tests/ck_launch_test.c src/ck-launch/ck-launch-inde
 	$(CC) $(CFLAGS) tests/ck_launch_test.c \
 		src/ck-launch/ck-launch-index.c -o $@ -lm
 
+$(BUILD_DIR)/ck-polkit-agent-test: tests/ck_polkit_agent_test.c src/ck-polkit-agent/ck-polkit-agent-core.c src/ck-polkit-agent/ck-polkit-agent.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) tests/ck_polkit_agent_test.c \
+		src/ck-polkit-agent/ck-polkit-agent-core.c -o $@
+
 ck-about: $(BIN_DIR)/ck-about
 ck-load: $(BIN_DIR)/ck-load
 ck-mixer: $(BIN_DIR)/ck-mixer
@@ -127,6 +134,7 @@ ck-character-map: $(BIN_DIR)/ck-character-map
 ck-grab: $(BIN_DIR)/ck-grab
 ck-status: $(BIN_DIR)/ck-status
 ck-launch: $(BIN_DIR)/ck-launch
+ck-polkit-agent: $(BIN_DIR)/ck-polkit-agent
 ck-browser: $(BIN_DIR)/ck-browser
 ck-eyes: $(BIN_DIR)/ck-eyes
 ck-coins: $(BIN_DIR)/ck-coins
@@ -170,12 +178,19 @@ WAYLAND_CLIENT_CFLAGS := $(shell pkg-config --cflags wayland-client 2>/dev/null)
 WAYLAND_CLIENT_LIBS := $(shell pkg-config --libs wayland-client 2>/dev/null)
 WAYLAND_SCANNER := $(shell command -v wayland-scanner 2>/dev/null)
 XDG_OUTPUT_XML := $(firstword $(wildcard /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml))
+XDG_SHELL_XML := $(firstword $(wildcard /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml))
 GRAB_GEN_DIR := $(BUILD_DIR)/ck-grab-gen
 
-ifneq ($(and $(WAYLAND_CLIENT_LIBS),$(WAYLAND_SCANNER)),)
+ifneq ($(and $(WAYLAND_CLIENT_LIBS),$(WAYLAND_SCANNER),$(XDG_SHELL_XML)),)
   GRAB_WL_FLAGS := -DHAVE_WAYLAND_SCREENCOPY -I$(GRAB_GEN_DIR) $(WAYLAND_CLIENT_CFLAGS)
-  GRAB_WL_SRCS := $(GRAB_GEN_DIR)/wlr-screencopy-unstable-v1-protocol.c
-  GRAB_WL_HDRS := $(GRAB_GEN_DIR)/wlr-screencopy-unstable-v1-client-protocol.h
+  GRAB_WL_SRCS := $(GRAB_GEN_DIR)/wlr-screencopy-unstable-v1-protocol.c \
+                  $(GRAB_GEN_DIR)/wlr-layer-shell-unstable-v1-protocol.c \
+                  $(GRAB_GEN_DIR)/wlr-data-control-unstable-v1-protocol.c \
+                  $(GRAB_GEN_DIR)/xdg-shell-protocol.c
+  GRAB_WL_HDRS := $(GRAB_GEN_DIR)/wlr-screencopy-unstable-v1-client-protocol.h \
+                  $(GRAB_GEN_DIR)/wlr-layer-shell-unstable-v1-client-protocol.h \
+                  $(GRAB_GEN_DIR)/wlr-data-control-unstable-v1-client-protocol.h \
+                  $(GRAB_GEN_DIR)/xdg-shell-client-protocol.h
   GRAB_WL_LIBS := $(WAYLAND_CLIENT_LIBS)
   ifneq ($(XDG_OUTPUT_XML),)
     GRAB_WL_FLAGS += -DHAVE_XDG_OUTPUT_PROTOCOL
@@ -194,6 +209,30 @@ $(GRAB_GEN_DIR)/wlr-screencopy-unstable-v1-client-protocol.h: src/ck-grab/protoc
 	$(WAYLAND_SCANNER) client-header $< $@
 
 $(GRAB_GEN_DIR)/wlr-screencopy-unstable-v1-protocol.c: src/ck-grab/protocols/wlr-screencopy-unstable-v1.xml
+	@mkdir -p $(GRAB_GEN_DIR)
+	$(WAYLAND_SCANNER) private-code $< $@
+
+$(GRAB_GEN_DIR)/wlr-layer-shell-unstable-v1-client-protocol.h: src/ck-grab/protocols/wlr-layer-shell-unstable-v1.xml $(GRAB_GEN_DIR)/xdg-shell-client-protocol.h
+	@mkdir -p $(GRAB_GEN_DIR)
+	$(WAYLAND_SCANNER) client-header $< $@
+
+$(GRAB_GEN_DIR)/wlr-layer-shell-unstable-v1-protocol.c: src/ck-grab/protocols/wlr-layer-shell-unstable-v1.xml $(GRAB_GEN_DIR)/xdg-shell-client-protocol.h
+	@mkdir -p $(GRAB_GEN_DIR)
+	$(WAYLAND_SCANNER) private-code $< $@
+
+$(GRAB_GEN_DIR)/wlr-data-control-unstable-v1-client-protocol.h: src/ck-grab/protocols/wlr-data-control-unstable-v1.xml
+	@mkdir -p $(GRAB_GEN_DIR)
+	$(WAYLAND_SCANNER) client-header $< $@
+
+$(GRAB_GEN_DIR)/wlr-data-control-unstable-v1-protocol.c: src/ck-grab/protocols/wlr-data-control-unstable-v1.xml
+	@mkdir -p $(GRAB_GEN_DIR)
+	$(WAYLAND_SCANNER) private-code $< $@
+
+$(GRAB_GEN_DIR)/xdg-shell-client-protocol.h: $(XDG_SHELL_XML)
+	@mkdir -p $(GRAB_GEN_DIR)
+	$(WAYLAND_SCANNER) client-header $< $@
+
+$(GRAB_GEN_DIR)/xdg-shell-protocol.c: $(XDG_SHELL_XML)
 	@mkdir -p $(GRAB_GEN_DIR)
 	$(WAYLAND_SCANNER) private-code $< $@
 
@@ -242,6 +281,10 @@ $(LAUNCH_GEN_DIR)/wlr-foreign-toplevel-management-unstable-v1-protocol.c: src/ck
 
 $(BIN_DIR)/ck-launch: src/ck-launch/ck-launch.c src/ck-launch/ck-launch-index.c src/ck-launch/ck-launch-windows.c src/ck-launch/ck-launch-index.h $(LAUNCH_WL_HDRS) $(LAUNCH_WL_SRCS) src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(LAUNCH_WL_FLAGS) src/ck-launch/ck-launch.c src/ck-launch/ck-launch-index.c src/ck-launch/ck-launch-windows.c $(LAUNCH_WL_SRCS) src/shared/session_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(LAUNCH_WL_LIBS) -lm
+
+# ck-polkit-agent
+$(BIN_DIR)/ck-polkit-agent: src/ck-polkit-agent/ck-polkit-agent.c src/ck-polkit-agent/ck-polkit-agent-core.c src/ck-polkit-agent/ck-polkit-agent.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(DBUS_CFLAGS) src/ck-polkit-agent/ck-polkit-agent.c src/ck-polkit-agent/ck-polkit-agent-core.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) -ldl
 
 # ck-eyes
 $(BIN_DIR)/ck-eyes: src/ck-eyes/ck-eyes.c src/shared/session_utils.c src/shared/session_utils.h | $(BIN_DIR)

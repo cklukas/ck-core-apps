@@ -427,11 +427,20 @@ static void update_sf_buttons_and_detail(void)
     ck_soundfont_format_size(e->size_bytes, sz, sizeof(sz));
     char detail[1280];
     if (installed) {
-        const char *shown_path = e->path;
-        char elided_path[80];
-        size_t plen = strlen(e->path);
-        if (plen > 56) {
-            snprintf(elided_path, sizeof(elided_path), "%.22s...%s", e->path, e->path + plen - 30);
+        char pretty_path[1024];
+        const char *home = getenv("HOME");
+        size_t hlen = (home && home[0]) ? strlen(home) : 0;
+        if (hlen > 1 && strncmp(e->path, home, hlen) == 0 && e->path[hlen] == '/') {
+            snprintf(pretty_path, sizeof(pretty_path), "~%s", e->path + hlen);
+        } else {
+            snprintf(pretty_path, sizeof(pretty_path), "%s", e->path);
+        }
+        const char *shown_path = pretty_path;
+        char elided_path[64];
+        size_t plen = strlen(pretty_path);
+        if (plen > 38) {
+            snprintf(elided_path, sizeof(elided_path), "%.14s...%s",
+                     pretty_path, pretty_path + plen - 21);
             shown_path = elided_path;
         }
         snprintf(detail, sizeof(detail), "%s (%s, %s) - %s",
@@ -444,23 +453,48 @@ static void update_sf_buttons_and_detail(void)
     set_label_text(g_app.sf_detail_label, detail);
 }
 
-static void refresh_soundfont_list(void)
+static void refresh_soundfont_list_ex(bool prefer_active)
 {
     if (!g_app.sf_list) return;
+
+    int prev_idx = g_app.selected_sf_idx;
+    char prev_id[64] = {0};
+    char prev_path[1024] = {0};
+    if (prev_idx >= 0 && prev_idx < g_app.sf_catalog.count) {
+        snprintf(prev_id, sizeof(prev_id), "%s", g_app.sf_catalog.items[prev_idx].id);
+        snprintf(prev_path, sizeof(prev_path), "%s", g_app.sf_catalog.items[prev_idx].path);
+    }
+
+    int old_count = 0;
+    int prev_top = 1;
+    XtVaGetValues(g_app.sf_list,
+                  XmNitemCount, &old_count,
+                  XmNtopItemPosition, &prev_top,
+                  NULL);
+
     ck_soundfont_catalog_scan(&g_app.sf_catalog);
 
     char active_sf[1024];
     ck_soundfont_resolve_active_path(&g_app.cfg, active_sf, sizeof(active_sf));
 
-    XmListDeleteAllItems(g_app.sf_list);
-    int select_pos = 1;
+    XmString xs_items[CK_MAX_SOUNDFONTS];
+    int active_pos = 0;
+    int match_id_pos = 0;
+    int match_path_pos = 0;
 
     for (int i = 0; i < g_app.sf_catalog.count; ++i) {
         const CkSoundFontEntry *e = &g_app.sf_catalog.items[i];
         bool is_active = (e->path[0] && active_sf[0] && strcmp(e->path, active_sf) == 0);
-        if (is_active) {
-            select_pos = i + 1;
+        if (is_active && active_pos == 0) {
+            active_pos = i + 1;
         }
+        if (prev_id[0] && strcmp(e->id, prev_id) == 0 && match_id_pos == 0) {
+            match_id_pos = i + 1;
+        }
+        if (prev_path[0] && e->path[0] && strcmp(e->path, prev_path) == 0 && match_path_pos == 0) {
+            match_path_pos = i + 1;
+        }
+
         char sz[32];
         ck_soundfont_format_size(e->size_bytes, sz, sizeof(sz));
         char row[320];
@@ -470,22 +504,53 @@ static void refresh_soundfont_list(void)
                  ck_soundfont_status_label(e->status),
                  sz,
                  e->license);
-        XmString xs = XmStringCreateLocalized(row);
-        XmListAddItemUnselected(g_app.sf_list, xs, 0);
-        XmStringFree(xs);
+        xs_items[i] = XmStringCreateLocalized(row);
     }
 
-    if (g_app.sf_catalog.count > 0) {
-        if (g_app.selected_sf_idx >= 0 && g_app.selected_sf_idx < g_app.sf_catalog.count) {
-            select_pos = g_app.selected_sf_idx + 1;
+    if (g_app.sf_catalog.count == 0) {
+        XmListDeleteAllItems(g_app.sf_list);
+        g_app.selected_sf_idx = -1;
+    } else {
+        if (old_count == g_app.sf_catalog.count) {
+            /* Replace items in-place so order, scroll offset, and layout never jump */
+            XmListReplaceItemsPosUnselected(g_app.sf_list, xs_items, g_app.sf_catalog.count, 1);
+        } else {
+            XmListDeleteAllItems(g_app.sf_list);
+            XmListAddItemsUnselected(g_app.sf_list, xs_items, g_app.sf_catalog.count, 1);
+            if (prev_top > 1) {
+                int max_top = g_app.sf_catalog.count;
+                XmListSetPos(g_app.sf_list, prev_top <= max_top ? prev_top : max_top);
+            }
+        }
+
+        int select_pos = 1;
+        if ((prefer_active || prev_idx < 0) && active_pos >= 1) {
+            select_pos = active_pos;
+        } else if (match_id_pos >= 1) {
+            select_pos = match_id_pos;
+        } else if (match_path_pos >= 1) {
+            select_pos = match_path_pos;
+        } else if (prev_idx >= 0) {
+            select_pos = prev_idx + 1;
+            if (select_pos > g_app.sf_catalog.count) {
+                select_pos = g_app.sf_catalog.count;
+            }
         }
         XmListSelectPos(g_app.sf_list, select_pos, False);
         g_app.selected_sf_idx = select_pos - 1;
-    } else {
-        g_app.selected_sf_idx = -1;
     }
+
+    for (int i = 0; i < g_app.sf_catalog.count; ++i) {
+        XmStringFree(xs_items[i]);
+    }
+
     update_sf_buttons_and_detail();
     update_resolved_routing_ui();
+}
+
+static void refresh_soundfont_list(void)
+{
+    refresh_soundfont_list_ex(false);
 }
 
 static void on_sf_select_cb(Widget w, XtPointer client_data, XtPointer call_data)
@@ -822,7 +887,7 @@ static void on_sf_download_cb(Widget w, XtPointer client_data, XtPointer call_da
 
     if (ok) {
         snprintf(g_app.cfg.soundfont, sizeof(g_app.cfg.soundfont), "%s", installed_path);
-        refresh_soundfont_list();
+        refresh_soundfont_list_ex(true);
         char msg[300];
         snprintf(msg, sizeof(msg), "Installed and activated %s", entry.filename);
         commit_live_midi_config(msg, false);
@@ -841,7 +906,7 @@ static void on_custom_file_ok_cb(Widget w, XtPointer client_data, XtPointer call
     if (cbs && XmStringGetLtoR(cbs->value, XmFONTLIST_DEFAULT_TAG, &path) && path) {
         if (ck_soundfont_add_custom_path(path)) {
             snprintf(g_app.cfg.soundfont, sizeof(g_app.cfg.soundfont), "%s", path);
-            refresh_soundfont_list();
+            refresh_soundfont_list_ex(true);
             commit_live_midi_config("Added and activated custom SoundFont bank.", false);
         } else {
             set_status("Selected file is not a valid RIFF sfbk (.sf2 / .sf3) SoundFont.");
@@ -1780,6 +1845,7 @@ int main(int argc, char **argv)
 
     memset(&g_app, 0, sizeof(g_app));
     g_app.initial_page = 1;
+    g_app.selected_sf_idx = -1;
 
     ssize_t exe_n = readlink("/proc/self/exe", g_app.exec_path, sizeof(g_app.exec_path) - 1);
     if (exe_n > 0) g_app.exec_path[exe_n] = '\0';

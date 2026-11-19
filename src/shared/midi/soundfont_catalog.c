@@ -245,39 +245,51 @@ static void get_exe_relative_soundfont_dir(char *buf, size_t len)
     snprintf(buf, len, "%.*s/../share/ck-core/soundfonts", (int)(len - 32), exe);
 }
 
+static int cmp_noncatalog_entries(const void *pa, const void *pb)
+{
+    const CkSoundFontEntry *a = (const CkSoundFontEntry *)pa;
+    const CkSoundFontEntry *b = (const CkSoundFontEntry *)pb;
+    int c = strcasecmp(a->display_name, b->display_name);
+    if (c != 0) return c;
+    return strcmp(a->path, b->path);
+}
+
 void ck_soundfont_catalog_scan(CkSoundFontList *list)
 {
     if (!list) return;
     memset(list, 0, sizeof(*list));
 
+    CkSoundFontList raw;
+    memset(&raw, 0, sizeof(raw));
+
     /* 1. Bundled SoundFonts (exe-relative build/install share + standard prefixes + staged tree) */
     const char *bundled_override = getenv("CK_SOUNDFONT_BUNDLED_DIR");
     if (bundled_override && bundled_override[0]) {
-        scan_directory(list, bundled_override, CK_SF_BUNDLED);
+        scan_directory(&raw, bundled_override, CK_SF_BUNDLED);
     } else {
         char exe_sf_dir[1024];
         get_exe_relative_soundfont_dir(exe_sf_dir, sizeof(exe_sf_dir));
         if (exe_sf_dir[0]) {
-            scan_directory(list, exe_sf_dir, CK_SF_BUNDLED);
+            scan_directory(&raw, exe_sf_dir, CK_SF_BUNDLED);
         }
-        scan_directory(list, "/usr/local/share/ck-core/soundfonts", CK_SF_BUNDLED);
-        scan_directory(list, "/usr/dt/share/ck-core/soundfonts", CK_SF_BUNDLED);
-        scan_directory(list, "third_party/soundfonts", CK_SF_BUNDLED);
+        scan_directory(&raw, "/usr/local/share/ck-core/soundfonts", CK_SF_BUNDLED);
+        scan_directory(&raw, "/usr/dt/share/ck-core/soundfonts", CK_SF_BUNDLED);
+        scan_directory(&raw, "third_party/soundfonts", CK_SF_BUNDLED);
     }
 
     /* 2. User-downloaded SoundFonts */
     char user_dir[1024];
     ck_soundfont_get_user_dir(user_dir, sizeof(user_dir));
-    scan_directory(list, user_dir, CK_SF_DOWNLOADED);
+    scan_directory(&raw, user_dir, CK_SF_DOWNLOADED);
 
     /* 3. System-installed SoundFonts */
     const char *sys_override = getenv("CK_SOUNDFONT_SYSTEM_DIR");
     if (sys_override != NULL) {
-        if (sys_override[0]) scan_directory(list, sys_override, CK_SF_SYSTEM);
+        if (sys_override[0]) scan_directory(&raw, sys_override, CK_SF_SYSTEM);
     } else {
-        scan_directory(list, "/usr/share/sounds/sf2", CK_SF_SYSTEM);
-        scan_directory(list, "/usr/share/sounds/sf3", CK_SF_SYSTEM);
-        scan_directory(list, "/usr/share/soundfonts", CK_SF_SYSTEM);
+        scan_directory(&raw, "/usr/share/sounds/sf2", CK_SF_SYSTEM);
+        scan_directory(&raw, "/usr/share/sounds/sf3", CK_SF_SYSTEM);
+        scan_directory(&raw, "/usr/share/soundfonts", CK_SF_SYSTEM);
     }
 
     /* 4. Custom user-added paths */
@@ -290,7 +302,7 @@ void ck_soundfont_catalog_scan(CkSoundFontList *list)
             size_t l = strlen(line);
             while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
             if (line[0] && line[0] != '#') {
-                add_local_file_if_valid(list, line, CK_SF_CUSTOM);
+                add_local_file_if_valid(&raw, line, CK_SF_CUSTOM);
             }
         }
         fclose(fp);
@@ -299,9 +311,9 @@ void ck_soundfont_catalog_scan(CkSoundFontList *list)
     /* 5. Append remaining curated online SoundFonts that are not yet installed */
     int remote_count = 0;
     const CkSoundFontRemoteSpec *specs = ck_soundfont_remote_specs(&remote_count);
-    for (int i = 0; i < remote_count && list->count < CK_MAX_SOUNDFONTS; ++i) {
-        if (list_has_file_or_remote(list, NULL, i)) continue;
-        CkSoundFontEntry *e = &list->items[list->count++];
+    for (int i = 0; i < remote_count && raw.count < CK_MAX_SOUNDFONTS; ++i) {
+        if (list_has_file_or_remote(&raw, NULL, i)) continue;
+        CkSoundFontEntry *e = &raw.items[raw.count++];
         memset(e, 0, sizeof(*e));
         snprintf(e->id, sizeof(e->id), "%s", specs[i].id);
         snprintf(e->display_name, sizeof(e->display_name), "%s", specs[i].display_name);
@@ -310,6 +322,37 @@ void ck_soundfont_catalog_scan(CkSoundFontList *list)
         e->size_bytes = specs[i].approx_bytes;
         e->status = CK_SF_AVAILABLE_ONLINE;
         e->remote_index = i;
+    }
+
+    /* Emit in a fixed, invariant order so downloading, removing, or activating a SoundFont
+     * never reshuffles rows:
+     *   A. Curated catalog entries in exact REMOTE_SPECS[0 .. remote_count-1] order
+     *   B. Extra bundled/system/local non-catalog banks sorted alphabetically
+     *   C. User-added custom paths in their saved soundfonts.list order */
+    for (int r = 0; r < remote_count && list->count < CK_MAX_SOUNDFONTS; ++r) {
+        for (int i = 0; i < raw.count; ++i) {
+            if (raw.items[i].remote_index == r) {
+                list->items[list->count++] = raw.items[i];
+                break;
+            }
+        }
+    }
+
+    int extra_start = list->count;
+    for (int i = 0; i < raw.count && list->count < CK_MAX_SOUNDFONTS; ++i) {
+        if (raw.items[i].remote_index < 0 && raw.items[i].status != CK_SF_CUSTOM) {
+            list->items[list->count++] = raw.items[i];
+        }
+    }
+    if (list->count - extra_start > 1) {
+        qsort(&list->items[extra_start], (size_t)(list->count - extra_start),
+              sizeof(CkSoundFontEntry), cmp_noncatalog_entries);
+    }
+
+    for (int i = 0; i < raw.count && list->count < CK_MAX_SOUNDFONTS; ++i) {
+        if (raw.items[i].remote_index < 0 && raw.items[i].status == CK_SF_CUSTOM) {
+            list->items[list->count++] = raw.items[i];
+        }
     }
 }
 

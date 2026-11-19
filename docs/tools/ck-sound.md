@@ -29,7 +29,7 @@ Activating a SoundFont (**Set Active** or double-clicking a row), completing a c
 
 ## SoundFont catalog and verified downloads
 
-`ck-sound` merges four SoundFont locations into a single list—bundled banks (`<prefix>/share/ck-core/soundfonts/`), user downloads (`~/.local/share/ck-core/soundfonts/`), host system directories (`/usr/share/sounds/sf2`, `/usr/share/sounds/sf3`, `/usr/share/soundfonts`), and custom user-added paths (`~/.config/ck-core/soundfonts.list`)—alongside a built-in DFSG-free downloadable catalog:
+`ck-sound` merges four SoundFont locations into a single list—bundled banks (`<prefix>/share/ck-core/soundfonts/`), user downloads (`~/.local/share/ck-core/soundfonts/`), host system directories (`/usr/share/sounds/sf2`, `/usr/share/sounds/sf3`, `/usr/share/soundfonts`), and custom user-added paths (`~/.config/ck-core/soundfonts.list`)—alongside a built-in DFSG-free downloadable catalog. Entries keep a fixed, invariant list order (the curated catalog slots stay in place before and after downloading, activating, or removing a bank, followed by alphabetically sorted non-catalog system banks and user-added custom paths):
 
 | SoundFont | Format & Approx. Size | License | Delivery |
 | --- | --- | --- | --- |

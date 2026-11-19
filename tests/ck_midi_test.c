@@ -200,11 +200,59 @@ static void test_soundfont_catalog_and_icon_layout(const char *work_dir)
     CkSoundFontList list;
     ck_soundfont_catalog_scan(&list);
     int remote_total = 0;
-    ck_soundfont_remote_specs(&remote_total);
+    const CkSoundFontRemoteSpec *rspecs = ck_soundfont_remote_specs(&remote_total);
     /* TimGM6mb.sf2 is bundled + (remote_total - 1) remaining online entries; bad_sf rejected */
     assert(list.count == remote_total);
     assert(list.items[0].status == CK_SF_BUNDLED);
     assert(strcmp(list.items[0].filename, "TimGM6mb.sf2") == 0);
+    for (int i = 0; i < remote_total; ++i) {
+        assert(strcmp(list.items[i].id, rspecs[i].id) == 0);
+        assert(list.items[i].remote_index == i);
+    }
+
+    /* Verify list order stays strictly invariant when an online entry (e.g. MuseScore_General.sf3)
+     * is downloaded into user_dir or removed again, and non-catalog system files sort stably. */
+    char sys_dir[512];
+    snprintf(sys_dir, sizeof(sys_dir), "%s/sys_sf", work_dir);
+    mkdir(sys_dir, 0700);
+    char sys_b[600], sys_a[600], dl_ms[600];
+    snprintf(sys_b, sizeof(sys_b), "%s/zeta-bank.sf2", sys_dir);
+    snprintf(sys_a, sizeof(sys_a), "%s/alpha-bank.sf2", sys_dir);
+    snprintf(dl_ms, sizeof(dl_ms), "%s/MuseScore_General.sf3", user_dir);
+
+    fp = fopen(sys_b, "wb"); assert(fp != NULL); fwrite(sfbk_hdr, 1, sizeof(sfbk_hdr), fp); fclose(fp);
+    fp = fopen(sys_a, "wb"); assert(fp != NULL); fwrite(sfbk_hdr, 1, sizeof(sfbk_hdr), fp); fclose(fp);
+    setenv("CK_SOUNDFONT_SYSTEM_DIR", sys_dir, 1);
+
+    CkSoundFontList before_dl;
+    ck_soundfont_catalog_scan(&before_dl);
+    assert(before_dl.count == remote_total + 2);
+    assert(before_dl.items[2].status == CK_SF_AVAILABLE_ONLINE);
+    assert(strcmp(before_dl.items[2].filename, "MuseScore_General.sf3") == 0);
+    assert(strcmp(before_dl.items[remote_total].filename, "alpha-bank.sf2") == 0);
+    assert(strcmp(before_dl.items[remote_total + 1].filename, "zeta-bank.sf2") == 0);
+
+    /* Simulate completed download of MuseScore_General.sf3: must remain at exact same index! */
+    fp = fopen(dl_ms, "wb"); assert(fp != NULL); fwrite(sfbk_hdr, 1, sizeof(sfbk_hdr), fp); fclose(fp);
+    CkSoundFontList after_dl;
+    ck_soundfont_catalog_scan(&after_dl);
+    assert(after_dl.count == before_dl.count);
+    for (int i = 0; i < after_dl.count; ++i) {
+        assert(strcmp(after_dl.items[i].id, before_dl.items[i].id) == 0);
+        assert(strcmp(after_dl.items[i].filename, before_dl.items[i].filename) == 0);
+    }
+    assert(after_dl.items[2].status == CK_SF_DOWNLOADED);
+
+    /* Simulate removal: must return to CK_SF_AVAILABLE_ONLINE at the exact same index! */
+    assert(ck_soundfont_remove_entry(&after_dl.items[2]));
+    CkSoundFontList after_rm;
+    ck_soundfont_catalog_scan(&after_rm);
+    assert(after_rm.count == before_dl.count);
+    for (int i = 0; i < after_rm.count; ++i) {
+        assert(strcmp(after_rm.items[i].id, before_dl.items[i].id) == 0);
+    }
+    assert(after_rm.items[2].status == CK_SF_AVAILABLE_ONLINE);
+    setenv("CK_SOUNDFONT_SYSTEM_DIR", "", 1);
 
     CkMidiConfig cfg;
     ck_midi_config_init_defaults(&cfg);

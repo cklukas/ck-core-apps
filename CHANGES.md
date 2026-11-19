@@ -36,15 +36,19 @@
     preserves active loop playback, controller/patch state, and held notes, and
     headless PCM render fallback when no audio device is available.
   - **`ck-sound` Sound & MIDI Control Panel:** Motif `XmNotebook` applet for
-    MIDI output routing, General MIDI SoundFont (`.sf2` / `.sf3`) selection with
-    immediate persistence and live multi-window broadcast (`_CK_MIDI_CLIENT` /
-    `_CK_MIDI_RELOAD_CONFIG`) when activating, downloading, importing, or
-    removing SoundFonts or changing output modes, ports, Reverb, Chorus, Gain,
-    or the `"CK Core Synth"` virtual MIDI port daemon, SHA-256-verified HTTPS
-    catalog downloads (`TimGM6mb.sf2`, `FluidR3Mono_GM.sf3`,
-    `MuseScore_General.sf3`, `FluidR3_GM.sf2`, `OPL-3_FM_128M.sf2`) with a
-    widened, flicker-free double-buffered `XmStringDraw` + sunken 3D progress
-    dialog, built-in **Test MIDI** progression, and master ALSA audio controls.
+    MIDI output routing, General MIDI SoundFont (`.sf2` / `.sf3`) selection in
+    a fixed, invariant list order (curated catalog slots remain in place across
+    download, activation, and removal, followed by deterministically sorted
+    system banks and custom paths, updated in-place via
+    `XmListReplaceItemsPosUnselected`) with immediate persistence and live
+    multi-window broadcast (`_CK_MIDI_CLIENT` / `_CK_MIDI_RELOAD_CONFIG`) when
+    activating, downloading, importing, or removing SoundFonts or changing
+    output modes, ports, Reverb, Chorus, Gain, or the `"CK Core Synth"` virtual
+    MIDI port daemon, SHA-256-verified HTTPS catalog downloads (`TimGM6mb.sf2`,
+    `FluidR3Mono_GM.sf3`, `MuseScore_General.sf3`, `FluidR3_GM.sf2`,
+    `OPL-3_FM_128M.sf2`) with a widened, flicker-free double-buffered
+    `XmStringDraw` + sunken 3D progress dialog, built-in **Test MIDI**
+    progression, and master ALSA audio controls.
   - **`ck-midi` General MIDI Player:** Single-instance (`_CK_MIDI_SINGLETON`)
     player with realtime `inotify` (`XtAppAddInput`) + `_CK_MIDI_RELOAD_CONFIG`
     configuration listener across all open player windows, compact default

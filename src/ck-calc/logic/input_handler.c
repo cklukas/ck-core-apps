@@ -228,6 +228,7 @@ void input_handler_handle_operator(AppState *app, char op)
     state->pending_op = op;
     state->entering_new = true;
     state->last_op = 0;
+    ck_calc_refresh_indicators(app);
     ck_calc_ensure_keyboard_focus(app);
 }
 
@@ -263,13 +264,18 @@ void input_handler_handle_equals(AppState *app)
     }
     double result = 0.0;
     if (!calc_state_apply_operation(state, op, rhs, &result)) {
-        ck_calc_set_display(app, "Error");
         state->error_state = true;
+        state->pending_op = 0;
+        state->has_pending_value = false;
+        state->last_op = 0;
+        state->entering_new = true;
+        ck_calc_set_display(app, "Error");
         return;
     }
     state->stored_value = result;
     ck_calc_set_display_from_double(app, result);
     state->pending_op = 0;
     state->entering_new = true;
+    ck_calc_refresh_indicators(app);
     ck_calc_ensure_keyboard_focus(app);
 }

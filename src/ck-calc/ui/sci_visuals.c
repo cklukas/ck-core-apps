@@ -13,7 +13,7 @@
 static Boolean is_second_active_internal(const AppState *app)
 {
     if (!app) return False;
-    return (app->shift_left_down || app->shift_right_down || app->second_mouse_pressed) ? True : False;
+    return app->second_latched ? True : False;
 }
 
 Boolean sci_visuals_is_second_active(const AppState *app)
@@ -108,15 +108,14 @@ void sci_visuals_update(AppState *app)
                       XmNbackground, &base_bg,
                       NULL);
         app->second_bg_normal = base_bg;
+        /* Latched, it takes the select color of its own background: the
+         * look of a pressed toggle, distinct from the operator keys. */
         Pixel highlight = base_bg;
-        if (app->palette_ok) {
-            int idx = (app->palette.active >= 0 && app->palette.active < app->palette.count)
-                          ? app->palette.active
-                          : app->palette.inactive;
-            if (idx >= 0 && idx < app->palette.count) {
-                highlight = app->palette.set[idx].bg.pixel;
-            }
-        }
+        Pixel fg = 0, top_shadow = 0, bottom_shadow = 0, select = 0;
+        Colormap cmap = 0;
+        XtVaGetValues(app->btn_second, XmNcolormap, &cmap, NULL);
+        XmGetColors(XtScreen(app->btn_second), cmap, base_bg, &fg, &top_shadow, &bottom_shadow, &select);
+        highlight = select;
         app->second_bg_active = highlight;
         app->second_color_cached = True;
     }
@@ -131,16 +130,10 @@ void sci_visuals_update(AppState *app)
     refresh_second_button_labels(app, active);
 }
 
-void sci_visuals_handle_shift(AppState *app, KeySym sym, Boolean down)
+void sci_visuals_release_second(AppState *app)
 {
-    if (!app) return;
-    if (sym == XK_Shift_L) {
-        app->shift_left_down = (down != False);
-    } else if (sym == XK_Shift_R) {
-        app->shift_right_down = (down != False);
-    } else {
-        return;
-    }
+    if (!app || !app->second_latched) return;
+    app->second_latched = false;
     sci_visuals_update(app);
 }
 
@@ -150,7 +143,7 @@ void sci_visuals_toggle_button(Widget w, XtPointer client_data, XtPointer call_d
     (void)call_data;
     AppState *app = (AppState *)client_data;
     if (!app) return;
-    app->second_mouse_pressed = !app->second_mouse_pressed;
+    app->second_latched = !app->second_latched;
     sci_visuals_update(app);
 }
 

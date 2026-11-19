@@ -21,8 +21,9 @@ Switch modes from **View → Basic** or **View → Scientific**:
 
 - **Palette integration:** Operator buttons (`/`, `*`, `-`, `+`, `=`) and top utility keys (`<`, `AC`, `%`) read the active CDE `ColorObj` color sets (`src/shared/cde_palette.c`) so keypad contrast tracks the current CDE Style Manager palette.
 - **Thousands separators:** Toggle **View → Show thousands separators** to group integer digits according to the active locale.
-- **Angle units (Scientific mode):** An indicator bar beneath the display highlights the active unit (`Rad`, `Deg`, `Grad`, or `Turn`), cycled with the keypad's angle button.
-- **Shift / `2nd` functions (Scientific mode):** Toggle the `2nd` key—or hold `Shift` on the keyboard—to switch the trigonometric keys to their inverses (`asin`, `acos`, `atan`, `asinh`, `acosh`, `atanh`), `10^x` to `2^x` and `log10` to `log2`. All other keys keep their function.
+- **Display:** A sunken field with two lines. The lower line is the value or the formula being typed. The upper line shows what led to it: the first operand and the pending operator in Basic mode (`200 *`), or the evaluated formula in Scientific mode (`2+3 =`). An `M` at its left edge means a value is stored in memory.
+- **Angle units (Scientific mode):** The angle key in the bottom row is labeled with the active unit (`Rad`, `Deg`, `Grad`, or `Turn`) and steps to the next one.
+- **`2nd` functions (Scientific mode):** Press the `2nd` key to switch the trigonometric keys to their inverses (`asin`, `acos`, `atan`, `asinh`, `acosh`, `atanh`), `10^x` to `2^x` and `log10` to `log2`. All other keys keep their function. `2nd` stays down, shown as a pressed key, until one of these keys has been used or it is pressed again.
 
 ## Formulas (Scientific mode)
 
@@ -46,12 +47,14 @@ After a result, an operator key continues from that result, while a digit, const
 
 | Menu / Control | Action | Shortcut |
 | --- | --- | --- |
-| **Window → New** | Spawn an independent `ck-calc` window | `Ctrl+N` |
-| **Window → Close** | Save view/session state and close the window | `Alt+F4` |
+| **File → New** | Spawn an independent `ck-calc` window | `Ctrl+N` |
+| **File → Close** | Save view/session state and close the window | `Alt+F4` |
+| **Edit → Copy** | Copy the value shown (of a formula: its result) | `Ctrl+C` |
+| **Edit → Paste** | Paste a number from the clipboard | `Ctrl+V` |
 | **View → Show thousands separators** | Toggle grouped digit formatting | — |
 | **View → Basic / Scientific** | Switch keypad layout and evaluation mode | — |
 | **Help → About** | Open the tabbed About dialog | — |
-| **Display right-click (`Button3`)** | Open popup menu with **Copy** and **Paste** (flashes `COPIED` / `PASTED` briefly) | — |
+| **Display right-click (`Button3`)** | Open popup menu with the same **Copy** and **Paste** (both flash `COPIED` / `PASTED` briefly) | — |
 
 ## Keyboard input
 
@@ -61,13 +64,12 @@ After a result, an operator key continues from that result, while a digit, const
 - **Operators:** `+`, `-`, `*`, `/`, `%` (and keypad equivalents).
 - **Decimal separator:** Locale decimal character (`.` or `,`) and `KP_Decimal`.
 - **Evaluate:** `=`, `Return`, or `KP_Enter`.
-- **Backspace:** `BackSpace`, `Delete`, or `KP_Delete` (`<`).
+- **Backspace:** `BackSpace`, `Delete`, or `KP_Delete` (`Bksp`).
 - **All Clear (`AC`):** `A`, `C` (case-insensitive) or `Escape`.
 - **Scientific mode:** `(`, `)`, `^` (power) and `!` (factorial).
-- **Temporary `2nd` modifier:** Hold `Shift_L` or `Shift_R` in Scientific mode.
 
 > [!NOTE]
-> Because `C` triggers **AC** (All Clear) for classic desk-calculator typing, use the display's right-click context menu for **Copy** and **Paste** rather than `Ctrl+C`.
+> `C` alone triggers **AC** (All Clear) for classic desk-calculator typing; `Ctrl+C` copies.
 
 ## Command-line options and persistence
 

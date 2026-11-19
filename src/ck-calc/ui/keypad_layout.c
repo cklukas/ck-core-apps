@@ -13,6 +13,7 @@
 
 #include "../../shared/cde_palette.h"
 #include "sci_visuals.h"
+#include "../logic/display_api.h"
 
 static const char *SCI_LABELS[5][6] = {
     { "(", ")", "mc",  "m+",   "m-",  "mr" },
@@ -287,9 +288,9 @@ extern void ck_calc_cb_memory_add(Widget, XtPointer, XtPointer);
 extern void ck_calc_cb_memory_subtract(Widget, XtPointer, XtPointer);
 extern void ck_calc_cb_memory_recall(Widget, XtPointer, XtPointer);
 
-static void assign_sci_action(Widget button, const char *op)
+static void assign_sci_action(AppState *app, Widget button, const char *op)
 {
-    if (!button || !op) return;
+    if (!app || !button || !op) return;
 
     if (strcmp(op, "(") == 0 || strcmp(op, ")") == 0) {
         XtAddCallback(button, XmNactivateCallback, ck_calc_cb_append_str, (XtPointer)op);
@@ -308,6 +309,7 @@ static void assign_sci_action(Widget button, const char *op)
     } else if (strcmp(op, "mr") == 0) {
         XtAddCallback(button, XmNactivateCallback, ck_calc_cb_memory_recall, NULL);
     } else if (strcmp(op, "Rad") == 0) {
+        app->btn_trig_unit = button;
         XtAddCallback(button, XmNactivateCallback, ck_calc_cb_toggle_trig_mode, NULL);
     } else if (strcmp(op, "2nd") != 0) {
         /* Every other key is a function or operator named by its table label. */
@@ -323,6 +325,7 @@ void ck_calc_rebuild_keypad(AppState *app)
         XtDestroyWidget(app->keypad);
         app->keypad = NULL;
     }
+    app->btn_trig_unit = NULL;
 
     Arg pad_args[4];
     int pn = 0;
@@ -330,12 +333,8 @@ void ck_calc_rebuild_keypad(AppState *app)
     int col_step = 25;
     XtSetArg(pad_args[pn], XmNfractionBase, base_cols * col_step); pn++;
     Widget keypad = XmCreateForm(app->content_form, "keypadForm", pad_args, pn);
-    Widget top_anchor = app->display_label;
+    Widget top_anchor = app->display_frame ? app->display_frame : app->display_label;
     int top_offset = 8;
-    if (app->mode == 1 && app->trig_mode_row && XtIsWidget(app->trig_mode_row) && XtIsManaged(app->trig_mode_row)) {
-        top_anchor = app->trig_mode_row;
-        top_offset = 4;
-    }
     XtVaSetValues(keypad,
                   XmNtopAttachment,    XmATTACH_WIDGET,
                   XmNtopWidget,        top_anchor,
@@ -357,7 +356,7 @@ void ck_calc_rebuild_keypad(AppState *app)
     Boolean sci_extra_flushed = False;
 
     /* Row 1 */
-    row_anchor = create_key_button(keypad, "backBtn", "<", NULL, False, offset + 0, 1, col_step, ck_calc_cb_backspace, NULL);
+    row_anchor = create_key_button(keypad, "backBtn", "Bksp", NULL, False, offset + 0, 1, col_step, ck_calc_cb_backspace, NULL);
     app->btn_back = row_anchor;
     row_top = row_anchor;
     if (offset > 0) {
@@ -368,7 +367,7 @@ void ck_calc_rebuild_keypad(AppState *app)
             Widget sci_button = create_key_button(keypad, name, label, row_top, True, i, 1, col_step, NULL, NULL);
             register_scientific_button(app, sci_button, sci_extra_buttons, &sci_extra_count, sci_extra_capacity, sci_extra_height, sci_extra_flushed);
             sci_visuals_register_button(app, name, sci_button);
-            assign_sci_action(sci_button, label);
+            assign_sci_action(app, sci_button, label);
         }
     }
     app->btn_ac = create_key_button(keypad, "acBtn",   "AC",   row_top, True, offset + 1, 1, col_step, ck_calc_cb_clear, NULL);
@@ -410,7 +409,7 @@ void ck_calc_rebuild_keypad(AppState *app)
                 XtAddEventHandler(sci_button, ButtonReleaseMask, False, sci_visuals_second_button_event, app);
                 XtAddCallback(sci_button, XmNarmCallback, sci_visuals_arm_button, app);
             }
-            assign_sci_action(sci_button, label);
+            assign_sci_action(app, sci_button, label);
         }
     }
     app->btn_digits[8] = create_key_button(keypad, "eightBtn", "8", row_top, True, offset + 1, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'8');
@@ -429,7 +428,7 @@ void ck_calc_rebuild_keypad(AppState *app)
             Widget sci_button = create_key_button(keypad, name, label, row_top, True, i, 1, col_step, NULL, NULL);
             register_scientific_button(app, sci_button, sci_extra_buttons, &sci_extra_count, sci_extra_capacity, sci_extra_height, sci_extra_flushed);
             sci_visuals_register_button(app, name, sci_button);
-            assign_sci_action(sci_button, label);
+            assign_sci_action(app, sci_button, label);
         }
     }
     app->btn_digits[5] = create_key_button(keypad, "fiveBtn", "5", row_top, True, offset + 1, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'5');
@@ -448,7 +447,7 @@ void ck_calc_rebuild_keypad(AppState *app)
             Widget sci_button = create_key_button(keypad, name, label, row_top, True, i, 1, col_step, NULL, NULL);
             register_scientific_button(app, sci_button, sci_extra_buttons, &sci_extra_count, sci_extra_capacity, sci_extra_height, sci_extra_flushed);
             sci_visuals_register_button(app, name, sci_button);
-            assign_sci_action(sci_button, label);
+            assign_sci_action(app, sci_button, label);
         }
     }
     app->btn_digits[2] = create_key_button(keypad, "twoBtn", "2", row_top, True, offset + 1, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'2');
@@ -468,7 +467,7 @@ void ck_calc_rebuild_keypad(AppState *app)
             Widget sci_button = create_key_button(keypad, name, label, row_top, True, i, 1, col_step, NULL, NULL);
             register_scientific_button(app, sci_button, sci_extra_buttons, &sci_extra_count, sci_extra_capacity, sci_extra_height, sci_extra_flushed);
             sci_visuals_register_button(app, name, sci_button);
-            assign_sci_action(sci_button, label);
+            assign_sci_action(app, sci_button, label);
         }
     }
     app->btn_digits[0] = create_key_button(keypad, "zeroBtn", "0", row_top, True, offset + 1, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'0');
@@ -517,5 +516,17 @@ void ck_calc_rebuild_keypad(AppState *app)
         }
     }
 
+    /* Set the number pad a little apart from the function keys beside it. */
+    if (offset > 0) {
+        Widget first_col[] = { app->btn_back, app->btn_digits[7], app->btn_digits[4],
+                               app->btn_digits[1], app->btn_sign };
+        for (size_t i = 0; i < sizeof(first_col) / sizeof(first_col[0]); ++i) {
+            if (first_col[i]) {
+                XtVaSetValues(first_col[i], XmNleftOffset, 12, NULL);
+            }
+        }
+    }
+
     sci_visuals_update(app);
+    ck_calc_refresh_indicators(app);
 }

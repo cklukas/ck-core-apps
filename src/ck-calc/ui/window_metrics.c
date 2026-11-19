@@ -36,22 +36,15 @@ static Dimension get_desired_height(const AppState *app)
     Dimension menu_h = get_widget_natural_height(app->menubar);
     if (menu_h == 0) menu_h = 28;
 
-    Dimension disp_h = get_widget_natural_height(app->display_label);
-    if (disp_h == 0) disp_h = 36;
+    Dimension disp_h = get_widget_natural_height(app->display_frame);
+    if (disp_h == 0) disp_h = 58;
 
     Dimension content_margin_h = 8;
     if (app->content_form) {
         XtVaGetValues(app->content_form, XmNmarginHeight, &content_margin_h, NULL);
     }
 
-    Dimension trig_h = 0;
     Dimension keypad_top_offset = 8;
-    if (app->mode == 1 && app->trig_mode_row && XtIsManaged(app->trig_mode_row)) {
-        trig_h = get_widget_natural_height(app->trig_mode_row);
-        if (trig_h == 0) trig_h = 18;
-        keypad_top_offset = 4;
-    }
-
     const Widget row_btns[5] = {
         app->btn_back,
         app->btn_digits[7],
@@ -67,9 +60,9 @@ static Dimension get_desired_height(const AppState *app)
     }
     keypad_h += 4; /* Match 4px XmNleftOffset / XmNrightOffset around keypad buttons */
 
-    /* main_form: menubar + 6px topOffset + content_form (2*marginHeight + display + trig + keypad) */
+    /* main_form: menubar + 6px topOffset + content_form (2*marginHeight + display + keypad) */
     Dimension desired_h = (Dimension)(menu_h + 6 + 2 * content_margin_h +
-                                      disp_h + trig_h + keypad_top_offset + keypad_h);
+                                      disp_h + keypad_top_offset + keypad_h);
     if (app->chrome_inited) {
         desired_h = (Dimension)(desired_h + app->chrome_dy);
     }

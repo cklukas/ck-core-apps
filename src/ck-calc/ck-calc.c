@@ -32,6 +32,7 @@
 #include <X11/StringDefs.h>
 #include <Xm/Xm.h>
 #include <Xm/Form.h>
+#include <Xm/Frame.h>
 #include <Xm/Label.h>
 #include <Xm/PushB.h>
 #include <Xm/RowColumn.h>
@@ -65,7 +66,6 @@
 static AppState *g_app = NULL;
 
 static void key_press_handler(Widget w, XtPointer client_data, XEvent *event, Boolean *cont);
-static void key_release_handler(Widget w, XtPointer client_data, XEvent *event, Boolean *cont);
 static void focus_handler(Widget w, XtPointer client_data, XEvent *event, Boolean *cont);
 static void display_button_handler(Widget w, XtPointer client_data, XEvent *event, Boolean *cont);
 static void cb_display_copy(Widget w, XtPointer client_data, XtPointer call_data);
@@ -201,38 +201,6 @@ static void set_error(AppState *app)
     app->last_rand_token[0] = '\0';
 }
 
-static Pixel get_dim_foreground(AppState *app, Pixel base)
-{
-    if (!app || !app->shell) return base;
-    if (app->trig_dim_fg_set) return app->trig_dim_fg;
-    Display *dpy = XtDisplay(app->shell);
-    Colormap cmap = DefaultColormapOfScreen(XtScreen(app->shell));
-    XColor screen, exact;
-    if (XAllocNamedColor(dpy, cmap, "gray60", &screen, &exact)) {
-        app->trig_dim_fg = screen.pixel;
-    } else {
-        app->trig_dim_fg = base;
-    }
-    app->trig_dim_fg_set = True;
-    return app->trig_dim_fg;
-}
-
-static void update_trig_mode_display(AppState *app)
-{
-    if (!app) return;
-    Pixel base_fg = BlackPixelOfScreen(XtScreen(app->shell));
-    if (app->display_label) {
-        XtVaGetValues(app->display_label, XmNforeground, &base_fg, NULL);
-    }
-    Pixel dim = get_dim_foreground(app, base_fg);
-    for (int i = 0; i < TRIG_MODE_COUNT; ++i) {
-        Widget lbl = app->trig_mode_labels[i];
-        if (!lbl) continue;
-        Pixel fg = (i == app->trig_mode) ? base_fg : dim;
-        XtVaSetValues(lbl, XmNforeground, fg, NULL);
-    }
-}
-
 static void cycle_trig_mode(AppState *app)
 {
     if (!app) return;
@@ -242,7 +210,7 @@ static void cycle_trig_mode(AppState *app)
     if (app->session_data) {
         session_data_set_int(app->session_data, "trig_mode", app->trig_mode);
     }
-    update_trig_mode_display(app);
+    ck_calc_refresh_indicators(app);
 }
 
 /* A value as an operand that can take any operator after it: a negative
@@ -461,6 +429,9 @@ void ck_calc_cb_unary_math(Widget w, XtPointer client_data, XtPointer call_data)
         if (strcmp(op, keys[i].op) == 0) {
             const char *token = (second && keys[i].second_token) ? keys[i].second_token : keys[i].token;
             append_formula_token(app, token, keys[i].continues);
+            if (second && keys[i].second_token) {
+                sci_visuals_release_second(app);   /* 2nd applies to one key */
+            }
             return;
         }
     }
@@ -475,6 +446,7 @@ void ck_calc_cb_memory_clear(Widget w, XtPointer client_data, XtPointer call_dat
     if (!app) return;
     app->memory_value = 0.0;
     app->memory_set = false;
+    ck_calc_refresh_indicators(app);
     ck_calc_ensure_keyboard_focus(app);
 }
 
@@ -496,6 +468,7 @@ void ck_calc_cb_memory_add(Widget w, XtPointer client_data, XtPointer call_data)
         app->memory_set = true;
     }
     app->memory_value += value;
+    ck_calc_refresh_indicators(app);
     ck_calc_ensure_keyboard_focus(app);
 }
 
@@ -517,6 +490,7 @@ void ck_calc_cb_memory_subtract(Widget w, XtPointer client_data, XtPointer call_
         app->memory_set = true;
     }
     app->memory_value -= value;
+    ck_calc_refresh_indicators(app);
     ck_calc_ensure_keyboard_focus(app);
 }
 
@@ -666,6 +640,8 @@ static void cb_equals(Widget w, XtPointer client_data, XtPointer call_data)
         }
         double result = 0.0;
         if (formula_evaluate(&app->formula_ctx, &result, app->trig_mode)) {
+            /* The display still holds the formula as shown; keep it for the line above the result. */
+            memcpy(app->last_formula, app->display, sizeof(app->last_formula));
             formula_clear(&app->formula_ctx);
             app->formula_last_result = result;
             app->formula_showing_result = true;
@@ -746,14 +722,6 @@ static void set_mode(AppState *app, int mode, Boolean from_menu)
     if (app->view_mode_sci_btn) {
         XtVaSetValues(app->view_mode_sci_btn, XmNset, sci_set, NULL);
     }
-    if (app->trig_mode_row) {
-        if (mode == 1) {
-            XtManageChild(app->trig_mode_row);
-        } else {
-            XtUnmanageChild(app->trig_mode_row);
-        }
-    }
-    update_trig_mode_display(app);
 
     ck_calc_save_view_state(app);
     if (app->session_data) {
@@ -805,10 +773,6 @@ static void key_press_handler(Widget w, XtPointer client_data, XEvent *event, Bo
     KeyCode kc_kp_enter = (dpy && app->shell) ? XKeysymToKeycode(dpy, XK_KP_Enter) : 0;
     KeyCode kc_return   = (dpy && app->shell) ? XKeysymToKeycode(dpy, XK_Return)   : 0;
 
-
-    if (sym == XK_Shift_L || sym == XK_Shift_R) {
-        sci_visuals_handle_shift(app, sym, True);
-    }
 
     /* Explicit keypad enter handling (some layouts map to keycode 108) */
     if (sym == XK_KP_Enter || (kc_kp_enter && kc == kc_kp_enter) || kc == 108) {
@@ -866,6 +830,10 @@ static void key_press_handler(Widget w, XtPointer client_data, XEvent *event, Bo
             activate_button(app->btn_digits[idx], event);
         }
         return;
+    }
+
+    if (event->xkey.state & ControlMask) {
+        return;   /* Ctrl+C, Ctrl+V, Ctrl+N are menu accelerators, not keys of the pad */
     }
 
     switch (sym) {
@@ -934,28 +902,6 @@ static void key_press_handler(Widget w, XtPointer client_data, XEvent *event, Bo
     }
 }
 
-static void key_release_handler(Widget w, XtPointer client_data, XEvent *event, Boolean *cont)
-{
-    (void)w;
-    (void)client_data;
-    (void)cont;
-    if (!g_app || !event || event->type != KeyRelease) return;
-
-    char keybuf[8];
-    KeySym sym = NoSymbol;
-    XLookupString(&event->xkey, keybuf, sizeof(keybuf), &sym, NULL);
-    if (sym == NoSymbol) {
-        sym = XLookupKeysym(&event->xkey, 0);
-    }
-    if (sym == NoSymbol) {
-        sym = XLookupKeysym(&event->xkey, 1);
-    }
-
-    if (sym == XK_Shift_L || sym == XK_Shift_R) {
-        sci_visuals_handle_shift(g_app, sym, False);
-    }
-}
-
 static void focus_handler(Widget w, XtPointer client_data, XEvent *event, Boolean *cont)
 {
     (void)w;
@@ -1005,7 +951,6 @@ static void build_ui(AppState *app)
     XtManageChild(app->key_focus_proxy);
     XmAddTabGroup(app->key_focus_proxy);
     XtAddEventHandler(app->key_focus_proxy, KeyPressMask, False, key_press_handler, NULL);
-    XtAddEventHandler(app->key_focus_proxy, KeyReleaseMask, False, key_release_handler, NULL);
     XtAddEventHandler(app->key_focus_proxy, FocusChangeMask, False, focus_handler, NULL);
     XtVaSetValues(app->key_focus_proxy, XmNtraversalOn, True, NULL);
 
@@ -1034,13 +979,13 @@ static void build_ui(AppState *app)
     XtManageChild(content_form);
     app->content_form = content_form;
 
-    /* Window menu */
-    Widget window_pane = XmCreatePulldownMenu(menubar, "windowMenu", NULL, 0);
+    /* File menu */
+    Widget window_pane = XmCreatePulldownMenu(menubar, "fileMenu", NULL, 0);
     Widget window_cascade = XtVaCreateManagedWidget(
-        "windowCascade",
+        "fileCascade",
         xmCascadeButtonWidgetClass, menubar,
-        XmNlabelString, XmStringCreateLocalized("Window"),
-        XmNmnemonic, 'W',
+        XmNlabelString, XmStringCreateLocalized("File"),
+        XmNmnemonic, 'F',
         XmNsubMenuId, window_pane,
         NULL
     );
@@ -1065,6 +1010,37 @@ static void build_ui(AppState *app)
         NULL
     );
     XtAddCallback(close_item, XmNactivateCallback, menu_handlers_cb_menu_close, (XtPointer)app);
+
+    /* Edit menu */
+    Widget edit_pane = XmCreatePulldownMenu(menubar, "editMenu", NULL, 0);
+    XtVaCreateManagedWidget(
+        "editCascade",
+        xmCascadeButtonWidgetClass, menubar,
+        XmNlabelString, XmStringCreateLocalized("Edit"),
+        XmNmnemonic, 'E',
+        XmNsubMenuId, edit_pane,
+        NULL
+    );
+    Widget edit_copy = XtVaCreateManagedWidget(
+        "copyItem",
+        xmPushButtonWidgetClass, edit_pane,
+        XmNlabelString,    XmStringCreateLocalized("Copy"),
+        XmNmnemonic,       'C',
+        XmNaccelerator,    "Ctrl<Key>C",
+        XmNacceleratorText,XmStringCreateLocalized("Ctrl+C"),
+        NULL
+    );
+    XtAddCallback(edit_copy, XmNactivateCallback, cb_display_copy, (XtPointer)app);
+    Widget edit_paste = XtVaCreateManagedWidget(
+        "pasteItem",
+        xmPushButtonWidgetClass, edit_pane,
+        XmNlabelString,    XmStringCreateLocalized("Paste"),
+        XmNmnemonic,       'P',
+        XmNaccelerator,    "Ctrl<Key>V",
+        XmNacceleratorText,XmStringCreateLocalized("Ctrl+V"),
+        NULL
+    );
+    XtAddCallback(edit_paste, XmNactivateCallback, cb_display_paste, (XtPointer)app);
 
     /* View menu */
     Widget view_pane = XmCreatePulldownMenu(menubar, "viewMenu", NULL, 0);
@@ -1137,58 +1113,79 @@ static void build_ui(AppState *app)
     );
     XtAddCallback(about_item, XmNactivateCallback, menu_handlers_cb_about, (XtPointer)app);
 
-    /* Display label */
-    Widget display_label = XtVaCreateManagedWidget(
-        "displayLabel",
-        xmLabelWidgetClass, content_form,
-        XmNalignment,      XmALIGNMENT_END,
+    /* Display: a sunken field with a small line for indicators and for what
+     * led to the value, and the value itself below it. */
+    Widget display_frame = XtVaCreateManagedWidget(
+        "displayFrame",
+        xmFrameWidgetClass, content_form,
+        XmNshadowType,      XmSHADOW_IN,
+        XmNshadowThickness, 2,
+        XmNmarginWidth,     0,
+        XmNmarginHeight,    0,
+        XmNtopAttachment,   XmATTACH_FORM,
+        XmNleftAttachment,  XmATTACH_FORM,
+        XmNleftOffset,      12,   /* content margin plus the keys' own 4px inset */
+        XmNrightAttachment, XmATTACH_FORM,
+        XmNrightOffset,     12,
+        NULL
+    );
+    app->display_frame = display_frame;
+    Widget display_form = XtVaCreateManagedWidget(
+        "displayForm",
+        xmFormWidgetClass, display_frame,
+        XmNmarginWidth,  0,
+        XmNmarginHeight, 0,
+        NULL
+    );
+    XmString blank = XmStringCreateLocalized(" ");
+    app->status_label = XtVaCreateManagedWidget(
+        "statusLabel",
+        xmLabelWidgetClass, display_form,
+        XmNlabelString,    blank,
+        XmNalignment,      XmALIGNMENT_BEGINNING,
         XmNrecomputeSize,  False,
+        XmNwidth,          36,
+        XmNmarginHeight,   2,
+        XmNmarginWidth,    6,
         XmNtopAttachment,  XmATTACH_FORM,
         XmNleftAttachment, XmATTACH_FORM,
-        XmNrightAttachment,XmATTACH_FORM,
-        XmNheight,         36,
-        XmNmarginHeight,   8,
-        XmNmarginWidth,    8,
+        NULL
+    );
+    app->info_label = XtVaCreateManagedWidget(
+        "infoLabel",
+        xmLabelWidgetClass, display_form,
+        XmNlabelString,     blank,
+        XmNalignment,       XmALIGNMENT_END,
+        XmNrecomputeSize,   False,
+        XmNmarginHeight,    2,
+        XmNmarginWidth,     6,
+        XmNtopAttachment,   XmATTACH_FORM,
+        XmNleftAttachment,  XmATTACH_WIDGET,
+        XmNleftWidget,      app->status_label,
+        XmNrightAttachment, XmATTACH_FORM,
+        NULL
+    );
+    XmStringFree(blank);
+    Widget display_label = XtVaCreateManagedWidget(
+        "displayLabel",
+        xmLabelWidgetClass, display_form,
+        XmNalignment,        XmALIGNMENT_END,
+        XmNrecomputeSize,    False,
+        XmNtopAttachment,    XmATTACH_WIDGET,
+        XmNtopWidget,        app->info_label,
+        XmNleftAttachment,   XmATTACH_FORM,
+        XmNrightAttachment,  XmATTACH_FORM,
+        XmNbottomAttachment, XmATTACH_FORM,
+        XmNheight,           30,
+        XmNmarginHeight,     4,
+        XmNmarginWidth,      6,
         NULL
     );
     app->display_label = display_label;
     ck_calc_set_display(app, app->display);
-
     XtSetSensitive(display_label, True);
     XtAddEventHandler(display_label, ButtonPressMask, True, display_button_handler, (XtPointer)app);
-
-    /* Angle mode row (small text under the display) */
-    Widget angle_row = XmCreateRowColumn(content_form, "angleRow", NULL, 0);
-    XtVaSetValues(angle_row,
-                  XmNorientation,   XmHORIZONTAL,
-                  XmNmarginHeight,  0,
-                  XmNmarginWidth,   0,
-                  XmNspacing,       6,
-                  XmNpacking,       XmPACK_TIGHT,
-                  XmNtopAttachment, XmATTACH_WIDGET,
-                  XmNtopWidget,     display_label,
-                  XmNtopOffset,     0,
-                  XmNleftAttachment,XmATTACH_FORM,
-                  NULL);
-    XtManageChild(angle_row);
-    app->trig_mode_row = angle_row;
-
-    const char *mode_labels[TRIG_MODE_COUNT] = { "Rad", "Deg", "Grad", "Turn" };
-    for (int i = 0; i < TRIG_MODE_COUNT; ++i) {
-        Widget lbl = XtVaCreateManagedWidget(
-            "angleMode",
-            xmLabelWidgetClass, angle_row,
-            XmNlabelString, XmStringCreateLocalized((char *)mode_labels[i]),
-            XmNmarginWidth, 2,
-            XmNmarginHeight, 0,
-            NULL
-        );
-        app->trig_mode_labels[i] = lbl;
-    }
-    update_trig_mode_display(app);
-    if (app->mode != 1 && angle_row) {
-        XtUnmanageChild(angle_row);
-    }
+    XtAddEventHandler(app->info_label, ButtonPressMask, True, display_button_handler, (XtPointer)app);
 
     /* Context menu for display (Copy/Paste) */
     Widget menu = XmCreatePopupMenu(display_label, "displayPopup", NULL, 0);
@@ -1297,11 +1294,9 @@ int main(int argc, char *argv[])
     /* Keyboard handler for shortcuts/digits */
     XtAddEventHandler(app.shell, StructureNotifyMask, False, shell_map_handler, (XtPointer)&app);
     XtAddEventHandler(app.shell, KeyPressMask, True, key_press_handler, NULL);
-    XtAddEventHandler(app.shell, KeyReleaseMask, True, key_release_handler, NULL);
     XtAddEventHandler(app.shell, FocusChangeMask, False, focus_handler, NULL);
     if (app.main_form) {
         XtAddEventHandler(app.main_form, KeyPressMask, True, key_press_handler, NULL);
-        XtAddEventHandler(app.main_form, KeyReleaseMask, True, key_release_handler, NULL);
         XtAddEventHandler(app.main_form, FocusChangeMask, False, focus_handler, NULL);
     }
     if (app.key_focus_proxy) {

@@ -27,6 +27,9 @@ typedef struct AppState {
     Widget       menubar;
     Widget       content_form;
     Widget       key_focus_proxy;
+    Widget       display_frame;   /* sunken field holding the three labels below */
+    Widget       status_label;    /* indicators, e.g. "M" while a value is stored */
+    Widget       info_label;      /* what led to the value shown: "200 +" or "2+3 =" */
     Widget       display_label;
     Widget       display_menu;
     Widget       keypad;
@@ -38,6 +41,7 @@ typedef struct AppState {
     CalcState    calc_state;
     FormulaCtx   formula_ctx;
     bool         formula_showing_result;
+    char         last_formula[MAX_DISPLAY_LEN]; /* the formula behind the result shown */
     double       formula_last_result;
 
     bool         show_thousands;
@@ -46,9 +50,7 @@ typedef struct AppState {
     int          mode; /* 0=basic, 1=scientific */
     TrigMode     trig_mode;
 
-    bool         shift_left_down;
-    bool         shift_right_down;
-    bool         second_mouse_pressed;
+    bool         second_latched;   /* the 2nd key is down, for the next function key */
     Widget       btn_second;
     Pixel        second_shadow_top;
     Pixel        second_shadow_bottom;
@@ -83,10 +85,7 @@ typedef struct AppState {
     Widget       btn_sci_sinh;
     Widget       btn_sci_cosh;
     Widget       btn_sci_tanh;
-    Widget       trig_mode_row;
-    Widget       trig_mode_labels[TRIG_MODE_COUNT];
-    Pixel        trig_dim_fg;
-    Boolean      trig_dim_fg_set;
+    Widget       btn_trig_unit;   /* cycles the angle unit and is labeled with it */
     size_t       last_rand_len;
     char         last_rand_token[32];
 

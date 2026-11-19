@@ -2,6 +2,17 @@
 
 ## 2026-11-19
 
+- Rework the `ck-calc` window (`src/ck-calc/`, `docs/tools/ck-calc.md`):
+  - The display is a sunken field with two lines: the value below, and above
+    it the pending Basic-mode operation (`200 *`) or the evaluated formula
+    (`2+3 =`), with an `M` indicator while memory holds a value. The separate
+    row of angle units is gone; the angle key is labeled with the active unit.
+  - `2nd` is a one-shot latch shown as a pressed key in its select color; it
+    no longer follows the Shift key, which left it stuck after typing `+`.
+  - Menus are **File**, **Edit** (Copy `Ctrl+C`, Paste `Ctrl+V`), **View**,
+    **Help**; the backspace key is labeled `Bksp`; the number pad stands a
+    little apart from the function keys; the display field lines up with
+    the keys.
 - Fix `ck-calc` correctness defects in both modes (`src/ck-calc/`,
   `tests/ck_calc_test.c`, `docs/tools/ck-calc.md`, `Makefile`):
   - Basic mode keeps the digits as typed, so `1.05` no longer turns into

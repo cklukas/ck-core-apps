@@ -12,7 +12,8 @@ extern "C" {
 
 void sci_visuals_register_button(AppState *app, const char *name, Widget button);
 void sci_visuals_update(AppState *app);
-void sci_visuals_handle_shift(AppState *app, KeySym sym, Boolean down);
+/* Let go of a latched 2nd key, after the one function it applied to. */
+void sci_visuals_release_second(AppState *app);
 void sci_visuals_toggle_button(Widget w, XtPointer client_data, XtPointer call_data);
 void sci_visuals_arm_button(Widget w, XtPointer client_data, XtPointer call_data);
 void sci_visuals_second_button_event(Widget w, XtPointer client_data, XEvent *event, Boolean *cont);

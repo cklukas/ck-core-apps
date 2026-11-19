@@ -162,6 +162,7 @@ void ck_calc_clipboard_paste(AppState *app)
         formula_clear(&app->formula_ctx);
         app->formula_last_result = val;
         app->formula_showing_result = true;
+        app->last_formula[0] = '\0';
     }
     strncpy(app->paste_flash_backup, app->display, sizeof(app->paste_flash_backup) - 1);
     app->paste_flash_backup[sizeof(app->paste_flash_backup) - 1] = '\0';

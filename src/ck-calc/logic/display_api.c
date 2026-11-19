@@ -20,6 +20,27 @@ static void update_display(AppState *app)
                   XmNlabelString, xms,
                   NULL);
     XmStringFree(xms);
+    ck_calc_refresh_indicators(app);
+}
+
+static void set_label_text(Widget label, const char *text)
+{
+    if (!label) return;
+    /* An empty string would let the label collapse; a blank keeps its line. */
+    XmString xms = XmStringCreateLocalized((char *)((text && text[0]) ? text : " "));
+    XtVaSetValues(label, XmNlabelString, xms, NULL);
+    XmStringFree(xms);
+}
+
+static const char *angle_unit_name(TrigMode mode)
+{
+    switch (mode) {
+        case TRIG_MODE_DEG:  return "Deg";
+        case TRIG_MODE_GRAD: return "Grad";
+        case TRIG_MODE_TURN: return "Turn";
+        case TRIG_MODE_RAD:
+        default:             return "Rad";
+    }
 }
 
 static void format_number(AppState *app, double value, char *out, size_t out_len)
@@ -152,6 +173,35 @@ static void ensure_keyboard_focus(AppState *app)
     }
 }
 
+void ck_calc_format_value(AppState *app, double value, char *out, size_t out_size)
+{
+    format_number(app, value, out, out_size);
+}
+
+void ck_calc_refresh_indicators(AppState *app)
+{
+    if (!app) return;
+    const CalcState *state = &app->calc_state;
+    char info[MAX_DISPLAY_LEN + 8] = "";
+
+    if (state->error_state) {
+        /* nothing led to a value */
+    } else if (app->mode == 1) {
+        if (app->formula_showing_result && app->last_formula[0]) {
+            snprintf(info, sizeof(info), "%s =", app->last_formula);
+        }
+    } else if (state->pending_op && state->has_pending_value) {
+        char value[MAX_DISPLAY_LEN];
+        format_number(app, state->stored_value, value, sizeof(value));
+        snprintf(info, sizeof(info), "%s %c", value, state->pending_op);
+    }
+    set_label_text(app->info_label, info);
+    set_label_text(app->status_label, app->memory_set ? "M" : "");
+    if (app->btn_trig_unit) {
+        set_label_text(app->btn_trig_unit, angle_unit_name(app->trig_mode));
+    }
+}
+
 void ck_calc_set_display(AppState *app, const char *text)
 {
     if (!app || !text) return;
@@ -185,6 +235,7 @@ void ck_calc_reset_state(AppState *app)
     formula_clear(&app->formula_ctx);
     app->formula_showing_result = false;
     app->formula_last_result = 0.0;
+    app->last_formula[0] = '\0';
     app->last_rand_len = 0;
     app->last_rand_token[0] = '\0';
     ck_calc_set_display(app, "0");

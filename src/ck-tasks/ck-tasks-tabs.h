@@ -14,6 +14,7 @@ Widget tasks_ui_create_users_tab(TasksUi *ui);
 
 void tasks_ui_destroy_process_tab(TasksUi *ui);
 void tasks_ui_destroy_applications_tab(TasksUi *ui);
+void tasks_ui_destroy_networking_tab(TasksUi *ui);
 void tasks_ui_destroy_services_tab(TasksUi *ui);
 void tasks_ui_destroy_users_tab(TasksUi *ui);
 

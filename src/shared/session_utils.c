@@ -237,7 +237,7 @@ Boolean session_load(Widget toplevel, SessionData *data)
         return False;
     }
 
-    char line[256];
+    char line[4096];
     while (fgets(line, sizeof(line), fp)) {
         char key[64];
         char *val = NULL;

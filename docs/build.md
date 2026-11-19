@@ -26,8 +26,10 @@ In addition to a C compiler (`gcc-14` / `clang`), C++20 compiler (`g++-14` / `cl
 | Dependency | Used by |
 | --- | --- |
 | `libx11-dev`, `libxt-dev`, `libxpm-dev`, `libxinerama-dev` | All Motif/CDE applications |
-| `libcairo2-dev` | [`ck-clock`](companions/ck-clock.md), [`ck-status`](companions/ck-status.md) |
-| `libdbus-1-dev` (`-ldbus-1`) | [`ck-status`](companions/ck-status.md), [`ck-polkit-agent`](tools/ck-polkit-agent.md) |
+| `libcairo2-dev` | [`ck-clock`](companions/ck-clock.md), [`ck-status`](companions/ck-status.md), [`ck-tasks`](tools/ck-tasks.md), [`ck-view`](tools/ck-view.md), [`ck-pdf`](tools/ck-pdf.md) |
+| `libdbus-1-dev` (`-ldbus-1`) | [`ck-status`](companions/ck-status.md), [`ck-polkit-agent`](tools/ck-polkit-agent.md), [`ck-tasks`](tools/ck-tasks.md) |
+| `libgdk-pixbuf-2.0-dev`, `librsvg2-dev`, `libwebp-dev`, `libtiff-dev` | [`ck-view`](tools/ck-view.md) |
+| `libpoppler-glib-dev` | [`ck-pdf`](tools/ck-pdf.md) |
 | `libpulse-dev` (`-lpulse`), `libasound2-dev` (`-lasound`) | [`ck-mixer`](tools/ck-mixer.md), [`ck-status`](companions/ck-status.md) |
 | `libwayland-dev`, `wayland-protocols` | [`ck-grab`](tools/ck-grab.md), [`ck-launch`](tools/ck-launch.md) |
 | `libxfixes-dev`, `libpng-dev` | [`ck-grab`](tools/ck-grab.md) |
@@ -46,7 +48,7 @@ make check
 
 ## Building individual tools and `ck-browser`
 
-Any application can be built individually by target name (`ck-about`, `ck-load`, `ck-tasks`, `ck-mixer`, `ck-clock`, `ck-calc`, `ck-character-map`, `ck-grab`, `ck-eyes`, `ck-coins`, `ck-nibbles`, `ck-mines`, `ck-plasma-1`, `ck-browser`).
+Any application can be built individually by target name (`ck-about`, `ck-load`, `ck-tasks`, `ck-mixer`, `ck-clock`, `ck-calc`, `ck-character-map`, `ck-grab`, `ck-view`, `ck-pdf`, `ck-launch`, `ck-polkit-agent`, `ck-status`, `ck-eyes`, `ck-coins`, `ck-nibbles`, `ck-mines`, `ck-plasma-1`, `ck-browser`).
 
 The Chromium Embedded Framework binary archive required by [`ck-browser`](companions/ck-browser.md) is intentionally kept out of Git. Fetch the latest stable `linux64` or `linuxarm64` distribution into `third_party/cef/` before building `all` or `ck-browser`:
 

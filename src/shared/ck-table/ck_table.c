@@ -24,6 +24,11 @@ typedef struct {
     Widget *cells;
     char **cell_text;
     int row_id;
+    int entry_index;
+    Boolean selected;
+    Pixel normal_bg;
+    Pixel select_bg;
+    Boolean colors_init;
 } CkTableVirtualRow;
 
 struct CkTable {
@@ -47,6 +52,7 @@ struct CkTable {
     int row_height;
     TableSortDirection sort_direction;
     int sort_column;
+    int selected_entry_index;
 
     const void *entries;
     CkTableCellTextFn text_fn;
@@ -56,6 +62,9 @@ struct CkTable {
 
     CkTableViewportChangedFn viewport_callback;
     void *viewport_context;
+
+    CkTableVirtualSelectFn select_callback;
+    void *select_context;
 };
 
 static XmString ck_table_make_string(const char *text)
@@ -244,9 +253,72 @@ static void ck_table_virtual_apply_sort(CkTable *table)
     ck_table_virtual_refresh_header(table);
 }
 
+static void ck_table_virtual_apply_row_selection(CkTableVirtualRow *row, Boolean selected)
+{
+    if (!row || !row->row_form) return;
+    if (!row->colors_init) {
+        Pixel bg = 0, sel = 0, ts = 0;
+        XtVaGetValues(row->row_form,
+                      XmNbackground, &bg,
+                      XmNselectColor, &sel,
+                      XmNtopShadowColor, &ts,
+                      NULL);
+        row->normal_bg = bg;
+        row->select_bg = (sel != bg) ? sel : ts;
+        row->colors_init = True;
+    }
+    if (row->selected == selected) return;
+    row->selected = selected;
+    XtVaSetValues(row->row_form,
+                  XmNbackground, selected ? row->select_bg : row->normal_bg,
+                  XmNshadowThickness, selected ? 2 : 0,
+                  XmNshadowType, selected ? XmSHADOW_ETCHED_IN : XmSHADOW_OUT,
+                  NULL);
+    if (row->cells) {
+        for (int col = 0; row->cells[col] != NULL; ++col) {
+            /* handled in loop with column_count in caller if needed */
+            break;
+        }
+    }
+    if (XtIsRealized(row->row_form)) {
+        XClearArea(XtDisplay(row->row_form), XtWindow(row->row_form), 0, 0, 0, 0, True);
+    }
+}
+
+static void ck_table_virtual_on_row_press(Widget widget,
+                                          XtPointer client,
+                                          XEvent *event,
+                                          Boolean *continue_to_dispatch)
+{
+    (void)continue_to_dispatch;
+    if (!event || event->type != ButtonPress || event->xbutton.button != Button1) return;
+    CkTable *table = (CkTable *)client;
+    if (!table || !table->rows) return;
+    int clicked_entry = -1;
+    for (int i = 0; i < table->rows_alloc; ++i) {
+        if (table->rows[i].row_form == widget && XtIsManaged(widget)) {
+            clicked_entry = table->rows[i].entry_index;
+            break;
+        }
+    }
+    if (clicked_entry < 0 || clicked_entry >= table->row_count) return;
+    table->selected_entry_index = clicked_entry;
+    for (int i = 0; i < table->rows_alloc; ++i) {
+        if (!table->rows[i].row_form || !XtIsManaged(table->rows[i].row_form)) continue;
+        Boolean is_sel = (table->rows[i].entry_index == table->selected_entry_index);
+        ck_table_virtual_apply_row_selection(&table->rows[i], is_sel);
+    }
+    if (table->select_callback) {
+        table->select_callback(table->select_context, clicked_entry);
+    }
+}
+
 static void ck_table_virtual_update_row(CkTable *table, CkTableVirtualRow *row, int entry_index)
 {
     if (!table || !row || !table->entries) return;
+    row->entry_index = entry_index;
+    Boolean is_sel = (table->selected_entry_index >= 0 && entry_index == table->selected_entry_index);
+    ck_table_virtual_apply_row_selection(row, is_sel);
     for (int col = 0; col < table->column_count; ++col) {
         char buffer[128];
         const char *value = ck_table_virtual_get_text(table, entry_index, col, buffer, sizeof(buffer));
@@ -282,7 +354,11 @@ static void ck_table_virtual_refresh_rows(CkTable *table)
             memset(row, 0, sizeof(*row));
             row->row_id = gridlayout_add_row(table->grid);
             row->row_form = gridlayout_get_row_form(table->grid, row->row_id);
+            row->entry_index = -1;
+            row->selected = False;
             if (!row->row_form) continue;
+            XtAddEventHandler(row->row_form, ButtonPressMask, False,
+                              ck_table_virtual_on_row_press, (XtPointer)table);
             row->cells = (Widget *)calloc(table->column_count, sizeof(Widget));
             row->cell_text = (char **)calloc(table->column_count, sizeof(char *));
             if (!row->cells || !row->cell_text) continue;
@@ -514,6 +590,7 @@ CkTable *ck_table_create_virtual(Widget parent, const char *name,
     table->row_page_size = CK_TABLE_VIRTUAL_DEFAULT_ROWS;
     table->sort_direction = TABLE_SORT_NONE;
     table->sort_column = -1;
+    table->selected_entry_index = -1;
 
     Arg scroll_args[8];
     int sn = 0;
@@ -765,4 +842,35 @@ void ck_table_set_virtual_viewport_changed_callback(CkTable *table,
     if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return;
     table->viewport_callback = callback;
     table->viewport_context = context;
+}
+
+void ck_table_set_virtual_selection_callback(CkTable *table,
+                                             CkTableVirtualSelectFn callback,
+                                             void *context)
+{
+    if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return;
+    table->select_callback = callback;
+    table->select_context = context;
+}
+
+void ck_table_set_virtual_selected_entry(CkTable *table, int entry_index)
+{
+    if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return;
+    if (entry_index < 0 || entry_index >= table->row_count) {
+        entry_index = -1;
+    }
+    table->selected_entry_index = entry_index;
+    if (table->rows) {
+        for (int i = 0; i < table->rows_alloc; ++i) {
+            if (!table->rows[i].row_form || !XtIsManaged(table->rows[i].row_form)) continue;
+            Boolean is_sel = (entry_index >= 0 && table->rows[i].entry_index == entry_index);
+            ck_table_virtual_apply_row_selection(&table->rows[i], is_sel);
+        }
+    }
+}
+
+int ck_table_get_virtual_selected_entry(const CkTable *table)
+{
+    if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return -1;
+    return table->selected_entry_index;
 }

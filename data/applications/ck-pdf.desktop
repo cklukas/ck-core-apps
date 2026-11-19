@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CK-Core PDF Viewer
+GenericName=PDF Viewer
+Comment=Lightweight Motif and Poppler PDF viewer
+Exec=ck-pdf %f
+Icon=Dtps
+Terminal=false
+Categories=Office;Viewer;Motif;
+MimeType=application/pdf;
+StartupWMClass=CkPdf

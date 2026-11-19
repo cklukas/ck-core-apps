@@ -132,6 +132,9 @@ int main(int argc, char *argv[])
     XmActivateWMProtocol(toplevel, wm_save);
 
     XtRealizeWidget(toplevel);
+    if (g_controller) {
+        tasks_ctrl_publish_state(g_controller);
+    }
     XtAppMainLoop(app);
 
     if (g_controller) {

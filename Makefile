@@ -68,6 +68,8 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-status \
             $(BIN_DIR)/ck-launch \
             $(BIN_DIR)/ck-polkit-agent \
+            $(BIN_DIR)/ck-view \
+            $(BIN_DIR)/ck-pdf \
             $(BIN_DIR)/ck-eyes \
             $(BIN_DIR)/ck-coins \
             $(BIN_DIR)/ck-browser \
@@ -75,7 +77,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-mines \
             $(BIN_DIR)/ck-plasma-1
 
-.PHONY: all clean check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-launch ck-polkit-agent ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-launch ck-polkit-agent ck-view ck-pdf ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -95,18 +97,26 @@ CAIRO_CFLAGS := $(shell pkg-config --cflags cairo 2>/dev/null)
 CAIRO_LIBS := $(shell pkg-config --libs cairo 2>/dev/null)
 PULSE_CFLAGS := $(shell pkg-config --cflags libpulse 2>/dev/null)
 PULSE_LIBS := $(shell pkg-config --libs libpulse 2>/dev/null)
+VIEW_CFLAGS := $(shell pkg-config --cflags gdk-pixbuf-2.0 librsvg-2.0 libwebp cairo 2>/dev/null)
+VIEW_LIBS := $(shell pkg-config --libs gdk-pixbuf-2.0 librsvg-2.0 libwebp cairo 2>/dev/null)
+PDF_CFLAGS := $(shell pkg-config --cflags poppler-glib cairo 2>/dev/null)
+PDF_LIBS := $(shell pkg-config --libs poppler-glib cairo 2>/dev/null)
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
 		dbus-run-session -- $(BUILD_DIR)/ck-mixer-pulse-test; \
+		dbus-run-session -- $(BUILD_DIR)/ck-tasks-test; \
 	else \
 		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-status-test; \
 		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-mixer-pulse-test; \
+		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-tasks-test; \
 	fi
 	$(BUILD_DIR)/ck-launch-test
 	$(BUILD_DIR)/ck-polkit-agent-test
+	$(BUILD_DIR)/ck-view-test
+	$(BUILD_DIR)/ck-pdf-test
 
 $(BUILD_DIR)/ck-load-icon-label-state-test: tests/ck_load_icon_label_state_test.c src/ck-load/icon_label_state.c src/ck-load/icon_label_state.h
 	@mkdir -p $(dir $@)
@@ -135,8 +145,24 @@ $(BUILD_DIR)/ck-polkit-agent-test: tests/ck_polkit_agent_test.c src/ck-polkit-ag
 	$(CC) $(CFLAGS) tests/ck_polkit_agent_test.c \
 		src/ck-polkit-agent/ck-polkit-agent-core.c -o $@
 
+$(BUILD_DIR)/ck-tasks-test: tests/ck_tasks_test.c src/ck-tasks/ck-tasks-model.c src/ck-tasks/ck-tasks-model.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DBUS_CFLAGS) tests/ck_tasks_test.c \
+		src/ck-tasks/ck-tasks-model.c -o $@ $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) -lm
+
+$(BUILD_DIR)/ck-view-test: tests/ck_view_test.c src/ck-view/ck-view-io.c src/ck-view/ck-view.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(VIEW_CFLAGS) tests/ck_view_test.c \
+		src/ck-view/ck-view-io.c -o $@ $(VIEW_LIBS) -lm
+
+$(BUILD_DIR)/ck-pdf-test: tests/ck_pdf_test.c src/ck-pdf/ck-pdf-doc.c src/ck-pdf/ck-pdf.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(PDF_CFLAGS) tests/ck_pdf_test.c \
+		src/ck-pdf/ck-pdf-doc.c -o $@ $(PDF_LIBS) -lm
+
 ck-about: $(BIN_DIR)/ck-about
 ck-load: $(BIN_DIR)/ck-load
+ck-tasks: $(BIN_DIR)/ck-tasks
 ck-mixer: $(BIN_DIR)/ck-mixer
 ck-clock: $(BIN_DIR)/ck-clock
 ck-calc: $(BIN_DIR)/ck-calc
@@ -145,6 +171,8 @@ ck-grab: $(BIN_DIR)/ck-grab
 ck-status: $(BIN_DIR)/ck-status
 ck-launch: $(BIN_DIR)/ck-launch
 ck-polkit-agent: $(BIN_DIR)/ck-polkit-agent
+ck-view: $(BIN_DIR)/ck-view
+ck-pdf: $(BIN_DIR)/ck-pdf
 ck-browser: $(BIN_DIR)/ck-browser
 ck-eyes: $(BIN_DIR)/ck-eyes
 ck-coins: $(BIN_DIR)/ck-coins
@@ -165,7 +193,15 @@ $(BIN_DIR)/ck-load: src/ck-load/ck-load.c src/ck-load/vertical_meter.c src/ck-lo
 
 # ck-tasks
 $(BIN_DIR)/ck-tasks: src/ck-tasks/ck-tasks.c src/ck-tasks/ck-tasks-ctrl.c src/ck-tasks/ck-tasks-model.c src/ck-tasks/ck-tasks-ui.c src/ck-tasks/ck-tasks-tab-processes.c src/ck-tasks/ck-tasks-tab-applications.c src/ck-tasks/ck-tasks-tab-performance.c src/ck-tasks/ck-tasks-tab-networking.c src/ck-tasks/ck-tasks-tab-services.c src/ck-tasks/ck-tasks-tab-users.c src/ck-tasks/ck-tasks-tab-simple.c src/ck-tasks/ck-tasks-ui-helpers.c src/ck-load/vertical_meter.c src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/ck-table/ck_table.c src/shared/table/table_widget.c src/shared/gridlayout/gridlayout.c | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/ck-tasks/ck-tasks.c src/ck-tasks/ck-tasks-ctrl.c src/ck-tasks/ck-tasks-model.c src/ck-tasks/ck-tasks-ui.c src/ck-tasks/ck-tasks-tab-processes.c src/ck-tasks/ck-tasks-tab-applications.c src/ck-tasks/ck-tasks-tab-performance.c src/ck-tasks/ck-tasks-tab-networking.c src/ck-tasks/ck-tasks-tab-services.c src/ck-tasks/ck-tasks-tab-users.c src/ck-tasks/ck-tasks-tab-simple.c src/ck-tasks/ck-tasks-ui-helpers.c src/ck-load/vertical_meter.c src/shared/session_utils.c src/shared/about_dialog.c src/shared/ck-table/ck_table.c src/shared/table/table_widget.c src/shared/gridlayout/gridlayout.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(DBUS_CFLAGS) $(CAIRO_CFLAGS) src/ck-tasks/ck-tasks.c src/ck-tasks/ck-tasks-ctrl.c src/ck-tasks/ck-tasks-model.c src/ck-tasks/ck-tasks-ui.c src/ck-tasks/ck-tasks-tab-processes.c src/ck-tasks/ck-tasks-tab-applications.c src/ck-tasks/ck-tasks-tab-performance.c src/ck-tasks/ck-tasks-tab-networking.c src/ck-tasks/ck-tasks-tab-services.c src/ck-tasks/ck-tasks-tab-users.c src/ck-tasks/ck-tasks-tab-simple.c src/ck-tasks/ck-tasks-ui-helpers.c src/ck-load/vertical_meter.c src/shared/session_utils.c src/shared/about_dialog.c src/shared/ck-table/ck_table.c src/shared/table/table_widget.c src/shared/gridlayout/gridlayout.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) -lm
+
+# ck-view
+$(BIN_DIR)/ck-view: src/ck-view/ck-view.c src/ck-view/ck-view-io.c src/ck-view/ck-view.h src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(VIEW_CFLAGS) src/ck-view/ck-view.c src/ck-view/ck-view-io.c src/shared/session_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(VIEW_LIBS) -lm
+
+# ck-pdf
+$(BIN_DIR)/ck-pdf: src/ck-pdf/ck-pdf.c src/ck-pdf/ck-pdf-doc.c src/ck-pdf/ck-pdf.h src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(PDF_CFLAGS) src/ck-pdf/ck-pdf.c src/ck-pdf/ck-pdf-doc.c src/shared/session_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(PDF_LIBS) -lm
 
 # ck-mixer
 $(BIN_DIR)/ck-mixer: src/ck-mixer/ck-mixer.c src/ck-mixer/ck-mixer-pulse.c src/ck-mixer/ck-mixer-pulse.h src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)

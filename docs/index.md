@@ -6,7 +6,7 @@ hero:
   name: CK Core Apps
   text: Native tools for the maintained CDE desktop
   tagline: >
-    Fourteen Motif utilities, live desktop companions, games and demos,
+    Nineteen Motif utilities, live desktop companions, games and demos,
     built with CK Core Motif ABI 9 and integrated with CK Core CDE.
   image:
     src: images/desktop.png
@@ -34,7 +34,7 @@ features:
     link: build.md
   - icon: ":toolbox:"
     title: Everyday desktop tools
-    details: About, Calculator, Character Map, Screen Capture, Volume Control, Task Manager and Web Browser complement classic CDE utilities.
+    details: About, Calculator, Character Map, Screen Capture, Image Viewer, PDF Viewer, Volume Control, Task Manager and Web Browser complement classic CDE utilities.
     link: tools/ck-calc.md
   - icon: ":video_game:"
     title: Games and demos

@@ -1,4 +1,5 @@
 #include "ck-tasks-ui.h"
+#include "ck-tasks-ctrl.h"
 #include "ck-tasks-tabs.h"
 #include "ck-tasks-ui-helpers.h"
 
@@ -423,6 +424,11 @@ TasksUi *tasks_ui_create(XtAppContext app, Widget toplevel)
     ui->app = app;
     ui->toplevel = toplevel;
 
+    XtVaSetValues(toplevel,
+                  XmNwidth, 840,
+                  XmNheight, 580,
+                  NULL);
+
     Widget form = XmCreateForm(toplevel, "tasksMainForm", NULL, 0);
     XtVaSetValues(form,
                   XmNfractionBase, 100,
@@ -517,6 +523,7 @@ void tasks_ui_destroy(TasksUi *ui)
 {
     tasks_ui_destroy_applications_tab(ui);
     tasks_ui_destroy_process_tab(ui);
+    tasks_ui_destroy_networking_tab(ui);
     tasks_ui_destroy_services_tab(ui);
     tasks_ui_destroy_users_tab(ui);
     free(ui);
@@ -552,6 +559,9 @@ void tasks_ui_set_current_tab(TasksUi *ui, TasksTab tab)
     Widget page = tasks_ui_get_tab_widget(ui, tab);
     if (!page) return;
     XmTabStackSelectTab(page, True);
+    if (ui->controller) {
+        tasks_ctrl_publish_state(ui->controller);
+    }
 }
 
 void tasks_ui_update_status(TasksUi *ui, const char *text)
@@ -559,6 +569,9 @@ void tasks_ui_update_status(TasksUi *ui, const char *text)
     if (!ui || !ui->status_message_label) return;
     tasks_ui_status_set_label_text(ui->status_message_label, ui->status_message_text,
                                    sizeof(ui->status_message_text), text ? text : "Status: idle");
+    if (ui->controller) {
+        tasks_ctrl_publish_state(ui->controller);
+    }
 }
 
 void tasks_ui_center_on_screen(TasksUi *ui)

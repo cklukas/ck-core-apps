@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CK-Core Image Viewer
+GenericName=Image Viewer
+Comment=Lightweight Motif image viewer with crop, rotate, and CDE backdrop support
+Exec=ck-view %f
+Icon=camera
+Terminal=false
+Categories=Graphics;Viewer;Motif;
+MimeType=image/png;image/jpeg;image/webp;image/svg+xml;image/tiff;image/x-xpixmap;image/bmp;image/gif;
+StartupWMClass=CkView

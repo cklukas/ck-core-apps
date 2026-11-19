@@ -2,6 +2,43 @@
 
 ## 2026-11-19
 
+- Add **`ck-view`** (`src/ck-view/`, `tests/ck_view_test.c`,
+  `data/applications/ck-view.desktop`, `docs/tools/ck-view.md`), a lightweight
+  native CK Core Motif ABI 9 image viewer (`gdk-pixbuf-2.0`, `librsvg-2.0`,
+  `libwebp`, `cairo`) supporting `PNG`, `JPEG` (with EXIF orientation), `WebP`,
+  `SVG`/`SVGZ`, `XPM`, `TIFF`, `BMP`, `GIF`, and `ICO` with fit/1:1/wheel zoom,
+  panning, case-insensitive folder Next/Previous navigation, checkerboard alpha
+  preview, lossless 90-degree CW/CCW rotation, interactive rubber-band crop,
+  `Save` / `Save As...`, `image/png` clipboard copy, **Set as Workspace
+  Backdrop** (`~/.dt/backdrops/CkViewBackdrop.pm` + `DtWsmChangeBackdrop`), and
+  CDE `-session` save/restore (WP-19).
+- Add **`ck-pdf`** (`src/ck-pdf/`, `tests/ck_pdf_test.c`,
+  `data/applications/ck-pdf.desktop`, `docs/tools/ck-pdf.md`), a native CK Core
+  Motif ABI 9 PDF viewer (`poppler-glib` + `cairo`) featuring crisp fit-width /
+  fit-page / custom zoom rendering, a collapsible `XmPanedWindow` **Document
+  Outline** sidebar (`PopplerIndexIter`), toolbar page jump, `Ctrl+F`
+  full-document search with yellow match highlights and wrap-around navigation,
+  glyph-accurate rectangular text selection + clipboard copy (`XmClipboard`,
+  X11 `CLIPBOARD`, Wayland `wl-copy`), CUPS queue printing (`lpstat -p` / `lp`),
+  and CDE `-session` save/restore (WP-19).
+- Upgrade **`ck-tasks`** (`src/ck-tasks/`, `src/shared/ck-table/`,
+  `tests/ck_tasks_test.c`, `docs/tools/ck-tasks.md`) into an actionable system
+  monitor (WP-19):
+  - Add virtual-row click selection and highlighting to `CkTable`
+    (`CK_TABLE_MODE_VIRTUAL`), a `Nice` column, **End Process** (`SIGTERM`),
+    **Force Kill...** (`SIGKILL` Motif confirmation modal), and **Priority...**
+    (`-20..+19` via `setpriority` with `pkexec renice` fallback).
+  - Replace the static **Performance** history placeholder with a live 120-sample
+    Cairo Xlib oscilloscope (`perfHistoryCanvas`) supporting **Overall chart**
+    (CPU% + RAM%) and **Divided per-core chart** (`CPU 0..N-1`, toggled via
+    radio buttons or double-click).
+  - Replace the static **Networking** preview with live `/proc/net/dev` +
+    `/sys/class/net` + `getifaddrs()` RX/TX rate meters and a rolling Cairo
+    RX/TX throughput graph.
+  - Wire **Services** **Start**, **Stop**, and **Restart** buttons to D-Bus
+    `org.freedesktop.systemd1.Manager` (`StartUnit`, `StopUnit`, `RestartUnit`
+    with `DBUS_HEADER_FLAG_ALLOW_INTERACTIVE_AUTHORIZATION` and live `ListUnits`
+    active/sub-state inspection).
 - Upgrade **`ck-mixer`** (`src/ck-mixer/ck-mixer.c`,
   `src/ck-mixer/ck-mixer-pulse.c`, `src/ck-mixer/ck-mixer-pulse.h`,
   `tests/ck_mixer_pulse_test.c`, `docs/tools/ck-mixer.md`) with a full

@@ -37,6 +37,7 @@ typedef int (*CkTableSortCompareFn)(void *context,
                                     TableSortDirection direction);
 
 typedef void (*CkTableViewportChangedFn)(void *context);
+typedef void (*CkTableVirtualSelectFn)(void *context, int entry_index);
 
 CkTable *ck_table_create_standard(Widget parent, const char *name,
                                  const TableColumnDef *columns,
@@ -86,6 +87,11 @@ void ck_table_set_virtual_row_spacing(CkTable *table, int pixels);
 void ck_table_set_virtual_viewport_changed_callback(CkTable *table,
                                                     CkTableViewportChangedFn callback,
                                                     void *context);
+void ck_table_set_virtual_selection_callback(CkTable *table,
+                                             CkTableVirtualSelectFn callback,
+                                             void *context);
+void ck_table_set_virtual_selected_entry(CkTable *table, int entry_index);
+int ck_table_get_virtual_selected_entry(const CkTable *table);
 
 #ifdef __cplusplus
 }

@@ -7,6 +7,7 @@
 #include <Xm/ScrollBar.h>
 #include <Xm/TextF.h>
 #include <Xm/ToggleBG.h>
+#include <Xm/PushBG.h>
 #include <Xm/LabelG.h>
 #include <X11/Intrinsic.h>
 #include <X11/Xlib.h>
@@ -20,6 +21,7 @@ static const TableColumnDef process_columns[] = {
     {"processName", "Image Name", TABLE_ALIGN_LEFT, False, True, 0},
     {"processPid", "PID", TABLE_ALIGN_RIGHT, True, True, 0},
     {"processCpu", "CPU (%)", TABLE_ALIGN_RIGHT, True, True, 0},
+    {"processNice", "Nice", TABLE_ALIGN_RIGHT, True, True, 0},
     {"processMemory", "Memory (MB)", TABLE_ALIGN_RIGHT, True, True, 0},
     {"processThreads", "Threads", TABLE_ALIGN_RIGHT, True, True, 0},
     {"processUser", "User/Session", TABLE_ALIGN_LEFT, False, True, 0},
@@ -50,12 +52,15 @@ static const char *process_table_get_text(void *context,
         snprintf(buffer, buffer_len, "%.1f", entry->cpu_percent);
         return buffer;
     case 3:
-        snprintf(buffer, buffer_len, "%.0f", entry->memory_mb);
+        snprintf(buffer, buffer_len, "%d", entry->nice_val);
         return buffer;
     case 4:
-        snprintf(buffer, buffer_len, "%d", entry->threads);
+        snprintf(buffer, buffer_len, "%.0f", entry->memory_mb);
         return buffer;
     case 5:
+        snprintf(buffer, buffer_len, "%d", entry->threads);
+        return buffer;
+    case 6:
         return entry->user;
     default:
         return "";
@@ -82,12 +87,22 @@ static double process_table_get_number(void *context,
     case 2:
         return entry->cpu_percent;
     case 3:
-        return entry->memory_mb;
+        return (double)entry->nice_val;
     case 4:
+        return entry->memory_mb;
+    case 5:
         return (double)entry->threads;
     default:
         if (has_value) *has_value = False;
         return 0.0;
+    }
+}
+
+static void process_table_row_selected(void *context, int entry_index)
+{
+    TasksUi *ui = (TasksUi *)context;
+    if (ui && ui->controller) {
+        tasks_ctrl_set_selected_process_index(ui->controller, entry_index);
     }
 }
 
@@ -144,16 +159,67 @@ Widget tasks_ui_create_process_tab(TasksUi *ui)
         NULL);
     XmStringFree(filter_label_text);
 
+    XmString end_label = tasks_ui_make_string("End Process");
+    Widget end_btn = XtVaCreateManagedWidget(
+        "processEndButton",
+        xmPushButtonGadgetClass, filter_form,
+        XmNlabelString, end_label,
+        XmNtopAttachment, XmATTACH_FORM,
+        XmNbottomAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_FORM,
+        XmNrightOffset, 2,
+        XmNbottomOffset, 4,
+        XmNmarginWidth, 8,
+        XmNsensitive, False,
+        NULL);
+    XmStringFree(end_label);
+    ui->process_end_button = end_btn;
+
+    XmString kill_label = tasks_ui_make_string("Force Kill...");
+    Widget kill_btn = XtVaCreateManagedWidget(
+        "processKillButton",
+        xmPushButtonGadgetClass, filter_form,
+        XmNlabelString, kill_label,
+        XmNtopAttachment, XmATTACH_FORM,
+        XmNbottomAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_WIDGET,
+        XmNrightWidget, end_btn,
+        XmNrightOffset, 6,
+        XmNbottomOffset, 4,
+        XmNmarginWidth, 8,
+        XmNsensitive, False,
+        NULL);
+    XmStringFree(kill_label);
+    ui->process_kill_button = kill_btn;
+
+    XmString renice_label = tasks_ui_make_string("Priority...");
+    Widget renice_btn = XtVaCreateManagedWidget(
+        "processReniceButton",
+        xmPushButtonGadgetClass, filter_form,
+        XmNlabelString, renice_label,
+        XmNtopAttachment, XmATTACH_FORM,
+        XmNbottomAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_WIDGET,
+        XmNrightWidget, kill_btn,
+        XmNrightOffset, 6,
+        XmNbottomOffset, 4,
+        XmNmarginWidth, 8,
+        XmNsensitive, False,
+        NULL);
+    XmStringFree(renice_label);
+    ui->process_renice_button = renice_btn;
+
     Widget filter_field = XmCreateTextField(filter_form, "processFilterField", NULL, 0);
     XtVaSetValues(filter_field,
-                  XmNcolumns, 32,
+                  XmNcolumns, 20,
                   XmNtopAttachment, XmATTACH_FORM,
                   XmNbottomAttachment, XmATTACH_FORM,
                   XmNleftAttachment, XmATTACH_WIDGET,
                   XmNleftWidget, filter_label,
-                  XmNleftOffset, 10,
-                  XmNrightAttachment, XmATTACH_FORM,
-                  XmNrightOffset, 2,
+                  XmNleftOffset, 8,
+                  XmNrightAttachment, XmATTACH_WIDGET,
+                  XmNrightWidget, renice_btn,
+                  XmNrightOffset, 10,
                   XmNbottomOffset, 4,
                   XmNmarginHeight, 2,
                   NULL);
@@ -209,6 +275,9 @@ Widget tasks_ui_create_process_tab(TasksUi *ui)
         ck_table_set_virtual_viewport_changed_callback(ui->process_table,
                                                        process_table_viewport_changed,
                                                        ui);
+        ck_table_set_virtual_selection_callback(ui->process_table,
+                                                process_table_row_selected,
+                                                ui);
     }
 
     return page;

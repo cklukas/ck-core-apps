@@ -6,6 +6,7 @@
 #include <Xm/Frame.h>
 #include <Xm/LabelG.h>
 #include <Xm/PanedW.h>
+#include <Xm/PushBG.h>
 #include <Xm/ToggleBG.h>
 #include <Xm/Separator.h>
 
@@ -292,10 +293,33 @@ static void on_services_info_frame_configure(Widget widget, XtPointer client, XE
     ui->services_info_height_set = True;
 }
 
+static void services_update_action_buttons(TasksUi *ui)
+{
+    if (!ui) return;
+    Boolean has_sel = (ui->services_selected_index >= 0 &&
+                       ui->services_entries &&
+                       ui->services_selected_index < ui->services_entries_count);
+    if (ui->services_start_button) XtSetSensitive(ui->services_start_button, has_sel);
+    if (ui->services_stop_button) XtSetSensitive(ui->services_stop_button, has_sel);
+    if (ui->services_restart_button) XtSetSensitive(ui->services_restart_button, has_sel);
+}
+
+static void on_service_action_clicked(Widget widget, XtPointer client, XtPointer call)
+{
+    (void)call;
+    TasksUi *ui = (TasksUi *)client;
+    if (!ui || !ui->controller || !ui->services_selected_name[0]) return;
+    const char *action = NULL;
+    if (widget == ui->services_start_button) action = "start";
+    else if (widget == ui->services_stop_button) action = "stop";
+    else if (widget == ui->services_restart_button) action = "restart";
+    if (!action) return;
+    tasks_ctrl_request_service_action(ui->controller, ui->services_selected_name, action);
+}
+
 static void services_set_selection(TasksUi *ui, Widget row_widget, int index)
 {
     if (!ui || !row_widget || index < 0) return;
-    if (ui->services_selected_row == row_widget && ui->services_selected_index == index) return;
     if (ui->services_selected_row && ui->services_selected_row != row_widget) {
         XtVaSetValues(ui->services_selected_row,
                       XmNshadowThickness, 1,
@@ -304,21 +328,25 @@ static void services_set_selection(TasksUi *ui, Widget row_widget, int index)
     }
     ui->services_selected_row = row_widget;
     ui->services_selected_index = index;
-    ui->services_updates_paused = True;
     XtVaSetValues(row_widget,
                   XmNshadowThickness, 2,
                   XmNshadowType, XmSHADOW_ETCHED_IN,
                   NULL);
     if (ui->services_entries && index < ui->services_entries_count) {
         const TasksServiceEntry *entry = &ui->services_entries[index];
+        snprintf(ui->services_selected_name, sizeof(ui->services_selected_name), "%s", entry->name);
         if (ui->services_info_title) {
             char title[192];
-            snprintf(title, sizeof(title), "Service details: %s", entry->name);
+            snprintf(title, sizeof(title), "Service details: %s (%s)", entry->name, entry->state);
             tasks_ui_set_label_text(ui->services_info_title, title);
         }
         services_set_info_visible(ui, True);
         services_apply_info_pane_height(ui);
         services_update_info_panel(ui, entry);
+    }
+    services_update_action_buttons(ui);
+    if (ui->controller) {
+        tasks_ctrl_publish_state(ui->controller);
     }
 }
 
@@ -333,8 +361,28 @@ static void services_clear_selection(TasksUi *ui)
     }
     ui->services_selected_row = NULL;
     ui->services_selected_index = -1;
+    ui->services_selected_name[0] = '\0';
     ui->services_updates_paused = False;
     services_set_info_visible(ui, False);
+    services_update_action_buttons(ui);
+    if (ui->controller) {
+        tasks_ctrl_publish_state(ui->controller);
+    }
+}
+
+Boolean tasks_ui_select_service_by_name(TasksUi *ui, const char *name)
+{
+    if (!ui || !name || !name[0] || !ui->services_entries) return False;
+    for (int i = 0; i < ui->services_entries_count && i < ui->services_row_count; ++i) {
+        if (strcmp(ui->services_entries[i].name, name) == 0 && ui->services_rows && ui->services_rows[i]) {
+            Widget row_w = ck_table_row_get_widget(ui->services_rows[i]);
+            if (row_w) {
+                services_set_selection(ui, row_w, i);
+                return True;
+            }
+        }
+    }
+    return False;
 }
 
 static void on_services_row_press(Widget widget, XtPointer client, XEvent *event, Boolean *continue_to_dispatch)
@@ -374,7 +422,7 @@ Widget tasks_ui_create_services_tab(TasksUi *ui)
                   NULL);
     XtManageChild(ui->services_controls_form);
 
-    XmString show_disabled_label = tasks_ui_make_string("Show disabled services");
+    XmString show_disabled_label = tasks_ui_make_string("Show disabled");
     ui->services_show_disabled_toggle = XtVaCreateManagedWidget(
         "servicesShowDisabledToggle",
         xmToggleButtonGadgetClass, ui->services_controls_form,
@@ -388,15 +436,66 @@ Widget tasks_ui_create_services_tab(TasksUi *ui)
     XtAddCallback(ui->services_show_disabled_toggle, XmNvalueChangedCallback,
                   on_services_show_disabled_changed, (XtPointer)ui);
 
+    XmString restart_lbl = tasks_ui_make_string("Restart");
+    ui->services_restart_button = XtVaCreateManagedWidget(
+        "servicesRestartButton",
+        xmPushButtonGadgetClass, ui->services_controls_form,
+        XmNlabelString, restart_lbl,
+        XmNrightAttachment, XmATTACH_WIDGET,
+        XmNrightWidget, ui->services_show_disabled_toggle,
+        XmNrightOffset, 10,
+        XmNtopAttachment, XmATTACH_FORM,
+        XmNbottomAttachment, XmATTACH_FORM,
+        XmNmarginWidth, 8,
+        XmNsensitive, False,
+        NULL);
+    XmStringFree(restart_lbl);
+    XtAddCallback(ui->services_restart_button, XmNactivateCallback,
+                  on_service_action_clicked, (XtPointer)ui);
+
+    XmString stop_lbl = tasks_ui_make_string("Stop");
+    ui->services_stop_button = XtVaCreateManagedWidget(
+        "servicesStopButton",
+        xmPushButtonGadgetClass, ui->services_controls_form,
+        XmNlabelString, stop_lbl,
+        XmNrightAttachment, XmATTACH_WIDGET,
+        XmNrightWidget, ui->services_restart_button,
+        XmNrightOffset, 6,
+        XmNtopAttachment, XmATTACH_FORM,
+        XmNbottomAttachment, XmATTACH_FORM,
+        XmNmarginWidth, 8,
+        XmNsensitive, False,
+        NULL);
+    XmStringFree(stop_lbl);
+    XtAddCallback(ui->services_stop_button, XmNactivateCallback,
+                  on_service_action_clicked, (XtPointer)ui);
+
+    XmString start_lbl = tasks_ui_make_string("Start");
+    ui->services_start_button = XtVaCreateManagedWidget(
+        "servicesStartButton",
+        xmPushButtonGadgetClass, ui->services_controls_form,
+        XmNlabelString, start_lbl,
+        XmNrightAttachment, XmATTACH_WIDGET,
+        XmNrightWidget, ui->services_stop_button,
+        XmNrightOffset, 6,
+        XmNtopAttachment, XmATTACH_FORM,
+        XmNbottomAttachment, XmATTACH_FORM,
+        XmNmarginWidth, 8,
+        XmNsensitive, False,
+        NULL);
+    XmStringFree(start_lbl);
+    XtAddCallback(ui->services_start_button, XmNactivateCallback,
+                  on_service_action_clicked, (XtPointer)ui);
+
     ui->services_info_label = XtVaCreateManagedWidget(
         "servicesInitInfoLabel",
         xmLabelGadgetClass, ui->services_controls_form,
         XmNalignment, XmALIGNMENT_BEGINNING,
         XmNleftAttachment, XmATTACH_FORM,
         XmNrightAttachment, XmATTACH_WIDGET,
-        XmNrightWidget, ui->services_show_disabled_toggle,
+        XmNrightWidget, ui->services_start_button,
         XmNleftOffset, 0,
-        XmNrightOffset, 12,
+        XmNrightOffset, 10,
         XmNtopAttachment, XmATTACH_FORM,
         XmNbottomAttachment, XmATTACH_FORM,
         NULL);
@@ -640,4 +739,12 @@ void tasks_ui_set_services_table(TasksUi *ui, const TasksServiceEntry *entries, 
         }
     }
     ui->services_row_count = desired;
+
+    if (ui->services_selected_name[0]) {
+        char saved_name[128];
+        snprintf(saved_name, sizeof(saved_name), "%s", ui->services_selected_name);
+        if (!tasks_ui_select_service_by_name(ui, saved_name)) {
+            services_clear_selection(ui);
+        }
+    }
 }

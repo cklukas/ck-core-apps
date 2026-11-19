@@ -1,22 +1,50 @@
 #include "ck-tasks-model.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
+#include <dbus/dbus.h>
 #include <dirent.h>
 #include <errno.h>
+#include <ifaddrs.h>
 #include <limits.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <pwd.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#include <strings.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 #include <utmp.h>
 
 static long g_clock_ticks = 0;
 static int g_cpu_count = 1;
 static unsigned long long g_prev_cpu_total = 0;
 static unsigned long long g_prev_cpu_idle = 0;
+static unsigned long long g_prev_core_total[TASKS_MAX_CPUS] = {0};
+static unsigned long long g_prev_core_idle[TASKS_MAX_CPUS] = {0};
+static TasksPerfHistory g_perf_history;
+
+typedef struct {
+    char name[64];
+    unsigned long long rx_bytes;
+    unsigned long long tx_bytes;
+    double last_mono;
+    double last_rx_bps;
+    double last_tx_bps;
+    int seen;
+} NetSample;
+
+static NetSample *g_net_samples = NULL;
+static int g_net_samples_count = 0;
+static int g_net_samples_cap = 0;
+static TasksNetHistory g_net_history;
 
 typedef struct {
     pid_t pid;
@@ -40,34 +68,52 @@ static int is_pid_dir(const char *name)
 
 static int read_proc_stat(pid_t pid, char *name, size_t name_len,
                           unsigned long long *utime, unsigned long long *stime,
-                          int *threads)
+                          int *threads, int *nice_out)
 {
     char path[64];
     snprintf(path, sizeof(path), "/proc/%d/stat", pid);
     FILE *fp = fopen(path, "r");
     if (!fp) return -1;
 
-    char comm[64] = {0};
+    char line[1024];
+    if (!fgets(line, sizeof(line), fp)) {
+        fclose(fp);
+        return -1;
+    }
+    fclose(fp);
+
+    /* Find last ')' in case comm itself contains spaces or parentheses */
+    char *open_paren = strchr(line, '(');
+    char *close_paren = strrchr(line, ')');
+    if (!open_paren || !close_paren || close_paren <= open_paren) {
+        return -1;
+    }
+
+    size_t comm_len = (size_t)(close_paren - open_paren - 1);
+    if (name && name_len > 0) {
+        if (comm_len >= name_len) comm_len = name_len - 1;
+        memcpy(name, open_paren + 1, comm_len);
+        name[comm_len] = '\0';
+    }
+
     char state = 0;
     unsigned long long ut = 0, st = 0;
+    long nice_val = 0;
     long num_threads = 0;
 
-    int scanned = fscanf(fp,
-                         "%*d (%63[^)]) %c "
+    int scanned = sscanf(close_paren + 1,
+                         " %c "
                          "%*d %*d %*d %*d %*d "
                          "%*u %*u %*u %*u %*u "
                          "%llu %llu "
-                         "%*d %*d %*d %*d %ld",
-                         comm, &state, &ut, &st, &num_threads);
-    fclose(fp);
+                         "%*d %*d %*d %ld %ld",
+                         &state, &ut, &st, &nice_val, &num_threads);
     if (scanned < 5) return -1;
 
-    if (name && name_len > 0) {
-        (void)snprintf(name, name_len, "%s", comm);
-    }
     if (utime) *utime = ut;
     if (stime) *stime = st;
     if (threads) *threads = (int)num_threads;
+    if (nice_out) *nice_out = (int)nice_val;
     return 0;
 }
 
@@ -147,26 +193,53 @@ static double read_uptime_seconds(void)
     return uptime;
 }
 
-static int read_cpu_totals(unsigned long long *out_total, unsigned long long *out_idle)
+static int read_cpu_totals(unsigned long long *out_total,
+                           unsigned long long *out_idle,
+                           unsigned long long core_totals[TASKS_MAX_CPUS],
+                           unsigned long long core_idles[TASKS_MAX_CPUS],
+                           int *out_cores)
 {
     FILE *fp = fopen("/proc/stat", "r");
     if (!fp) return -1;
-    char line[256];
-    unsigned long long user = 0, nice = 0, system = 0, idle = 0;
-    unsigned long long iowait = 0, irq = 0, softirq = 0, steal = 0;
-    if (!fgets(line, sizeof(line), fp)) {
-        fclose(fp);
-        return -1;
+    char line[512];
+    int got_agg = 0;
+    int max_core = 0;
+    if (core_totals) memset(core_totals, 0, sizeof(unsigned long long) * TASKS_MAX_CPUS);
+    if (core_idles) memset(core_idles, 0, sizeof(unsigned long long) * TASKS_MAX_CPUS);
+
+    while (fgets(line, sizeof(line), fp)) {
+        if (strncmp(line, "cpu ", 4) == 0) {
+            unsigned long long user = 0, nice = 0, system = 0, idle = 0;
+            unsigned long long iowait = 0, irq = 0, softirq = 0, steal = 0;
+            int scanned = sscanf(line + 4, "%llu %llu %llu %llu %llu %llu %llu %llu",
+                                 &user, &nice, &system, &idle, &iowait, &irq, &softirq, &steal);
+            if (scanned >= 4) {
+                unsigned long long idle_all = idle + iowait;
+                unsigned long long non_idle = user + nice + system + irq + softirq + steal;
+                if (out_total) *out_total = idle_all + non_idle;
+                if (out_idle) *out_idle = idle_all;
+                got_agg = 1;
+            }
+        } else if (strncmp(line, "cpu", 3) == 0 && isdigit((unsigned char)line[3])) {
+            int idx = -1;
+            unsigned long long user = 0, nice = 0, system = 0, idle = 0;
+            unsigned long long iowait = 0, irq = 0, softirq = 0, steal = 0;
+            int scanned = sscanf(line, "cpu%d %llu %llu %llu %llu %llu %llu %llu %llu",
+                                 &idx, &user, &nice, &system, &idle, &iowait, &irq, &softirq, &steal);
+            if (scanned >= 5 && idx >= 0 && idx < TASKS_MAX_CPUS) {
+                unsigned long long idle_all = idle + iowait;
+                unsigned long long non_idle = user + nice + system + irq + softirq + steal;
+                if (core_totals) core_totals[idx] = idle_all + non_idle;
+                if (core_idles) core_idles[idx] = idle_all;
+                if (idx + 1 > max_core) max_core = idx + 1;
+            }
+        } else if (got_agg) {
+            break;
+        }
     }
     fclose(fp);
-    int scanned = sscanf(line, "cpu  %llu %llu %llu %llu %llu %llu %llu %llu",
-                         &user, &nice, &system, &idle, &iowait, &irq, &softirq, &steal);
-    if (scanned < 4) return -1;
-    unsigned long long idle_all = idle + iowait;
-    unsigned long long non_idle = user + nice + system + irq + softirq + steal;
-    unsigned long long total = idle_all + non_idle;
-    if (out_total) *out_total = total;
-    if (out_idle) *out_idle = idle_all;
+    if (!got_agg) return -1;
+    if (out_cores) *out_cores = max_core > 0 ? max_core : g_cpu_count;
     return 0;
 }
 
@@ -199,7 +272,14 @@ void tasks_model_initialize(void)
     if (g_clock_ticks <= 0) g_clock_ticks = 100;
     g_cpu_count = (int)sysconf(_SC_NPROCESSORS_ONLN);
     if (g_cpu_count <= 0) g_cpu_count = 1;
-    read_cpu_totals(&g_prev_cpu_total, &g_prev_cpu_idle);
+    if (g_cpu_count > TASKS_MAX_CPUS) g_cpu_count = TASKS_MAX_CPUS;
+    memset(&g_perf_history, 0, sizeof(g_perf_history));
+    memset(&g_net_history, 0, sizeof(g_net_history));
+    int cores = g_cpu_count;
+    read_cpu_totals(&g_prev_cpu_total, &g_prev_cpu_idle,
+                    g_prev_core_total, g_prev_core_idle, &cores);
+    if (cores > 0 && cores <= TASKS_MAX_CPUS) g_cpu_count = cores;
+    g_perf_history.cpu_count = g_cpu_count;
 }
 
 void tasks_model_shutdown(void)
@@ -208,6 +288,10 @@ void tasks_model_shutdown(void)
     g_proc_samples = NULL;
     g_proc_samples_count = 0;
     g_proc_samples_capacity = 0;
+    free(g_net_samples);
+    g_net_samples = NULL;
+    g_net_samples_count = 0;
+    g_net_samples_cap = 0;
 }
 
 int tasks_model_list_processes(TasksProcessEntry **out_entries, int *out_count)
@@ -231,7 +315,7 @@ int tasks_model_list_processes(TasksProcessEntry **out_entries, int *out_count)
         memset(&entry, 0, sizeof(entry));
         entry.pid = pid;
         unsigned long long ut = 0, st = 0;
-        if (read_proc_stat(pid, entry.name, sizeof(entry.name), &ut, &st, &entry.threads) != 0) {
+        if (read_proc_stat(pid, entry.name, sizeof(entry.name), &ut, &st, &entry.threads, &entry.nice_val) != 0) {
             continue;
         }
         uid_t uid = (uid_t)-1;
@@ -317,17 +401,43 @@ void tasks_model_free_processes(TasksProcessEntry *entries, int count)
 int tasks_model_get_system_stats(TasksSystemStats *out_stats)
 {
     if (!out_stats) return -1;
+    memset(out_stats, 0, sizeof(*out_stats));
     unsigned long long total = 0;
     unsigned long long idle = 0;
-    if (read_cpu_totals(&total, &idle) != 0) return -1;
+    unsigned long long core_totals[TASKS_MAX_CPUS];
+    unsigned long long core_idles[TASKS_MAX_CPUS];
+    int cores = g_cpu_count;
+    if (read_cpu_totals(&total, &idle, core_totals, core_idles, &cores) != 0) return -1;
+    if (cores > 0 && cores <= TASKS_MAX_CPUS) {
+        g_cpu_count = cores;
+    }
 
-    unsigned long long total_diff = total - g_prev_cpu_total;
-    unsigned long long idle_diff = idle - g_prev_cpu_idle;
+    unsigned long long total_diff = total >= g_prev_cpu_total ? (total - g_prev_cpu_total) : 0;
+    unsigned long long idle_diff = idle >= g_prev_cpu_idle ? (idle - g_prev_cpu_idle) : 0;
     g_prev_cpu_total = total;
     g_prev_cpu_idle = idle;
     int cpu_percent = 0;
-    if (total_diff > 0) {
-        cpu_percent = (int)((double)(total_diff - idle_diff) / (double)total_diff * 100.0);
+    if (total_diff > 0 && total_diff >= idle_diff) {
+        cpu_percent = (int)((double)(total_diff - idle_diff) / (double)total_diff * 100.0 + 0.5);
+    }
+    if (cpu_percent < 0) cpu_percent = 0;
+    if (cpu_percent > 100) cpu_percent = 100;
+
+    out_stats->cpu_count = g_cpu_count;
+    for (int c = 0; c < g_cpu_count && c < TASKS_MAX_CPUS; ++c) {
+        unsigned long long ctot = core_totals[c] >= g_prev_core_total[c]
+                                      ? (core_totals[c] - g_prev_core_total[c]) : 0;
+        unsigned long long cidl = core_idles[c] >= g_prev_core_idle[c]
+                                      ? (core_idles[c] - g_prev_core_idle[c]) : 0;
+        g_prev_core_total[c] = core_totals[c];
+        g_prev_core_idle[c] = core_idles[c];
+        int cp = cpu_percent;
+        if (ctot > 0 && ctot >= cidl) {
+            cp = (int)((double)(ctot - cidl) / (double)ctot * 100.0 + 0.5);
+        }
+        if (cp < 0) cp = 0;
+        if (cp > 100) cp = 100;
+        out_stats->core_percents[c] = cp;
     }
 
     FILE *fp = fopen("/proc/meminfo", "r");
@@ -345,16 +455,20 @@ int tasks_model_get_system_stats(TasksSystemStats *out_stats)
     int mem_percent = 0;
     if (mem_total > 0) {
         mem_used = mem_total > mem_available ? (mem_total - mem_available) : 0;
-        mem_percent = (int)((double)mem_used / (double)mem_total * 100.0);
+        mem_percent = (int)((double)mem_used / (double)mem_total * 100.0 + 0.5);
     }
+    if (mem_percent < 0) mem_percent = 0;
+    if (mem_percent > 100) mem_percent = 100;
 
     double load1 = 0.0, load5 = 0.0, load15 = 0.0;
     fp = fopen("/proc/loadavg", "r");
     if (fp) {
-        fscanf(fp, "%lf %lf %lf", &load1, &load5, &load15);
+        if (fscanf(fp, "%lf %lf %lf", &load1, &load5, &load15) < 3) {
+            load1 = load5 = load15 = 0.0;
+        }
         fclose(fp);
     }
-    double scale = 100.0 / (double)g_cpu_count;
+    double scale = 100.0 / (double)(g_cpu_count > 0 ? g_cpu_count : 1);
     int load1p = (int)(load1 * scale);
     int load5p = (int)(load5 * scale);
     int load15p = (int)(load15 * scale);
@@ -366,6 +480,37 @@ int tasks_model_get_system_stats(TasksSystemStats *out_stats)
     out_stats->load15_percent = load15p;
     out_stats->mem_total_kb = mem_total;
     out_stats->mem_used_kb = mem_used;
+
+    /* Push sample into g_perf_history */
+    g_perf_history.cpu_count = g_cpu_count;
+    if (g_perf_history.sample_count < TASKS_HISTORY_LEN) {
+        int idx = g_perf_history.sample_count++;
+        g_perf_history.cpu_samples[idx] = cpu_percent;
+        g_perf_history.mem_samples[idx] = mem_percent;
+        for (int c = 0; c < g_cpu_count && c < TASKS_MAX_CPUS; ++c) {
+            g_perf_history.core_samples[c][idx] = out_stats->core_percents[c];
+        }
+    } else {
+        memmove(&g_perf_history.cpu_samples[0], &g_perf_history.cpu_samples[1],
+                sizeof(int) * (TASKS_HISTORY_LEN - 1));
+        memmove(&g_perf_history.mem_samples[0], &g_perf_history.mem_samples[1],
+                sizeof(int) * (TASKS_HISTORY_LEN - 1));
+        g_perf_history.cpu_samples[TASKS_HISTORY_LEN - 1] = cpu_percent;
+        g_perf_history.mem_samples[TASKS_HISTORY_LEN - 1] = mem_percent;
+        for (int c = 0; c < g_cpu_count && c < TASKS_MAX_CPUS; ++c) {
+            memmove(&g_perf_history.core_samples[c][0], &g_perf_history.core_samples[c][1],
+                    sizeof(int) * (TASKS_HISTORY_LEN - 1));
+            g_perf_history.core_samples[c][TASKS_HISTORY_LEN - 1] = out_stats->core_percents[c];
+        }
+    }
+
+    return 0;
+}
+
+int tasks_model_get_perf_history(TasksPerfHistory *out_history)
+{
+    if (!out_history) return -1;
+    *out_history = g_perf_history;
     return 0;
 }
 
@@ -845,13 +990,6 @@ static void tasks_model_collect_systemd_enabled(SystemdServiceInfo **items, int 
     closedir(dp);
 }
 
-static int tasks_model_compare_service_name(const void *a, const void *b)
-{
-    const SystemdServiceInfo *sa = (const SystemdServiceInfo *)a;
-    const SystemdServiceInfo *sb = (const SystemdServiceInfo *)b;
-    return strcoll(sa->name, sb->name);
-}
-
 static int tasks_model_compare_service_entries(const void *a, const void *b)
 {
     const TasksServiceEntry *sa = (const TasksServiceEntry *)a;
@@ -866,42 +1004,189 @@ static int tasks_model_compare_service_entries(const void *a, const void *b)
     return strcoll(sa->name, sb->name);
 }
 
+static DBusConnection *tasks_model_open_systemd_bus(DBusError *err)
+{
+    const char *override = getenv("CK_TASKS_SYSTEM_BUS");
+    DBusBusType bus_type = (override && strcmp(override, "session") == 0)
+                               ? DBUS_BUS_SESSION
+                               : DBUS_BUS_SYSTEM;
+    return dbus_bus_get_private(bus_type, err);
+}
+
+static void tasks_model_close_dbus(DBusConnection *conn)
+{
+    if (!conn) return;
+    dbus_connection_close(conn);
+    dbus_connection_unref(conn);
+}
+
+static int tasks_model_query_systemd_dbus(TasksServiceEntry **io_entries, int *io_count, int *io_cap)
+{
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = tasks_model_open_systemd_bus(&err);
+    if (dbus_error_is_set(&err) || !conn) {
+        dbus_error_free(&err);
+        return -1;
+    }
+
+    DBusMessage *msg = dbus_message_new_method_call("org.freedesktop.systemd1",
+                                                    "/org/freedesktop/systemd1",
+                                                    "org.freedesktop.systemd1.Manager",
+                                                    "ListUnits");
+    if (!msg) {
+        tasks_model_close_dbus(conn);
+        return -1;
+    }
+
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 1500, &err);
+    dbus_message_unref(msg);
+    if (dbus_error_is_set(&err) || !reply) {
+        dbus_error_free(&err);
+        tasks_model_close_dbus(conn);
+        return -1;
+    }
+
+    DBusMessageIter root_iter;
+    if (dbus_message_iter_init(reply, &root_iter) &&
+        dbus_message_iter_get_arg_type(&root_iter) == DBUS_TYPE_ARRAY) {
+        DBusMessageIter arr_iter;
+        dbus_message_iter_recurse(&root_iter, &arr_iter);
+        while (dbus_message_iter_get_arg_type(&arr_iter) == DBUS_TYPE_STRUCT) {
+            DBusMessageIter st_iter;
+            dbus_message_iter_recurse(&arr_iter, &st_iter);
+            const char *unit_name = NULL;
+            const char *desc = NULL;
+            const char *load_state = NULL;
+            const char *active_state = NULL;
+            const char *sub_state = NULL;
+            if (dbus_message_iter_get_arg_type(&st_iter) == DBUS_TYPE_STRING) {
+                dbus_message_iter_get_basic(&st_iter, &unit_name);
+                dbus_message_iter_next(&st_iter);
+            }
+            if (dbus_message_iter_get_arg_type(&st_iter) == DBUS_TYPE_STRING) {
+                dbus_message_iter_get_basic(&st_iter, &desc);
+                dbus_message_iter_next(&st_iter);
+            }
+            if (dbus_message_iter_get_arg_type(&st_iter) == DBUS_TYPE_STRING) {
+                dbus_message_iter_get_basic(&st_iter, &load_state);
+                dbus_message_iter_next(&st_iter);
+            }
+            if (dbus_message_iter_get_arg_type(&st_iter) == DBUS_TYPE_STRING) {
+                dbus_message_iter_get_basic(&st_iter, &active_state);
+                dbus_message_iter_next(&st_iter);
+            }
+            if (dbus_message_iter_get_arg_type(&st_iter) == DBUS_TYPE_STRING) {
+                dbus_message_iter_get_basic(&st_iter, &sub_state);
+            }
+
+            if (unit_name && tasks_model_is_service_file(unit_name)) {
+                char short_name[128];
+                snprintf(short_name, sizeof(short_name), "%s", unit_name);
+                char *sfx = strstr(short_name, ".service");
+                if (sfx) *sfx = '\0';
+
+                int found = -1;
+                for (int i = 0; i < *io_count; ++i) {
+                    if (strcmp((*io_entries)[i].name, short_name) == 0) {
+                        found = i;
+                        break;
+                    }
+                }
+                if (found < 0) {
+                    if (*io_count >= *io_cap) {
+                        int new_cap = *io_cap ? (*io_cap * 2) : 64;
+                        TasksServiceEntry *resized = (TasksServiceEntry *)realloc(
+                            *io_entries, sizeof(TasksServiceEntry) * (size_t)new_cap);
+                        if (!resized) break;
+                        *io_entries = resized;
+                        *io_cap = new_cap;
+                    }
+                    found = (*io_count)++;
+                    memset(&(*io_entries)[found], 0, sizeof(TasksServiceEntry));
+                    tasks_model_safe_copy((*io_entries)[found].name,
+                                          sizeof((*io_entries)[found].name), short_name);
+                }
+
+                TasksServiceEntry *entry = &(*io_entries)[found];
+                if (active_state && strcmp(active_state, "active") == 0) {
+                    if (sub_state && strcmp(sub_state, "running") == 0) {
+                        snprintf(entry->state, sizeof(entry->state), "running");
+                    } else {
+                        snprintf(entry->state, sizeof(entry->state), "active");
+                    }
+                } else if (active_state && strcmp(active_state, "failed") == 0) {
+                    snprintf(entry->state, sizeof(entry->state), "failed");
+                } else if (active_state && active_state[0]) {
+                    snprintf(entry->state, sizeof(entry->state), "%s",
+                             strcmp(active_state, "inactive") == 0 ? "stopped" : active_state);
+                }
+                entry->info_count = 0;
+                if (desc && desc[0]) tasks_model_add_service_info(entry, "Description", desc);
+                if (load_state && load_state[0]) tasks_model_add_service_info(entry, "LoadState", load_state);
+                if (active_state && active_state[0]) tasks_model_add_service_info(entry, "ActiveState", active_state);
+                if (sub_state && sub_state[0]) tasks_model_add_service_info(entry, "SubState", sub_state);
+            }
+
+            dbus_message_iter_next(&arr_iter);
+        }
+    }
+
+    dbus_message_unref(reply);
+    tasks_model_close_dbus(conn);
+    return 0;
+}
+
 static int tasks_model_list_systemd_services(TasksServiceEntry **out_entries, int *out_count, TasksInitInfo *info)
 {
     if (!out_entries || !out_count) return -1;
-    SystemdServiceInfo *items = NULL;
-    int count = 0;
-    int cap = 0;
-    tasks_model_collect_systemd_dir("/run/systemd/system", 1, &items, &count, &cap);
-    tasks_model_collect_systemd_dir("/etc/systemd/system", 0, &items, &count, &cap);
-    tasks_model_collect_systemd_dir("/usr/lib/systemd/system", 0, &items, &count, &cap);
-    tasks_model_collect_systemd_dir("/lib/systemd/system", 0, &items, &count, &cap);
-    tasks_model_collect_systemd_enabled(&items, &count, &cap);
-
-    if (count > 1) {
-        qsort(items, count, sizeof(SystemdServiceInfo), tasks_model_compare_service_name);
-    }
+    const char *bus_override = getenv("CK_TASKS_SYSTEM_BUS");
+    int session_mock = (bus_override && strcmp(bus_override, "session") == 0);
 
     TasksServiceEntry *entries = NULL;
-    if (count > 0) {
-        entries = (TasksServiceEntry *)calloc((size_t)count, sizeof(TasksServiceEntry));
-    }
-    for (int i = 0; i < count; ++i) {
-        TasksServiceEntry *entry = &entries[i];
-        tasks_model_safe_copy(entry->name, sizeof(entry->name), items[i].name);
-        entry->order[0] = '\0';
-        if (items[i].running) {
-            snprintf(entry->state, sizeof(entry->state), "running");
-        } else if (items[i].enabled) {
-            snprintf(entry->state, sizeof(entry->state), "enabled");
-        } else {
-            snprintf(entry->state, sizeof(entry->state), "disabled");
-        }
-    }
-    free(items);
+    int count = 0;
+    int cap = 0;
 
-    tasks_model_set_init_info(info, "systemd", NULL);
-    tasks_model_detect_systemd_target(info);
+    if (!session_mock) {
+        SystemdServiceInfo *items = NULL;
+        int icount = 0;
+        int icap = 0;
+        tasks_model_collect_systemd_dir("/run/systemd/system", 1, &items, &icount, &icap);
+        tasks_model_collect_systemd_dir("/etc/systemd/system", 0, &items, &icount, &icap);
+        tasks_model_collect_systemd_dir("/usr/lib/systemd/system", 0, &items, &icount, &icap);
+        tasks_model_collect_systemd_dir("/lib/systemd/system", 0, &items, &icount, &icap);
+        tasks_model_collect_systemd_enabled(&items, &icount, &icap);
+
+        if (icount > 0) {
+            cap = icount;
+            entries = (TasksServiceEntry *)calloc((size_t)cap, sizeof(TasksServiceEntry));
+            if (entries) {
+                for (int i = 0; i < icount; ++i) {
+                    TasksServiceEntry *entry = &entries[count++];
+                    tasks_model_safe_copy(entry->name, sizeof(entry->name), items[i].name);
+                    entry->order[0] = '\0';
+                    if (items[i].running) {
+                        snprintf(entry->state, sizeof(entry->state), "running");
+                    } else if (items[i].enabled) {
+                        snprintf(entry->state, sizeof(entry->state), "enabled");
+                    } else {
+                        snprintf(entry->state, sizeof(entry->state), "disabled");
+                    }
+                }
+            }
+        }
+        free(items);
+    }
+
+    tasks_model_query_systemd_dbus(&entries, &count, &cap);
+    if (count > 1 && entries) {
+        qsort(entries, (size_t)count, sizeof(TasksServiceEntry), tasks_model_compare_service_entries);
+    }
+
+    tasks_model_set_init_info(info, "systemd", session_mock ? "mock session bus" : NULL);
+    if (!session_mock) {
+        tasks_model_detect_systemd_target(info);
+    }
 
     *out_entries = entries;
     *out_count = count;
@@ -1119,7 +1404,8 @@ int tasks_model_list_services(TasksServiceEntry **out_entries, int *out_count, T
         out_info->init_name[0] = '\0';
         out_info->init_detail[0] = '\0';
     }
-    if (tasks_model_is_systemd()) {
+    const char *bus_override = getenv("CK_TASKS_SYSTEM_BUS");
+    if ((bus_override && strcmp(bus_override, "session") == 0) || tasks_model_is_systemd()) {
         return tasks_model_list_systemd_services(out_entries, out_count, out_info);
     }
     if (tasks_model_is_dir("/etc/rc.d") && tasks_model_path_exists("/etc/rc.conf")) {
@@ -1132,4 +1418,381 @@ void tasks_model_free_services(TasksServiceEntry *entries, int count)
 {
     (void)count;
     free(entries);
+}
+
+int tasks_model_signal_process(pid_t pid, int sig, char *err_buf, size_t err_len)
+{
+    if (err_buf && err_len > 0) err_buf[0] = '\0';
+    if (pid <= 1) {
+        if (err_buf && err_len > 0) {
+            snprintf(err_buf, err_len, "Refusing to signal PID %d.", (int)pid);
+        }
+        return -1;
+    }
+    if (kill(pid, sig) == 0) {
+        return 0;
+    }
+    if (err_buf && err_len > 0) {
+        snprintf(err_buf, err_len, "Cannot signal PID %d: %s", (int)pid, strerror(errno));
+    }
+    return -1;
+}
+
+int tasks_model_renice_process(pid_t pid, int nice_val, char *err_buf, size_t err_len)
+{
+    if (err_buf && err_len > 0) err_buf[0] = '\0';
+    if (pid <= 1) {
+        if (err_buf && err_len > 0) {
+            snprintf(err_buf, err_len, "Refusing to renice PID %d.", (int)pid);
+        }
+        return -1;
+    }
+    if (nice_val < -20) nice_val = -20;
+    if (nice_val > 19) nice_val = 19;
+
+    errno = 0;
+    if (setpriority(PRIO_PROCESS, (id_t)pid, nice_val) == 0) {
+        return 0;
+    }
+    int saved_err = errno;
+    const char *allow_pkexec = getenv("CK_TASKS_ALLOW_PKEXEC");
+    if ((saved_err == EACCES || saved_err == EPERM) &&
+        (!allow_pkexec || strcmp(allow_pkexec, "0") != 0)) {
+        char nice_str[16];
+        char pid_str[32];
+        snprintf(nice_str, sizeof(nice_str), "%d", nice_val);
+        snprintf(pid_str, sizeof(pid_str), "%d", (int)pid);
+        pid_t child = fork();
+        if (child == 0) {
+            execlp("pkexec", "pkexec", "renice", "-n", nice_str, "-p", pid_str, (char *)NULL);
+            _exit(127);
+        }
+        if (child > 0) {
+            int status = 0;
+            if (waitpid(child, &status, 0) > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+                return 0;
+            }
+        }
+    }
+    if (err_buf && err_len > 0) {
+        snprintf(err_buf, err_len, "Cannot set nice %d on PID %d: %s",
+                 nice_val, (int)pid, strerror(saved_err));
+    }
+    return -1;
+}
+
+static double tasks_model_monotonic_sec(void)
+{
+    struct timespec ts = {0, 0};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+    }
+    return 0.0;
+}
+
+static NetSample *tasks_model_get_net_sample(const char *name, int create)
+{
+    for (int i = 0; i < g_net_samples_count; ++i) {
+        if (strcmp(g_net_samples[i].name, name) == 0) {
+            return &g_net_samples[i];
+        }
+    }
+    if (!create) return NULL;
+    if (g_net_samples_count >= g_net_samples_cap) {
+        int new_cap = g_net_samples_cap ? (g_net_samples_cap * 2) : 16;
+        NetSample *resized = (NetSample *)realloc(g_net_samples, sizeof(NetSample) * (size_t)new_cap);
+        if (!resized) return NULL;
+        g_net_samples = resized;
+        g_net_samples_cap = new_cap;
+    }
+    NetSample *sample = &g_net_samples[g_net_samples_count++];
+    memset(sample, 0, sizeof(*sample));
+    tasks_model_safe_copy(sample->name, sizeof(sample->name), name);
+    return sample;
+}
+
+int tasks_model_list_net_interfaces(TasksNetInterfaceEntry **out_entries, int *out_count)
+{
+    if (!out_entries || !out_count) return -1;
+    const char *net_dev_path = getenv("CK_TASKS_PROC_NET_DEV");
+    if (!net_dev_path || !net_dev_path[0]) {
+        net_dev_path = "/proc/net/dev";
+    }
+    FILE *fp = fopen(net_dev_path, "r");
+    if (!fp) return -1;
+
+    struct ifaddrs *ifaddr_head = NULL;
+    (void)getifaddrs(&ifaddr_head);
+
+    for (int i = 0; i < g_net_samples_count; ++i) {
+        g_net_samples[i].seen = 0;
+    }
+
+    double now_mono = tasks_model_monotonic_sec();
+    double forced_dt = 0.0;
+    const char *dt_env = getenv("CK_TASKS_NET_DT_SEC");
+    if (dt_env && dt_env[0]) {
+        forced_dt = atof(dt_env);
+    }
+
+    TasksNetInterfaceEntry *entries = NULL;
+    int count = 0;
+    int cap = 0;
+    double total_rx_bps = 0.0;
+    double total_tx_bps = 0.0;
+
+    char line[512];
+    int line_no = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        line_no++;
+        if (line_no <= 2) continue;
+        char *colon = strchr(line, ':');
+        if (!colon) continue;
+        *colon = '\0';
+        char *ifname = tasks_model_lstrip(line);
+        tasks_model_rstrip(ifname);
+        if (!ifname || !ifname[0]) continue;
+
+        unsigned long long rx_bytes = 0, rx_packets = 0, rx_errs = 0, rx_drop = 0;
+        unsigned long long rx_fifo = 0, rx_frame = 0, rx_compressed = 0, rx_multicast = 0;
+        unsigned long long tx_bytes = 0, tx_packets = 0;
+
+        int scanned = sscanf(colon + 1,
+                             " %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+                             &rx_bytes, &rx_packets, &rx_errs, &rx_drop,
+                             &rx_fifo, &rx_frame, &rx_compressed, &rx_multicast,
+                             &tx_bytes, &tx_packets);
+        if (scanned < 10) continue;
+
+        if (count >= cap) {
+            int new_cap = cap ? (cap * 2) : 16;
+            TasksNetInterfaceEntry *resized = (TasksNetInterfaceEntry *)realloc(
+                entries, sizeof(TasksNetInterfaceEntry) * (size_t)new_cap);
+            if (!resized) break;
+            entries = resized;
+            cap = new_cap;
+        }
+
+        TasksNetInterfaceEntry *entry = &entries[count++];
+        memset(entry, 0, sizeof(*entry));
+        tasks_model_safe_copy(entry->name, sizeof(entry->name), ifname);
+        entry->rx_bytes_total = rx_bytes;
+        entry->tx_bytes_total = tx_bytes;
+        entry->rx_packets = rx_packets;
+        entry->tx_packets = tx_packets;
+        entry->is_loopback = (strcmp(ifname, "lo") == 0) ? 1 : 0;
+
+        char sys_path[PATH_MAX];
+        snprintf(sys_path, sizeof(sys_path), "/sys/class/net/%s/operstate", ifname);
+        if (tasks_model_read_file_line(sys_path, entry->operstate, sizeof(entry->operstate)) != 0 ||
+            !entry->operstate[0]) {
+            snprintf(entry->operstate, sizeof(entry->operstate), "%s",
+                     entry->is_loopback ? "loopback" : "unknown");
+        }
+
+        char speed_buf[32] = {0};
+        snprintf(sys_path, sizeof(sys_path), "/sys/class/net/%s/speed", ifname);
+        if (tasks_model_read_file_line(sys_path, speed_buf, sizeof(speed_buf)) == 0) {
+            int spd = atoi(speed_buf);
+            if (spd > 0) entry->speed_mbps = spd;
+        }
+
+        for (struct ifaddrs *ifa = ifaddr_head; ifa != NULL; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_name || strcmp(ifa->ifa_name, ifname) != 0) continue;
+            if (ifa->ifa_flags & IFF_LOOPBACK) entry->is_loopback = 1;
+            if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET && !entry->ipv4[0]) {
+                struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+                inet_ntop(AF_INET, &sin->sin_addr, entry->ipv4, sizeof(entry->ipv4));
+            }
+        }
+        if (!entry->ipv4[0]) {
+            snprintf(entry->ipv4, sizeof(entry->ipv4), "-");
+        }
+
+        NetSample *sample = tasks_model_get_net_sample(ifname, 1);
+        if (sample) {
+            double dt = forced_dt > 0.0 ? forced_dt : (now_mono - sample->last_mono);
+            if (sample->last_mono > 0.0 && dt > 0.02) {
+                if (rx_bytes >= sample->rx_bytes) {
+                    sample->last_rx_bps = (double)(rx_bytes - sample->rx_bytes) / dt;
+                } else {
+                    sample->last_rx_bps = 0.0;
+                }
+                if (tx_bytes >= sample->tx_bytes) {
+                    sample->last_tx_bps = (double)(tx_bytes - sample->tx_bytes) / dt;
+                } else {
+                    sample->last_tx_bps = 0.0;
+                }
+                sample->rx_bytes = rx_bytes;
+                sample->tx_bytes = tx_bytes;
+                sample->last_mono = now_mono;
+            } else if (sample->last_mono <= 0.0) {
+                sample->rx_bytes = rx_bytes;
+                sample->tx_bytes = tx_bytes;
+                sample->last_mono = now_mono > 0.0 ? now_mono : 1.0;
+                sample->last_rx_bps = 0.0;
+                sample->last_tx_bps = 0.0;
+            }
+            sample->seen = 1;
+            entry->rx_bytes_per_sec = sample->last_rx_bps;
+            entry->tx_bytes_per_sec = sample->last_tx_bps;
+        }
+
+        if (!entry->is_loopback) {
+            total_rx_bps += entry->rx_bytes_per_sec;
+            total_tx_bps += entry->tx_bytes_per_sec;
+        }
+    }
+    fclose(fp);
+    if (ifaddr_head) {
+        freeifaddrs(ifaddr_head);
+    }
+
+    /* Record rolling throughput history */
+    if (g_net_history.sample_count < TASKS_HISTORY_LEN) {
+        int idx = g_net_history.sample_count++;
+        g_net_history.rx_bps_samples[idx] = total_rx_bps;
+        g_net_history.tx_bps_samples[idx] = total_tx_bps;
+    } else {
+        memmove(&g_net_history.rx_bps_samples[0], &g_net_history.rx_bps_samples[1],
+                sizeof(double) * (TASKS_HISTORY_LEN - 1));
+        memmove(&g_net_history.tx_bps_samples[0], &g_net_history.tx_bps_samples[1],
+                sizeof(double) * (TASKS_HISTORY_LEN - 1));
+        g_net_history.rx_bps_samples[TASKS_HISTORY_LEN - 1] = total_rx_bps;
+        g_net_history.tx_bps_samples[TASKS_HISTORY_LEN - 1] = total_tx_bps;
+    }
+    double peak = 65536.0; /* minimum 64 KiB/s full-scale axis */
+    for (int i = 0; i < g_net_history.sample_count; ++i) {
+        if (g_net_history.rx_bps_samples[i] > peak) peak = g_net_history.rx_bps_samples[i];
+        if (g_net_history.tx_bps_samples[i] > peak) peak = g_net_history.tx_bps_samples[i];
+    }
+    g_net_history.peak_bps = peak;
+
+    *out_entries = entries;
+    *out_count = count;
+    return 0;
+}
+
+void tasks_model_free_net_interfaces(TasksNetInterfaceEntry *entries, int count)
+{
+    (void)count;
+    free(entries);
+}
+
+int tasks_model_get_net_history(TasksNetHistory *out_history)
+{
+    if (!out_history) return -1;
+    *out_history = g_net_history;
+    return 0;
+}
+
+void tasks_model_format_rate(double bytes_per_sec, char *buf, size_t len)
+{
+    if (!buf || len == 0) return;
+    if (bytes_per_sec < 0.0) bytes_per_sec = 0.0;
+    if (bytes_per_sec < 1024.0) {
+        snprintf(buf, len, "%.0f B/s", bytes_per_sec);
+    } else if (bytes_per_sec < 1024.0 * 1024.0) {
+        snprintf(buf, len, "%.1f KiB/s", bytes_per_sec / 1024.0);
+    } else if (bytes_per_sec < 1024.0 * 1024.0 * 1024.0) {
+        snprintf(buf, len, "%.2f MiB/s", bytes_per_sec / (1024.0 * 1024.0));
+    } else {
+        snprintf(buf, len, "%.2f GiB/s", bytes_per_sec / (1024.0 * 1024.0 * 1024.0));
+    }
+}
+
+void tasks_model_format_bytes(unsigned long long bytes, char *buf, size_t len)
+{
+    if (!buf || len == 0) return;
+    if (bytes < 1024ULL) {
+        snprintf(buf, len, "%llu B", bytes);
+    } else if (bytes < 1024ULL * 1024ULL) {
+        snprintf(buf, len, "%.1f KiB", (double)bytes / 1024.0);
+    } else if (bytes < 1024ULL * 1024ULL * 1024ULL) {
+        snprintf(buf, len, "%.1f MiB", (double)bytes / (1024.0 * 1024.0));
+    } else {
+        snprintf(buf, len, "%.2f GiB", (double)bytes / (1024.0 * 1024.0 * 1024.0));
+    }
+}
+
+int tasks_model_control_service(const char *service_name, const char *action,
+                                char *err_buf, size_t err_len)
+{
+    if (err_buf && err_len > 0) err_buf[0] = '\0';
+    if (!service_name || !service_name[0] || !action || !action[0]) {
+        if (err_buf && err_len > 0) {
+            snprintf(err_buf, err_len, "Invalid service name or action.");
+        }
+        return -1;
+    }
+
+    const char *method = NULL;
+    if (strcasecmp(action, "start") == 0) {
+        method = "StartUnit";
+    } else if (strcasecmp(action, "stop") == 0) {
+        method = "StopUnit";
+    } else if (strcasecmp(action, "restart") == 0) {
+        method = "RestartUnit";
+    } else {
+        if (err_buf && err_len > 0) {
+            snprintf(err_buf, err_len, "Unsupported service action '%s'.", action);
+        }
+        return -1;
+    }
+
+    char unit[160];
+    if (tasks_model_is_service_file(service_name)) {
+        snprintf(unit, sizeof(unit), "%s", service_name);
+    } else {
+        snprintf(unit, sizeof(unit), "%s.service", service_name);
+    }
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = tasks_model_open_systemd_bus(&err);
+    if (dbus_error_is_set(&err) || !conn) {
+        if (err_buf && err_len > 0) {
+            snprintf(err_buf, err_len, "D-Bus connection failed: %s",
+                     err.message ? err.message : "unavailable");
+        }
+        dbus_error_free(&err);
+        return -1;
+    }
+
+    DBusMessage *msg = dbus_message_new_method_call("org.freedesktop.systemd1",
+                                                    "/org/freedesktop/systemd1",
+                                                    "org.freedesktop.systemd1.Manager",
+                                                    method);
+    if (!msg) {
+        tasks_model_close_dbus(conn);
+        if (err_buf && err_len > 0) {
+            snprintf(err_buf, err_len, "Out of memory creating D-Bus request.");
+        }
+        return -1;
+    }
+
+    dbus_message_set_allow_interactive_authorization(msg, TRUE);
+    const char *unit_ptr = unit;
+    const char *mode_ptr = "replace";
+    dbus_message_append_args(msg,
+                             DBUS_TYPE_STRING, &unit_ptr,
+                             DBUS_TYPE_STRING, &mode_ptr,
+                             DBUS_TYPE_INVALID);
+
+    /* Allow up to 60s timeout in case Polkit interactive authentication prompt opens */
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 60000, &err);
+    dbus_message_unref(msg);
+    if (dbus_error_is_set(&err) || !reply) {
+        if (err_buf && err_len > 0) {
+            snprintf(err_buf, err_len, "%s %s failed: %s",
+                     method, unit, err.message ? err.message : "no reply");
+        }
+        dbus_error_free(&err);
+        tasks_model_close_dbus(conn);
+        return -1;
+    }
+
+    dbus_message_unref(reply);
+    tasks_model_close_dbus(conn);
+    return 0;
 }

@@ -4,12 +4,18 @@
 #include <X11/Intrinsic.h>
 #include <X11/Xatom.h>
 #include <Xm/Xm.h>
+#include <Xm/DialogS.h>
+#include <Xm/Form.h>
+#include <Xm/LabelG.h>
 #include <Xm/MessageB.h>
 #include <Xm/List.h>
+#include <Xm/PushBG.h>
+#include <Xm/Scale.h>
 #include <Xm/ScrollBar.h>
 #include <Xm/TextF.h>
 #include <Xm/ToggleBG.h>
 
+#include <signal.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/types.h>
@@ -45,6 +51,19 @@ struct TasksController {
     char search_text[128];
     char apps_search_text[128];
     int virtual_row_start;
+    pid_t selected_pid;
+    char selected_proc_name[64];
+    int selected_proc_nice;
+    TasksSystemStats last_stats;
+    TasksNetInterfaceEntry *net_entries;
+    int net_count;
+    TasksNetHistory last_net_history;
+    Widget kill_confirm_dialog;
+    Widget renice_dialog;
+    Widget renice_scale;
+    Atom state_atom;
+    Atom ipc_atom;
+    Atom utf8_atom;
 };
 
 typedef struct {
@@ -68,6 +87,8 @@ static void tasks_ctrl_schedule_refresh(TasksController *ctrl);
 static void tasks_ctrl_refresh_applications(TasksController *ctrl);
 static void tasks_ctrl_refresh_users(TasksController *ctrl);
 static void tasks_ctrl_refresh_services(TasksController *ctrl);
+static void tasks_ctrl_refresh_networking(TasksController *ctrl);
+static void tasks_ctrl_sync_process_selection(TasksController *ctrl);
 static void on_apps_close(Widget widget, XtPointer client, XtPointer call);
 static int tasks_ctrl_filter_processes(TasksController *ctrl, TasksProcessEntry *entries, int count);
 static void tasks_ctrl_apply_filter_state(TasksController *ctrl, Boolean state);
@@ -150,16 +171,19 @@ static void on_view_refresh(Widget widget, XtPointer client, XtPointer call)
         ctrl->process_entries = entries;
         ctrl->process_count = count;
         tasks_ui_set_processes(ctrl->ui, entries, count);
+        tasks_ctrl_sync_process_selection(ctrl);
         tasks_ctrl_set_virtual_window(ctrl, ctrl->virtual_row_start);
         tasks_ui_update_process_count(ctrl->ui, ctrl->process_total_count);
         TasksSystemStats stats;
         if (tasks_model_get_system_stats(&stats) == 0) {
-        tasks_ui_update_system_stats(ctrl->ui, &stats);
+            ctrl->last_stats = stats;
+            tasks_ui_update_system_stats(ctrl->ui, &stats);
         }
+        tasks_ctrl_refresh_networking(ctrl);
         tasks_ctrl_refresh_applications(ctrl);
         tasks_ctrl_refresh_services(ctrl);
         tasks_ctrl_refresh_users(ctrl);
-        // tasks_ui_update_status(ctrl->ui, "Process list refreshed.");
+        tasks_ctrl_publish_state(ctrl);
     } else {
         tasks_ui_update_status(ctrl->ui, "Unable to refresh process list.");
     }
@@ -829,6 +853,495 @@ static void tasks_ctrl_refresh_applications(TasksController *ctrl)
     tasks_ui_set_applications_table(ctrl->ui, ctrl->applications, ctrl->applications_count);
 }
 
+static void tasks_ctrl_json_escape(const char *src, char *dst, size_t dst_len)
+{
+    if (!dst || dst_len == 0) return;
+    size_t j = 0;
+    if (src) {
+        for (size_t i = 0; src[i] && j + 2 < dst_len; ++i) {
+            unsigned char c = (unsigned char)src[i];
+            if (c == '"' || c == '\\') {
+                if (j + 3 >= dst_len) break;
+                dst[j++] = '\\';
+                dst[j++] = (char)c;
+            } else if (c >= 32) {
+                dst[j++] = (char)c;
+            } else {
+                dst[j++] = ' ';
+            }
+        }
+    }
+    dst[j] = '\0';
+}
+
+void tasks_ctrl_publish_state(TasksController *ctrl)
+{
+    if (!ctrl || !ctrl->ui) return;
+    Widget top = tasks_ui_get_toplevel(ctrl->ui);
+    if (!top || !XtIsRealized(top)) return;
+    Display *dpy = XtDisplay(top);
+    Window win = XtWindow(top);
+    if (!dpy || !win) return;
+
+    if (ctrl->state_atom == None) {
+        ctrl->state_atom = XInternAtom(dpy, "_CK_TASKS_STATE", False);
+        ctrl->ipc_atom = XInternAtom(dpy, "_CK_TASKS_IPC", False);
+        ctrl->utf8_atom = XInternAtom(dpy, "UTF8_STRING", False);
+    }
+
+    const char *sel_svc = ctrl->ui->services_selected_name;
+    const char *sel_svc_state = "";
+    if (sel_svc[0] && ctrl->service_entries) {
+        for (int i = 0; i < ctrl->service_count; ++i) {
+            if (strcmp(ctrl->service_entries[i].name, sel_svc) == 0) {
+                sel_svc_state = ctrl->service_entries[i].state;
+                break;
+            }
+        }
+    }
+
+    double rx_bps = 0.0, tx_bps = 0.0;
+    if (ctrl->last_net_history.sample_count > 0) {
+        int last = ctrl->last_net_history.sample_count - 1;
+        rx_bps = ctrl->last_net_history.rx_bps_samples[last];
+        tx_bps = ctrl->last_net_history.tx_bps_samples[last];
+    }
+
+    char esc_svc[160], esc_svc_st[64], esc_status[256];
+    tasks_ctrl_json_escape(sel_svc, esc_svc, sizeof(esc_svc));
+    tasks_ctrl_json_escape(sel_svc_state, esc_svc_st, sizeof(esc_svc_st));
+    tasks_ctrl_json_escape(ctrl->ui->status_message_text, esc_status, sizeof(esc_status));
+
+    char json[1024];
+    snprintf(json, sizeof(json),
+             "{\"tab\":%d,\"process_count\":%d,\"selected_pid\":%d,\"selected_nice\":%d,"
+             "\"cpu_percent\":%d,\"mem_percent\":%d,\"cpu_count\":%d,\"perf_per_core\":%s,"
+             "\"net_ifaces\":%d,\"net_rx_bps\":%.1f,\"net_tx_bps\":%.1f,"
+             "\"service_count\":%d,\"selected_service\":\"%s\",\"selected_service_state\":\"%s\","
+             "\"kill_dialog_open\":%s,\"status\":\"%s\"}",
+             tasks_ui_get_current_tab(ctrl->ui),
+             ctrl->process_count,
+             (int)ctrl->selected_pid,
+             ctrl->selected_proc_nice,
+             ctrl->last_stats.cpu_percent,
+             ctrl->last_stats.memory_percent,
+             ctrl->last_stats.cpu_count,
+             ctrl->ui->perf_per_core_mode ? "true" : "false",
+             ctrl->net_count,
+             rx_bps,
+             tx_bps,
+             ctrl->service_count,
+             esc_svc,
+             esc_svc_st,
+             (ctrl->kill_confirm_dialog && XtIsManaged(ctrl->kill_confirm_dialog)) ? "true" : "false",
+             esc_status);
+
+    XChangeProperty(dpy, win, ctrl->state_atom, ctrl->utf8_atom, 8, PropModeReplace,
+                    (const unsigned char *)json, (int)strlen(json));
+    XFlush(dpy);
+}
+
+static void tasks_ctrl_refresh_networking(TasksController *ctrl)
+{
+    if (!ctrl || !ctrl->ui) return;
+    TasksNetInterfaceEntry *entries = NULL;
+    int count = 0;
+    if (tasks_model_list_net_interfaces(&entries, &count) != 0) {
+        return;
+    }
+    tasks_model_free_net_interfaces(ctrl->net_entries, ctrl->net_count);
+    ctrl->net_entries = entries;
+    ctrl->net_count = count;
+    (void)tasks_model_get_net_history(&ctrl->last_net_history);
+    tasks_ui_set_networking_data(ctrl->ui, ctrl->net_entries, ctrl->net_count, &ctrl->last_net_history);
+}
+
+static void tasks_ctrl_set_proc_buttons_sensitive(TasksController *ctrl, Boolean sensitive)
+{
+    if (!ctrl || !ctrl->ui) return;
+    if (ctrl->ui->process_end_button) XtSetSensitive(ctrl->ui->process_end_button, sensitive);
+    if (ctrl->ui->process_kill_button) XtSetSensitive(ctrl->ui->process_kill_button, sensitive);
+    if (ctrl->ui->process_renice_button) XtSetSensitive(ctrl->ui->process_renice_button, sensitive);
+}
+
+static void tasks_ctrl_sync_process_selection(TasksController *ctrl)
+{
+    if (!ctrl || !ctrl->ui || !ctrl->ui->process_table) return;
+    int matched = -1;
+    if (ctrl->selected_pid > 0 && ctrl->process_entries) {
+        for (int i = 0; i < ctrl->process_count; ++i) {
+            if (ctrl->process_entries[i].pid == ctrl->selected_pid) {
+                matched = i;
+                snprintf(ctrl->selected_proc_name, sizeof(ctrl->selected_proc_name),
+                         "%s", ctrl->process_entries[i].name);
+                ctrl->selected_proc_nice = ctrl->process_entries[i].nice_val;
+                break;
+            }
+        }
+    }
+    if (matched >= 0) {
+        ck_table_set_virtual_selected_entry(ctrl->ui->process_table, matched);
+        tasks_ctrl_set_proc_buttons_sensitive(ctrl, True);
+    } else {
+        ctrl->selected_pid = -1;
+        ctrl->selected_proc_name[0] = '\0';
+        ctrl->selected_proc_nice = 0;
+        ck_table_set_virtual_selected_entry(ctrl->ui->process_table, -1);
+        tasks_ctrl_set_proc_buttons_sensitive(ctrl, False);
+    }
+}
+
+void tasks_ctrl_set_selected_process_index(TasksController *ctrl, int index)
+{
+    if (!ctrl || !ctrl->process_entries || index < 0 || index >= ctrl->process_count) {
+        if (ctrl) {
+            ctrl->selected_pid = -1;
+            tasks_ctrl_sync_process_selection(ctrl);
+            tasks_ctrl_publish_state(ctrl);
+        }
+        return;
+    }
+    ctrl->selected_pid = ctrl->process_entries[index].pid;
+    snprintf(ctrl->selected_proc_name, sizeof(ctrl->selected_proc_name),
+             "%s", ctrl->process_entries[index].name);
+    ctrl->selected_proc_nice = ctrl->process_entries[index].nice_val;
+    tasks_ctrl_set_proc_buttons_sensitive(ctrl, True);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "Selected %s (PID %d, nice %d).",
+             ctrl->selected_proc_name, (int)ctrl->selected_pid, ctrl->selected_proc_nice);
+    tasks_ui_update_status(ctrl->ui, msg);
+}
+
+static void on_quick_refresh_timeout(XtPointer client_data, XtIntervalId *id)
+{
+    (void)id;
+    TasksController *ctrl = (TasksController *)client_data;
+    if (!ctrl) return;
+    on_view_refresh(NULL, ctrl, NULL);
+}
+
+static void tasks_ctrl_do_signal_selected(TasksController *ctrl, int sig)
+{
+    if (!ctrl || !ctrl->ui) return;
+    if (ctrl->selected_pid <= 1) {
+        tasks_ui_update_status(ctrl->ui, "Select a user/system process row first.");
+        return;
+    }
+    pid_t pid = ctrl->selected_pid;
+    char name_copy[64];
+    snprintf(name_copy, sizeof(name_copy), "%s",
+             ctrl->selected_proc_name[0] ? ctrl->selected_proc_name : "process");
+    char err_buf[192] = {0};
+    if (tasks_model_signal_process(pid, sig, err_buf, sizeof(err_buf)) == 0) {
+        char ok_msg[192];
+        snprintf(ok_msg, sizeof(ok_msg), "Sent %s to %s (PID %d).",
+                 sig == SIGKILL ? "SIGKILL" : "SIGTERM", name_copy, (int)pid);
+        tasks_ui_update_status(ctrl->ui, ok_msg);
+        on_view_refresh(NULL, ctrl, NULL);
+        XtAppContext app = tasks_ui_get_app_context(ctrl->ui);
+        if (app) {
+            XtAppAddTimeOut(app, 200, on_quick_refresh_timeout, ctrl);
+        }
+    } else {
+        tasks_ui_update_status(ctrl->ui, err_buf[0] ? err_buf : "Signal failed.");
+    }
+}
+
+static void on_process_end_clicked(Widget widget, XtPointer client, XtPointer call)
+{
+    (void)widget;
+    (void)call;
+    tasks_ctrl_do_signal_selected((TasksController *)client, SIGTERM);
+}
+
+static void on_kill_confirm_ok(Widget widget, XtPointer client, XtPointer call)
+{
+    (void)call;
+    TasksController *ctrl = (TasksController *)client;
+    if (widget) XtUnmanageChild(widget);
+    if (!ctrl) return;
+    tasks_ctrl_do_signal_selected(ctrl, SIGKILL);
+}
+
+static void on_kill_confirm_cancel(Widget widget, XtPointer client, XtPointer call)
+{
+    (void)call;
+    TasksController *ctrl = (TasksController *)client;
+    if (widget) XtUnmanageChild(widget);
+    if (ctrl) tasks_ctrl_publish_state(ctrl);
+}
+
+static void on_process_kill_clicked(Widget widget, XtPointer client, XtPointer call)
+{
+    (void)widget;
+    (void)call;
+    TasksController *ctrl = (TasksController *)client;
+    if (!ctrl || !ctrl->ui) return;
+    if (ctrl->selected_pid <= 1) {
+        tasks_ui_update_status(ctrl->ui, "Select a process row to force kill.");
+        return;
+    }
+
+    if (!ctrl->kill_confirm_dialog) {
+        ctrl->kill_confirm_dialog = XmCreateQuestionDialog(
+            tasks_ui_get_toplevel(ctrl->ui), "forceKillDialog", NULL, 0);
+        XmString title = XmStringCreateLocalized("Confirm Force Kill (SIGKILL)");
+        XmString ok_lbl = XmStringCreateLocalized("Force Kill");
+        XtVaSetValues(ctrl->kill_confirm_dialog,
+                      XmNdialogTitle, title,
+                      XmNokLabelString, ok_lbl,
+                      XmNdialogStyle, XmDIALOG_PRIMARY_APPLICATION_MODAL,
+                      NULL);
+        XmStringFree(title);
+        XmStringFree(ok_lbl);
+        Widget help_btn = XmMessageBoxGetChild(ctrl->kill_confirm_dialog, XmDIALOG_HELP_BUTTON);
+        if (help_btn) XtUnmanageChild(help_btn);
+        XtAddCallback(ctrl->kill_confirm_dialog, XmNokCallback, on_kill_confirm_ok, ctrl);
+        XtAddCallback(ctrl->kill_confirm_dialog, XmNcancelCallback, on_kill_confirm_cancel, ctrl);
+    }
+
+    char prompt[256];
+    snprintf(prompt, sizeof(prompt),
+             "Force kill process '%s' (PID %d) with SIGKILL?\n\n"
+             "Any unsaved data in that process will be lost immediately.",
+             ctrl->selected_proc_name[0] ? ctrl->selected_proc_name : "process",
+             (int)ctrl->selected_pid);
+    XmString msg = XmStringCreateLocalized(prompt);
+    XtVaSetValues(ctrl->kill_confirm_dialog, XmNmessageString, msg, NULL);
+    XmStringFree(msg);
+    XtManageChild(ctrl->kill_confirm_dialog);
+    tasks_ctrl_publish_state(ctrl);
+}
+
+static void on_renice_apply(Widget widget, XtPointer client, XtPointer call)
+{
+    (void)widget;
+    (void)call;
+    TasksController *ctrl = (TasksController *)client;
+    if (!ctrl || !ctrl->ui || !ctrl->renice_scale) return;
+    int val = 0;
+    XmScaleGetValue(ctrl->renice_scale, &val);
+    if (ctrl->renice_dialog) XtUnmanageChild(ctrl->renice_dialog);
+    if (ctrl->selected_pid <= 1) return;
+
+    char err_buf[192] = {0};
+    if (tasks_model_renice_process(ctrl->selected_pid, val, err_buf, sizeof(err_buf)) == 0) {
+        char ok_msg[192];
+        snprintf(ok_msg, sizeof(ok_msg), "Set priority (nice %d) on %s (PID %d).",
+                 val, ctrl->selected_proc_name[0] ? ctrl->selected_proc_name : "process",
+                 (int)ctrl->selected_pid);
+        on_view_refresh(NULL, ctrl, NULL);
+        tasks_ui_update_status(ctrl->ui, ok_msg);
+    } else {
+        tasks_ui_update_status(ctrl->ui, err_buf[0] ? err_buf : "Renice failed.");
+    }
+}
+
+static void on_renice_cancel(Widget widget, XtPointer client, XtPointer call)
+{
+    (void)widget;
+    (void)call;
+    TasksController *ctrl = (TasksController *)client;
+    if (ctrl && ctrl->renice_dialog) XtUnmanageChild(ctrl->renice_dialog);
+}
+
+static void on_process_renice_clicked(Widget widget, XtPointer client, XtPointer call)
+{
+    (void)widget;
+    (void)call;
+    TasksController *ctrl = (TasksController *)client;
+    if (!ctrl || !ctrl->ui) return;
+    if (ctrl->selected_pid <= 1) {
+        tasks_ui_update_status(ctrl->ui, "Select a process row to adjust priority.");
+        return;
+    }
+
+    if (!ctrl->renice_dialog) {
+        Widget dlg = XmCreateFormDialog(tasks_ui_get_toplevel(ctrl->ui), "reniceDialog", NULL, 0);
+        XmString title = XmStringCreateLocalized("Set Process Priority (Nice)");
+        XtVaSetValues(dlg,
+                      XmNdialogTitle, title,
+                      XmNautoUnmanage, False,
+                      XmNmarginWidth, 12,
+                      XmNmarginHeight, 12,
+                      XmNwidth, 360,
+                      NULL);
+        XmStringFree(title);
+
+        XmString scale_lbl = XmStringCreateLocalized("Nice value (-20 High Priority .. +19 Idle):");
+        ctrl->renice_scale = XtVaCreateManagedWidget(
+            "reniceScale",
+            xmScaleWidgetClass, dlg,
+            XmNtitleString, scale_lbl,
+            XmNorientation, XmHORIZONTAL,
+            XmNminimum, -20,
+            XmNmaximum, 19,
+            XmNshowValue, True,
+            XmNtopAttachment, XmATTACH_FORM,
+            XmNleftAttachment, XmATTACH_FORM,
+            XmNrightAttachment, XmATTACH_FORM,
+            NULL);
+        XmStringFree(scale_lbl);
+
+        XmString cancel_s = XmStringCreateLocalized("Cancel");
+        Widget cancel_btn = XtVaCreateManagedWidget(
+            "reniceCancelBtn",
+            xmPushButtonGadgetClass, dlg,
+            XmNlabelString, cancel_s,
+            XmNtopAttachment, XmATTACH_WIDGET,
+            XmNtopWidget, ctrl->renice_scale,
+            XmNtopOffset, 12,
+            XmNrightAttachment, XmATTACH_FORM,
+            XmNbottomAttachment, XmATTACH_FORM,
+            XmNmarginWidth, 10,
+            NULL);
+        XmStringFree(cancel_s);
+        XtAddCallback(cancel_btn, XmNactivateCallback, on_renice_cancel, ctrl);
+
+        XmString apply_s = XmStringCreateLocalized("Apply");
+        Widget apply_btn = XtVaCreateManagedWidget(
+            "reniceApplyBtn",
+            xmPushButtonGadgetClass, dlg,
+            XmNlabelString, apply_s,
+            XmNtopAttachment, XmATTACH_WIDGET,
+            XmNtopWidget, ctrl->renice_scale,
+            XmNtopOffset, 12,
+            XmNrightAttachment, XmATTACH_WIDGET,
+            XmNrightWidget, cancel_btn,
+            XmNrightOffset, 8,
+            XmNbottomAttachment, XmATTACH_FORM,
+            XmNmarginWidth, 12,
+            NULL);
+        XmStringFree(apply_s);
+        XtAddCallback(apply_btn, XmNactivateCallback, on_renice_apply, ctrl);
+
+        ctrl->renice_dialog = dlg;
+    }
+
+    int cur_nice = ctrl->selected_proc_nice;
+    if (cur_nice < -20) cur_nice = -20;
+    if (cur_nice > 19) cur_nice = 19;
+    XmScaleSetValue(ctrl->renice_scale, cur_nice);
+    XtManageChild(ctrl->renice_dialog);
+}
+
+void tasks_ctrl_request_service_action(TasksController *ctrl, const char *service_name, const char *action)
+{
+    if (!ctrl || !ctrl->ui || !service_name || !service_name[0] || !action || !action[0]) return;
+    char svc_copy[128];
+    snprintf(svc_copy, sizeof(svc_copy), "%s", service_name);
+    char err_buf[256] = {0};
+    if (tasks_model_control_service(svc_copy, action, err_buf, sizeof(err_buf)) == 0) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "Service '%s': %s completed.", svc_copy, action);
+        tasks_ctrl_refresh_services(ctrl);
+        tasks_ui_update_status(ctrl->ui, msg);
+    } else {
+        tasks_ui_update_status(ctrl->ui, err_buf[0] ? err_buf : "Service action failed.");
+    }
+}
+
+static void on_toplevel_property_notify(Widget widget, XtPointer client, XEvent *event, Boolean *cont)
+{
+    (void)cont;
+    if (!event || event->type != PropertyNotify || event->xproperty.state != PropertyNewValue) return;
+    TasksController *ctrl = (TasksController *)client;
+    if (!ctrl || !ctrl->ui || !widget) return;
+    Display *dpy = XtDisplay(widget);
+    if (ctrl->ipc_atom == None) {
+        ctrl->ipc_atom = XInternAtom(dpy, "_CK_TASKS_IPC", False);
+    }
+    if (event->xproperty.atom != ctrl->ipc_atom) return;
+
+    Atom actual_type = None;
+    int actual_format = 0;
+    unsigned long nitems = 0, bytes_after = 0;
+    unsigned char *prop = NULL;
+    if (XGetWindowProperty(dpy, XtWindow(widget), ctrl->ipc_atom, 0, 256, True,
+                           AnyPropertyType, &actual_type, &actual_format,
+                           &nitems, &bytes_after, &prop) != Success || !prop) {
+        return;
+    }
+
+    char cmd[256];
+    size_t copy_len = nitems < sizeof(cmd) - 1 ? (size_t)nitems : sizeof(cmd) - 1;
+    memcpy(cmd, prop, copy_len);
+    cmd[copy_len] = '\0';
+    XFree(prop);
+
+    if (strncmp(cmd, "SET_TAB ", 8) == 0) {
+        int t = atoi(cmd + 8);
+        if (t >= 1 && t <= 6) {
+            tasks_ui_set_current_tab(ctrl->ui, (TasksTab)t);
+        }
+    } else if (strncmp(cmd, "SELECT_PID ", 11) == 0) {
+        pid_t pid = (pid_t)atoi(cmd + 11);
+        on_view_refresh(NULL, ctrl, NULL);
+        int found = -1;
+        for (int i = 0; i < ctrl->process_count; ++i) {
+            if (ctrl->process_entries[i].pid == pid) {
+                found = i;
+                break;
+            }
+        }
+        if (found < 0 && ctrl->filter_by_user) {
+            tasks_ctrl_apply_filter_state(ctrl, False);
+            on_view_refresh(NULL, ctrl, NULL);
+            for (int i = 0; i < ctrl->process_count; ++i) {
+                if (ctrl->process_entries[i].pid == pid) {
+                    found = i;
+                    break;
+                }
+            }
+        }
+        if (found >= 0) {
+            tasks_ctrl_set_selected_process_index(ctrl, found);
+            tasks_ctrl_sync_process_selection(ctrl);
+            tasks_ctrl_publish_state(ctrl);
+        }
+    } else if (strcmp(cmd, "END_SELECTED") == 0) {
+        tasks_ctrl_do_signal_selected(ctrl, SIGTERM);
+    } else if (strcmp(cmd, "OPEN_KILL_DIALOG") == 0) {
+        on_process_kill_clicked(NULL, ctrl, NULL);
+    } else if (strcmp(cmd, "CONFIRM_KILL_DIALOG") == 0) {
+        on_kill_confirm_ok(ctrl->kill_confirm_dialog, ctrl, NULL);
+    } else if (strcmp(cmd, "FORCE_KILL_SELECTED") == 0) {
+        tasks_ctrl_do_signal_selected(ctrl, SIGKILL);
+    } else if (strncmp(cmd, "RENICE_SELECTED ", 16) == 0) {
+        int nv = atoi(cmd + 16);
+        if (ctrl->selected_pid > 1) {
+            char err_buf[192] = {0};
+            if (tasks_model_renice_process(ctrl->selected_pid, nv, err_buf, sizeof(err_buf)) == 0) {
+                on_view_refresh(NULL, ctrl, NULL);
+                tasks_ui_update_status(ctrl->ui, "Priority updated.");
+            } else {
+                tasks_ui_update_status(ctrl->ui, err_buf);
+            }
+        }
+    } else if (strncmp(cmd, "SET_PERF_MODE ", 14) == 0) {
+        Boolean per_core = (strcasecmp(cmd + 14, "percore") == 0 || strcmp(cmd + 14, "1") == 0);
+        tasks_ui_set_perf_mode(ctrl->ui, per_core);
+    } else if (strncmp(cmd, "SHOW_DISABLED_SERVICES ", 23) == 0) {
+        Boolean show = atoi(cmd + 23) != 0 ? True : False;
+        if (ctrl->ui->services_show_disabled_toggle) {
+            XmToggleButtonGadgetSetState(ctrl->ui->services_show_disabled_toggle, show, True);
+        } else {
+            tasks_ctrl_set_show_disabled_services(ctrl, show);
+        }
+        tasks_ctrl_publish_state(ctrl);
+    } else if (strncmp(cmd, "SELECT_SERVICE ", 15) == 0) {
+        tasks_ctrl_refresh_services(ctrl);
+        tasks_ui_select_service_by_name(ctrl->ui, cmd + 15);
+        tasks_ctrl_publish_state(ctrl);
+    } else if (strncmp(cmd, "SERVICE_ACTION ", 15) == 0) {
+        if (ctrl->ui->services_selected_name[0]) {
+            tasks_ctrl_request_service_action(ctrl, ctrl->ui->services_selected_name, cmd + 15);
+        }
+    } else if (strcmp(cmd, "REFRESH") == 0) {
+        on_view_refresh(NULL, ctrl, NULL);
+    }
+}
+
 static void tasks_ctrl_refresh_users(TasksController *ctrl)
 {
     if (!ctrl || !ctrl->ui) return;
@@ -1086,6 +1599,7 @@ TasksController *tasks_ctrl_create(TasksUi *ui, SessionData *session_data)
     ctrl->refresh_interval_ms = 2000;
     ctrl->virtual_row_start = 0;
     ctrl->selected_application = -1;
+    ctrl->selected_pid = -1;
     ctrl->process_total_count = 0;
     ctrl->user_sessions = NULL;
     ctrl->user_session_count = 0;
@@ -1117,6 +1631,17 @@ TasksController *tasks_ctrl_create(TasksUi *ui, SessionData *session_data)
         XtAddCallback(ui->process_scrollbar, XmNvalueChangedCallback, on_process_scroll, ctrl);
         XtAddCallback(ui->process_scrollbar, XmNdragCallback, on_process_scroll, ctrl);
     }
+    if (ui->process_end_button) {
+        XtAddCallback(ui->process_end_button, XmNactivateCallback, on_process_end_clicked, ctrl);
+    }
+    if (ui->process_kill_button) {
+        XtAddCallback(ui->process_kill_button, XmNactivateCallback, on_process_kill_clicked, ctrl);
+    }
+    if (ui->process_renice_button) {
+        XtAddCallback(ui->process_renice_button, XmNactivateCallback, on_process_renice_clicked, ctrl);
+    }
+    XtAddEventHandler(tasks_ui_get_toplevel(ui), PropertyChangeMask, False,
+                      on_toplevel_property_notify, ctrl);
 
     XtAddCallback(ui->menu_help_help, XmNactivateCallback, on_help_view, ctrl);
     XtAddCallback(ui->menu_help_about, XmNactivateCallback, on_about, ctrl);
@@ -1162,6 +1687,7 @@ void tasks_ctrl_destroy(TasksController *ctrl)
     tasks_model_free_processes(ctrl->process_entries, ctrl->process_count);
     tasks_model_free_users(ctrl->user_sessions, ctrl->user_session_count);
     tasks_model_free_services(ctrl->service_entries, ctrl->service_count);
+    tasks_model_free_net_interfaces(ctrl->net_entries, ctrl->net_count);
     free(ctrl->applications);
     if (ctrl->ui) {
         ctrl->ui->controller = NULL;

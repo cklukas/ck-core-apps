@@ -59,10 +59,16 @@ typedef struct {
     Widget process_filter_toggle;
     Widget process_search_field;
     Widget process_scrollbar;
+    Widget process_end_button;
+    Widget process_kill_button;
+    Widget process_renice_button;
     CkTable *process_table;
     CkTable *apps_table;
     CkTable *services_table;
     Widget services_controls_form;
+    Widget services_start_button;
+    Widget services_stop_button;
+    Widget services_restart_button;
     Widget services_show_disabled_toggle;
     Boolean services_show_disabled;
     Widget services_pane;
@@ -83,7 +89,16 @@ typedef struct {
     int services_info_ignore_configure;
     Widget services_selected_row;
     int services_selected_index;
+    char services_selected_name[128];
     Boolean services_updates_paused;
+    CkTable *net_table;
+    TableRow **net_rows;
+    int net_row_count;
+    int net_row_capacity;
+    Widget net_summary_label;
+    char net_summary_text[256];
+    Widget net_history_canvas;
+    TasksNetHistory net_history_snapshot;
     CkTable *users_table;
     TableRow **users_rows;
     int users_row_count;
@@ -109,6 +124,12 @@ typedef struct {
     Widget perf_load1_value_label;
     Widget perf_load5_value_label;
     Widget perf_load15_value_label;
+    Widget perf_overall_toggle;
+    Widget perf_per_core_toggle;
+    Widget perf_history_canvas;
+    Boolean perf_per_core_mode;
+    TasksPerfHistory perf_history_snapshot;
+    Time perf_last_click_time;
     Widget menu_file_connect;
     Widget menu_file_new_window;
     Widget menu_file_exit;
@@ -141,6 +162,10 @@ void tasks_ui_set_applications_table(TasksUi *ui, const TasksApplicationEntry *e
 void tasks_ui_set_users_table(TasksUi *ui, const TasksUserEntry *entries, int count);
 void tasks_ui_set_services_table(TasksUi *ui, const TasksServiceEntry *entries, int count,
                                  const TasksInitInfo *init_info);
+void tasks_ui_set_networking_data(TasksUi *ui, const TasksNetInterfaceEntry *entries, int count,
+                                  const TasksNetHistory *history);
+void tasks_ui_set_perf_mode(TasksUi *ui, Boolean per_core);
+Boolean tasks_ui_select_service_by_name(TasksUi *ui, const char *name);
 void tasks_ui_update_process_count(TasksUi *ui, int total_processes);
 void tasks_ui_update_system_stats(TasksUi *ui, const TasksSystemStats *stats);
 void tasks_ui_statusbar_maybe_resize(TasksUi *ui);

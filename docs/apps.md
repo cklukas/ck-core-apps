@@ -6,7 +6,7 @@ description: Complete directory of desktop utilities, live companions, browser, 
 
 # Application catalogue
 
-`ck-core-apps` builds **17 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
+`ck-core-apps` builds **19 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
 
 ## Desktop tools
 
@@ -18,8 +18,10 @@ description: Complete directory of desktop utilities, live companions, browser, 
 | [`ck-calc`](tools/ck-calc.md) | Basic immediate-execution and Scientific expression calculator with CDE palette styling and clipboard menu. | `~/.config/ck-core/ck-calc.view` + CDE session |
 | [`ck-character-map`](tools/ck-character-map.md) | X11 core font and glyph browser with sample preview, font file lookup, and UTF-8 clipboard copy. | CDE session (`geometry`, font/style/size) |
 | [`ck-grab`](tools/ck-grab.md) | Full-screen, active-window, and interactive drag-region screenshot utility exporting PNG/XPM or copying `image/png` directly to the Wayland/X11 clipboard. | `~/.config/ck-core/ck-grab.{view,paths}` + CDE session |
-| [`ck-mixer`](tools/ck-mixer.md) | Multi-column ALSA playback volume control with live hardware event polling and channel filtering. | `~/.config/ck-core/ck-mixer.view` + session geometry |
-| [`ck-tasks`](tools/ck-tasks.md) | Multi-tab task manager covering X11 windows, `/proc` processes, init services, performance meters, and `utmp` users. | CDE session (`geometry`, active tab) |
+| [`ck-view`](tools/ck-view.md) | Lightweight image viewer for PNG, JPEG, WebP, SVG, XPM, TIFF, BMP, and GIF with folder navigation, lossless 90° rotation, crop, clipboard copy, and CDE workspace backdrop setting. | CDE session (`geometry`, `file_path`, `zoom`) |
+| [`ck-pdf`](tools/ck-pdf.md) | Native Motif PDF viewer built on `poppler-glib` and Cairo with collapsible Document Outline, full-document search, glyph-accurate text copy, and CUPS printing. | CDE session (`geometry`, `file_path`, `page`, `zoom`) |
+| [`ck-mixer`](tools/ck-mixer.md) | PipeWire / PulseAudio (`libpulse`) and ALSA mixer covering default output/mic routing, live mic level meter, per-app streams, and Bluetooth audio profiles. | `~/.config/ck-core/ck-mixer.view` + session geometry |
+| [`ck-tasks`](tools/ck-tasks.md) | Actionable multi-tab system monitor with process `SIGTERM`/`SIGKILL`/`renice`, live Cairo CPU/RAM/per-core history plots, `/proc/net/dev` RX/TX throughput meters, and `systemd` service Start/Stop/Restart. | CDE session (`geometry`, active tab) |
 
 | Calculator (`ck-calc`) | Character Map (`ck-character-map`) |
 | --- | --- |

@@ -893,6 +893,33 @@ class CkCefApp : public CefApp, public CefRenderProcessHandler {
  public:
   CefRefPtr<CefRenderProcessHandler> GetRenderProcessHandler() override { return this; }
 
+  void OnBeforeCommandLineProcessing(const CefString &process_type,
+                                     CefRefPtr<CefCommandLine> command_line) override {
+    if (!command_line) return;
+    if (process_type.empty()) {
+      if (!command_line->HasSwitch("password-store")) {
+        command_line->AppendSwitchWithValue("password-store", "basic");
+      }
+      if (!command_line->HasSwitch("use-mock-keychain")) {
+        command_line->AppendSwitch("use-mock-keychain");
+      }
+    }
+    if (getenv("WAYLAND_DISPLAY") && !command_line->HasSwitch("ozone-platform")) {
+      command_line->AppendSwitchWithValue("ozone-platform", "x11");
+    }
+    bool disable_gpu = !BrowserApp::instance().has_opengl_support() ||
+                       getenv("WAYLAND_DISPLAY") != nullptr ||
+                       getenv("CK_BROWSER_DISABLE_GPU") != nullptr;
+    if (disable_gpu) {
+      if (!command_line->HasSwitch("disable-gpu")) {
+        command_line->AppendSwitch("disable-gpu");
+      }
+      if (!command_line->HasSwitch("disable-gpu-compositing")) {
+        command_line->AppendSwitch("disable-gpu-compositing");
+      }
+    }
+  }
+
   bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
                                 CefRefPtr<CefFrame> frame,
                                 CefProcessId source_process,
@@ -1311,7 +1338,13 @@ BrowserPaths BrowserApp::discover_cef_paths() const
     }
 
     char locales_path[PATH_MAX] = {0};
-    if (env_cef && env_cef[0]) {
+    if (resources_path[0]) {
+        char sub_loc[PATH_MAX];
+        if (build_path_from_dir(resources_path, "locales", sub_loc, sizeof(sub_loc)) && dir_has_files(sub_loc)) {
+            snprintf(locales_path, sizeof(locales_path), "%s", sub_loc);
+        }
+    }
+    if (!locales_path[0] && env_cef && env_cef[0]) {
         char cand[PATH_MAX];
         if (build_path_from_dir(env_cef, "locales", cand, sizeof(cand)) && dir_has_files(cand)) {
             snprintf(locales_path, sizeof(locales_path), "%s", cand);
@@ -1320,14 +1353,20 @@ BrowserPaths BrowserApp::discover_cef_paths() const
     if (!locales_path[0] &&
         !find_existing_path(locales_path, sizeof(locales_path), "third_party/cef/locales") &&
         !find_existing_path(locales_path, sizeof(locales_path), "lib/ck-browser/locales") &&
+        !find_existing_path(locales_path, sizeof(locales_path), "lib/ck-browser/resources/locales") &&
         !find_existing_path(locales_path, sizeof(locales_path), "local/lib/ck-browser/locales") &&
+        !find_existing_path(locales_path, sizeof(locales_path), "local/lib/ck-browser/resources/locales") &&
         !find_existing_path(locales_path, sizeof(locales_path), "third_party/cef/resources/locales")) {
-        if (dir_has_files("/usr/lib/ck-browser/locales")) {
+        if (dir_has_files("/usr/lib/ck-browser/resources/locales")) {
+            snprintf(locales_path, sizeof(locales_path), "%s", "/usr/lib/ck-browser/resources/locales");
+        } else if (dir_has_files("/usr/lib/ck-browser/locales")) {
             snprintf(locales_path, sizeof(locales_path), "%s", "/usr/lib/ck-browser/locales");
+        } else if (dir_has_files("/usr/local/lib/ck-browser/resources/locales")) {
+            snprintf(locales_path, sizeof(locales_path), "%s", "/usr/local/lib/ck-browser/resources/locales");
         } else if (dir_has_files("/usr/local/lib/ck-browser/locales")) {
             snprintf(locales_path, sizeof(locales_path), "%s", "/usr/local/lib/ck-browser/locales");
-        } else if (dir_has_files("/var/tmp/ck-wayland-build/wp00/apps-src/third_party/cef/locales")) {
-            snprintf(locales_path, sizeof(locales_path), "%s", "/var/tmp/ck-wayland-build/wp00/apps-src/third_party/cef/locales");
+        } else if (dir_has_files("/var/tmp/ck-wayland-build/wp00/apps-src/third_party/cef/resources/locales")) {
+            snprintf(locales_path, sizeof(locales_path), "%s", "/var/tmp/ck-wayland-build/wp00/apps-src/third_party/cef/resources/locales");
         } else {
             build_cwd_path(locales_path, sizeof(locales_path), "third_party/cef/locales");
         }
@@ -1435,11 +1474,26 @@ void BrowserApp::build_cef_argv(int argc, char *argv[], std::vector<char *> *out
     out_argv->reserve((size_t)argc);
     out_argv->push_back(argv[0]);
 
+    static char s_ozone_x11[] = "--ozone-platform=x11";
+    static char s_pw_basic[] = "--password-store=basic";
+    bool has_ozone = false;
+    bool has_pw_store = false;
+    bool is_subproc = false;
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
         if (!arg) continue;
+        if (strncmp(arg, "--type=", 7) == 0) {
+            is_subproc = true;
+        }
+        if (strncmp(arg, "--ozone-platform", 16) == 0) {
+            has_ozone = true;
+        }
+        if (strncmp(arg, "--password-store", 16) == 0) {
+            has_pw_store = true;
+        }
 
-        if (strcmp(arg, "-session") == 0) {
+        if (!is_subproc && (strcmp(arg, "-session") == 0 || strcmp(arg, "-geometry") == 0 ||
+                            strcmp(arg, "-display") == 0 || strcmp(arg, "-title") == 0)) {
             if (i + 1 < argc) i++;
             continue;
         }
@@ -1463,6 +1517,13 @@ void BrowserApp::build_cef_argv(int argc, char *argv[], std::vector<char *> *out
         }
 
         out_argv->push_back(argv[i]);
+    }
+    /* ck-browser embeds CEF inside an X11 Motif DrawingArea XID; force X11 Ozone under Wayland */
+    if (!has_ozone && getenv("WAYLAND_DISPLAY")) {
+        out_argv->push_back(s_ozone_x11);
+    }
+    if (!is_subproc && !has_pw_store) {
+        out_argv->push_back(s_pw_basic);
     }
 }
 

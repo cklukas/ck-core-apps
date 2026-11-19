@@ -14,10 +14,13 @@
     candidate fallback resolution (`--pkg` / `--check`), automatic post-install
     `dtappintegrate --xdg` Application Manager refresh, and **Install & Launch**
     continuation.
-  - Extend `ck-browser` to discover installed CEF `resources/` and `locales/`
-    under `<prefix>/lib/ck-browser` (and `CK_CEF_PATH`), store profile cache and
-    logs under `$XDG_CACHE_HOME/ck-core/` when launched outside a build tree,
-    and add `make install-browser` plus `data/applications/ck-browser.desktop`.
+  - Extend `ck-browser` to discover installed CEF `resources/` and
+    `resources/locales/` under `<prefix>/lib/ck-browser` (and `CK_CEF_PATH`),
+    configure `ozone-platform=x11`, `password-store=basic`, and XWayland-safe
+    CEF compositing in `CkCefApp::OnBeforeCommandLineProcessing`, store profile
+    cache and logs under `$XDG_CACHE_HOME/ck-core/` when launched outside a
+    build tree, and add `make install-browser` plus
+    `data/applications/ck-browser.desktop`.
 - Add General MIDI music support with the **`ck-sound`** Sound & MIDI Control
   Panel and **`ck-midi`** Windows 95-style General MIDI player
   (`src/shared/midi/`, `src/ck-sound/`, `src/ck-midi/`, `download_soundfont.sh`,

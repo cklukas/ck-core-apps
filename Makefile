@@ -464,6 +464,10 @@ $(BIN_DIR)/ck-pkg-install: src/ck-pkg-install/ck-pkg-install.c src/ck-pkg-instal
 
 # ck-browser
 $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \
+    src/ck-browser/browser_app.cpp src/ck-browser/browser_app.h \
+    src/ck-browser/tab_manager.cpp src/ck-browser/tab_manager.h \
+    src/ck-browser/bookmark_manager.cpp src/ck-browser/bookmark_manager.h \
+    src/ck-browser/ui_builder.cpp src/ck-browser/ui_builder.h \
     src/shared/about_dialog.c src/shared/about_dialog.h \
     src/shared/session_utils.c src/shared/session_utils.h \
     src/shared/config_utils.c src/shared/config_utils.h \

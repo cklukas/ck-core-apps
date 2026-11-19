@@ -42,45 +42,44 @@
 
 /* 32x32 CDE 3D package icon with downward royal-blue download arrow badge */
 static const char *const k_pkg_install_xpm[] = {
-    "32 32 10 1",
+    "32 32 9 1",
     "  c None",
-    ". c #212121",
-    "+ c #5a5a5a",
-    "@ c #9e968e",
-    "# c #c8bfb6",
-    "$ c #ede6de",
-    "% c #0d2b6b",
-    "& c #1e6de0",
-    "* c #4da0ff",
+    ". c #2b2b2b",
+    "+ c #6b655e",
+    "# c #b8afa6",
+    "$ c #ebe4dc",
+    "% c #082054",
+    "& c #1864d8",
+    "* c #6bb6ff",
     "= c #ffffff",
     "                                ",
-    "        ................        ",
-    "       .$$$$$$$$$$$$$$$$.       ",
-    "      .$##############$$#.      ",
-    "     .$################$$#.     ",
-    "    .$$$$$$$$$$$$$$$$$$$$$$.    ",
-    "    .$#########..#########+.    ",
-    "    .$#########..#########+.    ",
-    "    .$#########..#########+.    ",
-    "    .$#########..#########+.    ",
-    "    .$####################+.    ",
-    "    .$####################+.    ",
-    "    .$####################+.    ",
-    "    .$############%%%%%%%%%.    ",
-    "    .$###########%=========%    ",
-    "    .$##########%=***&&&***=%   ",
-    "    .$##########%=**&&&&&**=%   ",
-    "    .$##########%=***&&&***=%   ",
-    "    .$##########%=***&&&***=%   ",
-    "    .$##########%=*&&&&&&&*=%   ",
-    "    .$##########%=&&&&&&&&&=%   ",
-    "    .$##########%=**&&&&&**=%   ",
-    "    .+++++++++++%=***&&&***=%   ",
-    "     ............%=***&***=%    ",
-    "                 %=*******=%    ",
-    "                  %=======%     ",
-    "                   %%%%%%%      ",
-    "                                ",
+    "     ....................       ",
+    "    .$$$$$$$$$$$$$$$$$$#+.      ",
+    "   .$##################$#+.     ",
+    "  .$$$$$$$$$$$$$$$$$$$$$$$+.    ",
+    "  .$##########..##########+.    ",
+    "  .$##########..##########+.    ",
+    "  .$##########..##########+.    ",
+    "  .$##########..##########+.    ",
+    "  .$######################+.    ",
+    "  .$######################+.    ",
+    "  .$######################+.    ",
+    "  .$#############========++.    ",
+    "  .$############=%%%%%%%%=+.    ",
+    "  .$############=%&&**&&%=      ",
+    "  .$############=%&&**&&%=      ",
+    "  .$############=%&&**&&%=      ",
+    "  .$#########====%&&**&&%====   ",
+    "  .$########=%%%%%&&**&&%%%%%=  ",
+    "  .$########=%&&&&&&&&&&&&&&%=  ",
+    "  .$#########=%&&********&&%=   ",
+    "  .+++++++++++%&&&&&&&&&&&&%=   ",
+    "   ............=%&&&&&&&&&%=    ",
+    "                =%&&&&&&&%=     ",
+    "                 =%&&&&&%=      ",
+    "                  =%&&&%=       ",
+    "                   =%%%=        ",
+    "                    ===         ",
     "                                ",
     "                                ",
     "                                ",
@@ -243,7 +242,7 @@ static void finish_child_process(int status) {
         char msg[160];
         snprintf(msg, sizeof(msg), "\n=== Installation failed (exit status %d). ===\n", exit_code);
         append_log(msg);
-        set_status("Installation failed — inspect log output above.");
+        set_status("Installation failed - inspect log output above.");
         XtSetSensitive(g_inst.btn_install_launch, True);
         XtSetSensitive(g_inst.btn_install_only, True);
         XmString cancel_xs = XmStringCreateLocalized("Close");
@@ -479,10 +478,10 @@ int main(int argc, char **argv) {
         &g_inst.app_ctx, "CkPkgInstall", NULL, 0, &argc, argv, NULL,
         XmNtitle, win_title,
         XmNiconName, g_inst.app_label,
-        XmNminWidth, 520,
-        XmNminHeight, 380,
-        XmNwidth, 580,
-        XmNheight, 420,
+        XmNminWidth, 640,
+        XmNminHeight, 390,
+        XmNwidth, 690,
+        XmNheight, 430,
         NULL
     );
     g_inst.dpy = XtDisplay(g_inst.toplevel);
@@ -545,12 +544,12 @@ int main(int argc, char **argv) {
         NULL
     );
 
-    char hdr_buf[512];
+    char hdr_buf[768];
     if (g_inst.info.available) {
         snprintf(
             hdr_buf, sizeof(hdr_buf),
             "%s is not currently installed on this system.\n"
-            "Click \"Install & Launch\" to download and install it from your system repository.",
+            "Click \"Install & Launch\" to install it from your system repository.",
             g_inst.app_label
         );
     } else {
@@ -620,7 +619,7 @@ int main(int argc, char **argv) {
     );
     XmString ready_xs = XmStringCreateLocalized(
         g_inst.info.available
-            ? "Ready — authentication handled via Polkit (ck-polkit-agent)."
+            ? "Ready - authentication handled via Polkit (ck-polkit-agent)."
             : "Package unavailable in configured repositories."
     );
     g_inst.status_lbl = XtVaCreateManagedWidget(

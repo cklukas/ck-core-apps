@@ -71,3 +71,14 @@ make -j6 ck-browser \
 | `CC` / `CXX` | C and C++20 compilers | `cc` / `c++` |
 
 Use at most six parallel jobs (`-j6`) on shared development hosts.
+
+## Installing toolbar icons
+
+Programs started from the build tree (including out-of-tree `BUILD_DIR=...` builds) locate `data/icons/toolbar/<size>/` automatically. For installed deployments, install or remove the 25 four-size CDE 16-color toolbar icon sets (`16x16`, `24x24`, `32x32`, `48x48`) with:
+
+```sh
+make install-toolbar-icons PREFIX=/usr/local DESTDIR=""
+make uninstall-toolbar-icons PREFIX=/usr/local DESTDIR=""
+```
+
+To modify or regenerate toolbar artwork, edit `data/icons/toolbar/scalable/generate-toolbar-icons.py` and run `python3 data/icons/toolbar/scalable/generate-toolbar-icons.py data/icons/toolbar` (requires `rsvg-convert` and Python `Pillow`).

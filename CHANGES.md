@@ -2,6 +2,18 @@
 
 ## 2026-11-19
 
+- Ship and integrate the 25-icon CDE 16-color toolbar icon set across
+  `16x16`, `24x24`, `32x32`, and `48x48` (`data/icons/toolbar/`,
+  `data/icons/toolbar/scalable/generate-toolbar-icons.py`,
+  `src/shared/toolbar_icons.c`, `src/ck-pdf/ck-pdf.c`, `Makefile`,
+  `docs/build.md`):
+  - Preserve hard pixel edges (`CAIRO_FILTER_NEAREST` for integer scales),
+    embed out-of-tree `CK_TOOLBAR_ICON_BUILD_SRC_DIR` lookup alongside
+    `make install-toolbar-icons` / `make uninstall-toolbar-icons`
+    (`$(DESTDIR)$(PREFIX)/share/ck-core/icons/toolbar/<size>/`), and compact
+    toolbar button margins and `ck-pdf` search/page fields so all 11 PDF
+    toolbar icons (including yellow `find-previous` / `find-next` triangles)
+    fit cleanly on a single row.
 - Add DPI-aware RGBA toolbar icon loading (`src/shared/toolbar_icons.{h,c}`,
   `data/icons/toolbar/{16x16,24x24,32x32,48x48}/`), resizable `XmPaned`
   outline sidebar in **`ck-pdf`**, and scrolled tab-overflow menus

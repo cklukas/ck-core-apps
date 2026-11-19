@@ -1392,9 +1392,10 @@ static void build_ui(CkPdfApp *p)
     XtVaSetValues(tbar,
                   XmNorientation, XmHORIZONTAL,
                   XmNpacking, XmPACK_TIGHT,
-                  XmNspacing, 4,
-                  XmNmarginWidth, 6,
-                  XmNmarginHeight, 3,
+                  XmNadjustLast, False,
+                  XmNspacing, 2,
+                  XmNmarginWidth, 4,
+                  XmNmarginHeight, 2,
                   NULL);
     add_tool_btn(tbar, "tbOpen", "Open", "document-open", "Open PDF Document (Ctrl+O)", on_cmd_open, p);
     add_tool_btn(tbar, "tbPrint", "Print", "document-print", "Print Document (Ctrl+P)", on_cmd_print, p);
@@ -1402,7 +1403,7 @@ static void build_ui(CkPdfApp *p)
     add_tool_btn(tbar, "tbPrev", "<", "go-previous", "Previous Page (PgUp)", on_cmd_prev_page, p);
 
     p->page_field = XtVaCreateManagedWidget("pageField", xmTextFieldWidgetClass, tbar,
-                                            XmNcolumns, 4, XmNvalue, "0", NULL);
+                                            XmNcolumns, 3, XmNvalue, "0", NULL);
     XtAddCallback(p->page_field, XmNactivateCallback, on_page_entry_activate, p);
 
     XmString stot = XmStringCreateLocalized("/ 0");
@@ -1421,7 +1422,7 @@ static void build_ui(CkPdfApp *p)
     XmStringFree(sfind);
 
     p->search_field = XtVaCreateManagedWidget("searchField", xmTextFieldWidgetClass, tbar,
-                                              XmNcolumns, 14, NULL);
+                                              XmNcolumns, 9, NULL);
     XtAddCallback(p->search_field, XmNactivateCallback, on_search_activate, p);
     add_tool_btn(tbar, "tbFindPrev", "<", "find-previous", "Find Previous Match (Shift+F3)", on_cmd_find_prev, p);
     add_tool_btn(tbar, "tbFindNext", ">", "find-next", "Find Next Match (F3)", on_cmd_find_next, p);

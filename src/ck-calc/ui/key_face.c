@@ -25,6 +25,7 @@
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <Xm/Appearance.h>
 #include <Xm/PushB.h>
 
 /* Face markup: plain text, {^raised}, {_lowered} and the named signs below.
@@ -457,17 +458,74 @@ static FaceEntry *entry_for(Widget button, Boolean create)
     return entry;
 }
 
+static const char *utf8_for_label(const char *label)
+{
+    static const struct {
+        const char *plain;
+        const char *utf8;
+    } k_utf8[] = {
+        { "*",     "\xC3\x97" },               /* × */
+        { "/",     "\xC3\xB7" },               /* ÷ */
+        { "-",     "\xE2\x88\x92" },           /* − */
+        { "+/-",   "\xC2\xB1" },               /* ± */
+        { "x^2",   "x\xC2\xB2" },              /* x² */
+        { "x^3",   "x\xC2\xB3" },              /* x³ */
+        { "x^y",   "x\xCA\xB8" },              /* xʸ */
+        { "e^x",   "e\xCB\xA3" },              /* eˣ */
+        { "10^x",  "10\xCB\xA3" },             /* 10ˣ */
+        { "2^x",   "2\xCB\xA3" },              /* 2ˣ */
+        { "sqrt",  "\xE2\x88\x9Ax" },          /* √x */
+        { "cbrt",  "\xE2\x88\x9Bx" },          /* ∛x */
+        { "x^1/y", "\xCA\xB8\xE2\x88\x9Ax" },  /* ʸ√x */
+        { "log10", "log\xE2\x82\x81\xE2\x82\x80" }, /* log₁₀ */
+        { "log2",  "log\xE2\x82\x82" },        /* log₂ */
+        { "asin",  "sin\xE2\x81\xBB\xC2\xB9" },/* sin⁻¹ */
+        { "acos",  "cos\xE2\x81\xBB\xC2\xB9" },/* cos⁻¹ */
+        { "atan",  "tan\xE2\x81\xBB\xC2\xB9" },/* tan⁻¹ */
+        { "asinh", "sinh\xE2\x81\xBB\xC2\xB9" },
+        { "acosh", "cosh\xE2\x81\xBB\xC2\xB9" },
+        { "atanh", "tanh\xE2\x81\xBB\xC2\xB9" },
+        { "pi",    "\xCF\x80" },               /* π */
+        { "Bksp",  "\xE2\x86\x90" },           /* ← */
+    };
+    for (size_t i = 0; i < sizeof(k_utf8) / sizeof(k_utf8[0]); ++i) {
+        if (strcmp(label, k_utf8[i].plain) == 0)
+            return k_utf8[i].utf8;
+    }
+    return label;
+}
+
 void key_face_set(Widget button, const char *label)
 {
     if (!button || !label) return;
 
-    /* The text label is always set: it is the fallback, and what the key is called. */
-    XmString text = XmStringCreateLocalized((char *)label);
-    XtVaSetValues(button, XmNlabelString, text, XmNlabelType, XmSTRING, NULL);
-    XmStringFree(text);
-
     FaceEntry *entry = entry_for(button, False);
     if (entry) release_pixmaps(entry);
+
+    XmAppearanceProfile prof = XmAPPEARANCE_CLASSIC;
+    (void)XmGetAppearanceProfile(XtDisplay(button), &prof);
+    if (prof == XmAPPEARANCE_MODERN_LIGHT || prof == XmAPPEARANCE_MODERN_DARK) {
+        const char *u = utf8_for_label(label);
+        XmString text = XmStringCreateLocalized((char *)u);
+        XtVaSetValues(button,
+                      XmNlabelPixmap, XmUNSPECIFIED_PIXMAP,
+                      XmNarmPixmap,   XmUNSPECIFIED_PIXMAP,
+                      XmNlabelString, text,
+                      XmNlabelType,   XmSTRING,
+                      NULL);
+        XmStringFree(text);
+        return;
+    }
+
+    /* The text label is always set: it is the fallback, and what the key is called. */
+    XmString text = XmStringCreateLocalized((char *)label);
+    XtVaSetValues(button,
+                  XmNlabelPixmap, XmUNSPECIFIED_PIXMAP,
+                  XmNarmPixmap,   XmUNSPECIFIED_PIXMAP,
+                  XmNlabelString, text,
+                  XmNlabelType,   XmSTRING,
+                  NULL);
+    XmStringFree(text);
 
     const char *face = face_for_label(label);
     Run runs[MAX_RUNS];

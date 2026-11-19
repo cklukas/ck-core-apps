@@ -1,5 +1,6 @@
 #include "keypad_layout.h"
 
+#include <Xm/Appearance.h>
 #include <Xm/Form.h>
 #include <Xm/PushB.h>
 #include <Xm/Xm.h>
@@ -80,14 +81,19 @@ static Widget create_key_button(Widget parent, const char *name, const char *lab
 static void ensure_scientific_font(AppState *app)
 {
     if (!app || app->sci_font_list) return;
+    Display *dpy = app->shell ? XtDisplay(app->shell) : NULL;
+    if (!dpy) return;
+    XmAppearanceProfile prof = XmAPPEARANCE_CLASSIC;
+    (void)XmGetAppearanceProfile(dpy, &prof);
+    if (prof == XmAPPEARANCE_MODERN_LIGHT || prof == XmAPPEARANCE_MODERN_DARK)
+        return;
+
     Widget ref = app->btn_back ? app->btn_back : app->display_label;
     if (!ref) return;
 
     XmFontList font_list = NULL;
     XtVaGetValues(ref, XmNfontList, &font_list, NULL);
     if (!font_list) return;
-    Display *dpy = app->shell ? XtDisplay(app->shell) : NULL;
-    if (!dpy) return;
 
     XmFontContext ctx = NULL;
     if (!XmFontListInitFontContext(&ctx, font_list)) return;
@@ -244,23 +250,44 @@ static void apply_palette_accents(AppState *app)
 {
     /* Operators take the color of the active window frame, the editing keys
      * above the digits that of an inactive one, as the palette defines them. */
+    if (!app || !app->shell) return;
+    XmAppearanceProfile prof = XmAPPEARANCE_CLASSIC;
+    (void)XmGetAppearanceProfile(XtDisplay(app->shell), &prof);
+    if (prof == XmAPPEARANCE_HIGH_CONTRAST) return;
+
     int set_count = cde_palette_set_count(&app->palette);
     Boolean have_active   = (app->palette.active   >= 0 && app->palette.active   < set_count);
     Boolean have_inactive = (app->palette.inactive >= 0 && app->palette.inactive < set_count);
     if (!app->palette_ok || !have_active || !have_inactive) return;
 
-    Pixel op_bg = app->palette.set[app->palette.active].bg.pixel;
-    Pixel op_fg = app->palette.set[app->palette.active].fg.pixel;
-    Pixel top_bg = app->palette.set[app->palette.inactive].bg.pixel;
-    Pixel top_fg = app->palette.set[app->palette.inactive].fg.pixel;
+    const CdeColorSet *act_cs = &app->palette.set[app->palette.active];
+    const CdeColorSet *ina_cs = &app->palette.set[app->palette.inactive];
 
     Widget ops[] = { app->btn_div, app->btn_mul, app->btn_minus, app->btn_plus, app->btn_eq };
     for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); ++i) {
-        if (ops[i]) XtVaSetValues(ops[i], XmNbackground, op_bg, XmNforeground, op_fg, NULL);
+        if (ops[i]) {
+            XtVaSetValues(ops[i],
+                          XmNbackground,        act_cs->bg.pixel,
+                          XmNforeground,        act_cs->fg.pixel,
+                          XmNtopShadowColor,    act_cs->ts.pixel,
+                          XmNbottomShadowColor, act_cs->bs.pixel,
+                          XmNselectColor,       act_cs->sc.pixel,
+                          XmNarmColor,          act_cs->sc.pixel,
+                          NULL);
+        }
     }
     Widget accents[] = { app->btn_back, app->btn_ac, app->btn_percent };
     for (size_t i = 0; i < sizeof(accents) / sizeof(accents[0]); ++i) {
-        if (accents[i]) XtVaSetValues(accents[i], XmNbackground, top_bg, XmNforeground, top_fg, NULL);
+        if (accents[i]) {
+            XtVaSetValues(accents[i],
+                          XmNbackground,        ina_cs->bg.pixel,
+                          XmNforeground,        ina_cs->fg.pixel,
+                          XmNtopShadowColor,    ina_cs->ts.pixel,
+                          XmNbottomShadowColor, ina_cs->bs.pixel,
+                          XmNselectColor,       ina_cs->sc.pixel,
+                          XmNarmColor,          ina_cs->sc.pixel,
+                          NULL);
+        }
     }
 }
 

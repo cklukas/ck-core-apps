@@ -2,6 +2,22 @@
 
 ## 2026-11-19
 
+- Update **`ck-calc`** live CDE color-palette, CK Core Motif appearance-profile,
+  and DPI synchronization (`src/ck-calc/ck-calc.c`,
+  `src/ck-calc/calc_faces.h`, `src/ck-calc/calc_faces.c`,
+  `src/ck-calc/calc_display.h`, `src/ck-calc/calc_display.c`,
+  `docs/tools/ck-calc.md`):
+  - Re-query `XmColorObj` palette slots, `XmGetAppearanceProfile`, and active
+    display DPI live on `PropertyNotify` (`RESOURCE_MANAGER` and
+    `CUSTOMIZE_DATA` `SDT Pixel Set`) so open calculator windows switch cleanly
+    between Classic CDE 3D bevels, Modern Motif flat/rounded light & dark
+    profiles, and High Contrast without restarting.
+  - Render crisp Cairo/Pango anti-aliased mathematical key-face glyphs (`÷`,
+    `×`, `−`, `±`, superscripts, radicals, trigonometric inverses) and display
+    readouts on transparent surfaces over harmonized modern digit, utility, and
+    accent operator key roles, eliminating mismatched bitmap-pixmap rectangles
+    across light, dark, and HiDPI scales while preserving classic bitmap faces
+    in Classic CDE mode.
 - Add **`ck-video`** Windows 95-style FFmpeg multimedia video player with
   100% edge-to-edge center-cropped live desktop icons and on-demand HD–4K
   seamless Plasma demo generation with formula-driven atmospheric audio

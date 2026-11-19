@@ -21,6 +21,10 @@
 typedef struct {
     KeyFaceFontSet fonts;
     Boolean        notation;     /* the four fonts are there: draw mathematical notation */
+    Boolean        use_rt;       /* Xft/renderTable mode (Modern Motif profiles) */
+    XmRenderTable  rt;
+    int            rt_height;
+    int            rt_ascent;
     XFontStruct   *plain;        /* otherwise everything is set in this font */
 } CanvasFonts;
 
@@ -34,6 +38,22 @@ static CanvasFonts canvas_fonts(AppState *app)
     if (f.notation) {
         f.plain = f.fonts.base;
         return f;
+    }
+    /* Check if the reference widget uses a Motif Xft RenderTable (Modern mode) */
+    if (g_font_reference) {
+        XmRenderTable rt = NULL;
+        XtVaGetValues(g_font_reference, XmNrenderTable, &rt, NULL);
+        if (rt != NULL) {
+            int h = 0, asc = 0, desc = 0;
+            XmRenderTableGetDefaultFontExtents(rt, &h, &asc, &desc);
+            if (h > 8) {
+                f.use_rt = True;
+                f.rt = rt;
+                f.rt_height = h;
+                f.rt_ascent = (asc > 0) ? asc : (h * 4 / 5);
+                return f;
+            }
+        }
     }
     /* no notation: the first font of the reference label, or the server's default */
     static XFontStruct *fallback = NULL;
@@ -118,7 +138,8 @@ static const char *shown_text(const AppState *app)
 
 static int line_height(const CanvasFonts *f)
 {
-    return f->plain->ascent + f->plain->descent;
+    if (f->use_rt) return f->rt_height;
+    return f->plain ? (f->plain->ascent + f->plain->descent) : 16;
 }
 
 /* The top of the value line: below the line of indicators. */
@@ -169,18 +190,54 @@ static void expose(Widget w, XtPointer client_data, XtPointer call_data)
     Display *dpy = XtDisplay(w);
     Window win = XtWindow(w);
     CanvasFonts f = canvas_fonts(app);
-    if (!f.plain) return;
+    if (!f.plain && !f.use_rt) return;
 
-    static Drawn drawn[MAX_DISPLAY_LEN + 16];
-    static int xs[MAX_DISPLAY_LEN + 17];
     Dimension width = 0, height = 0;
     Pixel fg = 0, bg = 0;
     XtVaGetValues(w, XmNwidth, &width, XmNheight, &height, XmNforeground, &fg, XmNbackground, &bg, NULL);
     int avail = (int)width - 2 * CANVAS_MARGIN_X;
+    if (avail < 4) return;
 
     XClearWindow(dpy, win);
     GC gc = XCreateGC(dpy, win, 0, NULL);
     XSetForeground(dpy, gc, fg);
+
+    if (f.use_rt) {
+        int status_w = 0;
+        XRectangle full_clip = { CANVAS_MARGIN_X, 0, (unsigned short)avail, height };
+        if (app->status_text[0]) {
+            XmString sx = XmStringCreateLocalized(app->status_text);
+            Dimension sw = 0, sh = 0;
+            XmStringExtent(f.rt, sx, &sw, &sh);
+            XmStringDraw(dpy, win, f.rt, sx, gc,
+                         CANVAS_MARGIN_X, CANVAS_MARGIN_Y, sw + 4,
+                         XmALIGNMENT_BEGINNING, XmSTRING_DIRECTION_L_TO_R, &full_clip);
+            XmStringFree(sx);
+            status_w = (int)sw + 12;
+        }
+        if (app->info_text[0] && avail - status_w > 4) {
+            XmString ix = XmStringCreateLocalized(app->info_text);
+            XRectangle iclip = { (short)(CANVAS_MARGIN_X + status_w), 0,
+                                 (unsigned short)(avail - status_w), height };
+            XmStringDraw(dpy, win, f.rt, ix, gc,
+                         CANVAS_MARGIN_X + status_w, CANVAS_MARGIN_Y,
+                         (Dimension)(avail - status_w),
+                         XmALIGNMENT_END, XmSTRING_DIRECTION_L_TO_R, &iclip);
+            XmStringFree(ix);
+        }
+        const char *text = shown_text(app);
+        int top = value_top(&f);
+        XmString vx = XmStringCreateLocalized((char *)text);
+        XmStringDraw(dpy, win, f.rt, vx, gc,
+                     CANVAS_MARGIN_X, top, (Dimension)avail,
+                     XmALIGNMENT_END, XmSTRING_DIRECTION_L_TO_R, &full_clip);
+        XmStringFree(vx);
+        XFreeGC(dpy, gc);
+        return;
+    }
+
+    static Drawn drawn[MAX_DISPLAY_LEN + 16];
+    static int xs[MAX_DISPLAY_LEN + 17];
 
     /* The upper line: indicators at the left, what led to the value at the right. */
     int status_w = 0;
@@ -230,7 +287,12 @@ static void input(Widget w, XtPointer client_data, XtPointer call_data)
     if (!app || !cbs || !cbs->event || cbs->event->type != ButtonPress) return;
     if (cbs->event->xbutton.button != Button1 || app->notice_text[0]) return;
     CanvasFonts f = canvas_fonts(app);
-    if (!f.plain || cbs->event->xbutton.y < value_top(&f)) return;
+    if (cbs->event->xbutton.y < value_top(&f)) return;
+    if (f.use_rt) {
+        ck_calc_display_clicked(app, (int)strlen(app->display));
+        return;
+    }
+    if (!f.plain) return;
     static Drawn drawn[MAX_DISPLAY_LEN + 16];
     static int xs[MAX_DISPLAY_LEN + 17];
     size_t len = layout(app, &f, app->display, drawn, xs);
@@ -249,6 +311,16 @@ static void input(Widget w, XtPointer client_data, XtPointer call_data)
     ck_calc_display_clicked(app, best);
 }
 
+void display_canvas_sync_metrics(AppState *app)
+{
+    if (!app || !app->display_label) return;
+    CanvasFonts f = canvas_fonts(app);
+    int line = (f.plain || f.use_rt) ? line_height(&f) : 16;
+    XtVaSetValues(app->display_label,
+                  XmNheight, (Dimension)(2 * line + 2 + 2 * CANVAS_MARGIN_Y),
+                  NULL);
+}
+
 Widget display_canvas_create(AppState *app, Widget parent, Widget font_reference)
 {
     g_font_reference = font_reference;
@@ -256,9 +328,7 @@ Widget display_canvas_create(AppState *app, Widget parent, Widget font_reference
                                      XmNtraversalOn, False, NULL);
     app->display_label = canvas;
     /* two lines of the interface font and the air around them */
-    CanvasFonts f = canvas_fonts(app);
-    int line = f.plain ? line_height(&f) : 16;
-    XtVaSetValues(canvas, XmNheight, (Dimension)(2 * line + 2 + 2 * CANVAS_MARGIN_Y), NULL);
+    display_canvas_sync_metrics(app);
     XtAddCallback(canvas, XmNexposeCallback, expose, app);
     XtAddCallback(canvas, XmNinputCallback, input, app);
     XtManageChild(canvas);

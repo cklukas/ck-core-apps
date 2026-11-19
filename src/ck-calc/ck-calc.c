@@ -35,6 +35,7 @@
 #include <Xm/Frame.h>
 #include <Xm/Label.h>
 #include <Xm/PushB.h>
+#include <Xm/Appearance.h>
 #include <Xm/RowColumn.h>
 #include <Xm/Notebook.h>
 #include <Xm/CascadeB.h>
@@ -1459,6 +1460,77 @@ static void build_ui(AppState *app)
  * main
  * ------------------------------------------------------------------------- */
 
+static XmAppearanceProfile s_calc_last_prof = XmAPPEARANCE_CLASSIC;
+static XmAppearanceDensity s_calc_last_dens = XmAPPEARANCE_DENSITY_COMFORTABLE;
+static Pixel s_calc_last_bg = 0;
+static Dimension s_calc_last_sp = 0;
+static Boolean s_calc_theme_baseline_set = False;
+static Boolean s_calc_sync_pending = False;
+
+static void ck_calc_live_theme_sync_timeout(XtPointer client_data, XtIntervalId *id)
+{
+    (void)id;
+    AppState *app = (AppState *)client_data;
+    s_calc_sync_pending = False;
+    if (!app || !app->shell || !XtIsRealized(app->shell)) return;
+
+    Display *dpy = XtDisplay(app->shell);
+    Colormap cmap = DefaultColormapOfScreen(XtScreen(app->shell));
+    app->palette_ok = cde_palette_read(dpy, DefaultScreen(dpy), cmap, &app->palette);
+
+    ck_calc_cleanup_scientific_font(app);
+    key_face_cleanup();
+    app->key_height = 0;
+    app->second_shadow_cached = False;
+    app->second_color_cached = False;
+
+    display_canvas_sync_metrics(app);
+    ck_calc_rebuild_keypad(app);
+    ck_calc_window_fit(app, true);
+    display_canvas_redraw(app);
+}
+
+static void ck_calc_live_theme_expose_cb(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)call_data;
+    AppState *app = (AppState *)client_data;
+    if (!app || !app->shell || !app->main_form) return;
+
+    Display *dpy = XtDisplay(app->shell);
+    XmAppearanceProfile prof = XmAPPEARANCE_CLASSIC;
+    XmAppearanceDensity dens = XmAPPEARANCE_DENSITY_COMFORTABLE;
+    Dimension sp = 0;
+    Pixel cur_bg = 0;
+
+    (void)XmGetAppearanceProfile(dpy, &prof);
+    (void)XmGetAppearanceDensity(dpy, &dens);
+    (void)XmGetAppearanceSpacing(dpy, XmAPPEARANCE_SPACING_MEDIUM, &sp);
+    XtVaGetValues(app->main_form, XmNbackground, &cur_bg, NULL);
+
+    if (!s_calc_theme_baseline_set) {
+        s_calc_last_prof = prof;
+        s_calc_last_dens = dens;
+        s_calc_last_bg = cur_bg;
+        s_calc_last_sp = sp;
+        s_calc_theme_baseline_set = True;
+        return;
+    }
+
+    if (prof != s_calc_last_prof || dens != s_calc_last_dens ||
+        cur_bg != s_calc_last_bg || sp != s_calc_last_sp) {
+        s_calc_last_prof = prof;
+        s_calc_last_dens = dens;
+        s_calc_last_bg = cur_bg;
+        s_calc_last_sp = sp;
+        if (!s_calc_sync_pending) {
+            s_calc_sync_pending = True;
+            XtAppAddTimeOut(app->app_context, 15,
+                            ck_calc_live_theme_sync_timeout, (XtPointer)app);
+        }
+    }
+}
+
 int main(int argc, char *argv[])
 {
     AppState app;
@@ -1564,6 +1636,11 @@ int main(int argc, char *argv[])
     XmAddWMProtocolCallback(app.shell, wm_save,   menu_handlers_cb_wm_save, (XtPointer)&app);
     XmActivateWMProtocol(app.shell, wm_delete);
     XmActivateWMProtocol(app.shell, wm_save);
+
+    if (app.display_label) {
+        XtAddCallback(app.display_label, XmNexposeCallback,
+                      ck_calc_live_theme_expose_cb, (XtPointer)&app);
+    }
 
     XtAppMainLoop(app.app_context);
 

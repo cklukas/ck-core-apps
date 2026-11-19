@@ -22,6 +22,9 @@ Widget display_canvas_create(AppState *app, Widget parent, Widget font_reference
 /* The text, the caret or the notice changed. */
 void display_canvas_redraw(AppState *app);
 
+/* Recompute display height when font/theme/DPI changes. */
+void display_canvas_sync_metrics(AppState *app);
+
 /* Implemented by the application: the user clicked into the text; `index`
  * is the character position nearest to the click. */
 void ck_calc_display_clicked(AppState *app, int index);

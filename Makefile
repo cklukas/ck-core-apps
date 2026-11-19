@@ -71,6 +71,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-polkit-agent \
             $(BIN_DIR)/ck-view \
             $(BIN_DIR)/ck-pdf \
+            $(BIN_DIR)/ck-magnifier \
             $(BIN_DIR)/ck-eyes \
             $(BIN_DIR)/ck-coins \
             $(BIN_DIR)/ck-browser \
@@ -78,7 +79,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-mines \
             $(BIN_DIR)/ck-plasma-1
 
-.PHONY: all clean install-toolbar-icons uninstall-toolbar-icons check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-launch ck-polkit-agent ck-view ck-pdf ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean install-toolbar-icons uninstall-toolbar-icons check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -199,6 +200,7 @@ ck-launch: $(BIN_DIR)/ck-launch
 ck-polkit-agent: $(BIN_DIR)/ck-polkit-agent
 ck-view: $(BIN_DIR)/ck-view
 ck-pdf: $(BIN_DIR)/ck-pdf
+ck-magnifier: $(BIN_DIR)/ck-magnifier
 ck-browser: $(BIN_DIR)/ck-browser
 ck-eyes: $(BIN_DIR)/ck-eyes
 ck-coins: $(BIN_DIR)/ck-coins
@@ -378,6 +380,11 @@ $(BIN_DIR)/ck-launch: src/ck-launch/ck-launch.c src/ck-launch/ck-launch-index.c 
 # ck-polkit-agent
 $(BIN_DIR)/ck-polkit-agent: src/ck-polkit-agent/ck-polkit-agent.c src/ck-polkit-agent/ck-polkit-agent-core.c src/ck-polkit-agent/ck-polkit-agent.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(DBUS_CFLAGS) src/ck-polkit-agent/ck-polkit-agent.c src/ck-polkit-agent/ck-polkit-agent-core.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) -ldl
+
+# ck-magnifier
+$(BIN_DIR)/ck-magnifier: src/ck-magnifier/ck-magnifier.c | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/ck-magnifier/ck-magnifier.c -o $@ $(CDE_LDFLAGS) -lXm -lXt -lXcomposite -lXfixes -lXext -lX11
+	cp -f $@ $(BUILD_DIR)/ck-magnifier
 
 # ck-eyes
 $(BIN_DIR)/ck-eyes: src/ck-eyes/ck-eyes.c src/shared/session_utils.c src/shared/session_utils.h | $(BIN_DIR)

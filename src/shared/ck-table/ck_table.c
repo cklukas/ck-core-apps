@@ -4,12 +4,14 @@
 #include <X11/Intrinsic.h>
 #include <X11/StringDefs.h>
 #include <Xm/ArrowBG.h>
+#include <Xm/Accessible.h>
 #include <Xm/Frame.h>
 #include <Xm/Form.h>
 #include <Xm/LabelG.h>
 #include <Xm/PushBG.h>
 #include <Xm/ScrolledW.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -18,6 +20,21 @@
 
 #define CK_TABLE_VIRTUAL_DEFAULT_ROWS 32
 #define CK_TABLE_VIRTUAL_DEFAULT_ROW_HEIGHT 24
+#define CK_TABLE_MAX_A11Y_ROWS 96
+
+typedef struct CkTableA11yCell {
+    CkTable *table;
+    int row_index;
+    int col_index;
+    XmAccessibleId cell_id;
+} CkTableA11yCell;
+
+typedef struct CkTableA11yRow {
+    CkTable *table;
+    int row_index;
+    XmAccessibleId row_id;
+    CkTableA11yCell *cells;
+} CkTableA11yRow;
 
 typedef struct {
     Widget row_form;
@@ -65,7 +82,18 @@ struct CkTable {
 
     CkTableVirtualSelectFn select_callback;
     void *select_context;
+
+    char *table_name;
+    int standard_selected_row;
+    XmAccessibility *a11y;
+    XmAccessibleId a11y_table_id;
+    CkTableA11yRow *a11y_rows;
+    int a11y_row_count;
+    int a11y_row_cap;
 };
+
+static void ck_table_sync_a11y(CkTable *table);
+static void ck_table_teardown_a11y(CkTable *table);
 
 static XmString ck_table_make_string(const char *text)
 {
@@ -558,6 +586,512 @@ static TableColumnDef *ck_table_copy_columns(const TableColumnDef *columns, int 
     return copy;
 }
 
+static size_t ck_utf8_step(const unsigned char *p, size_t rem)
+{
+    if (!rem || *p < 0x80) return 1;
+    if (rem >= 2 && *p >= 0xc2 && *p <= 0xdf && (p[1] & 0xc0) == 0x80) return 2;
+    if (rem >= 3 && *p >= 0xe0 && *p <= 0xef &&
+        (p[1] & 0xc0) == 0x80 && (p[2] & 0xc0) == 0x80 &&
+        !(*p == 0xe0 && p[1] < 0xa0) && !(*p == 0xed && p[1] >= 0xa0)) return 3;
+    if (rem >= 4 && *p >= 0xf0 && *p <= 0xf4 &&
+        (p[1] & 0xc0) == 0x80 && (p[2] & 0xc0) == 0x80 && (p[3] & 0xc0) == 0x80 &&
+        !(*p == 0xf0 && p[1] < 0x90) && !(*p == 0xf4 && p[1] >= 0x90)) return 4;
+    return 1;
+}
+
+static char *ck_sanitize_utf8(const char *raw)
+{
+    const unsigned char *p = (const unsigned char *)(raw ? raw : "");
+    size_t rem = strlen((const char *)p);
+    char *out = XtMalloc((Cardinal)(rem * 3 + 1));
+    char *dst = out;
+    if (!out) return NULL;
+    while (rem > 0) {
+        size_t w = ck_utf8_step(p, rem);
+        if (w == 1 && *p >= 0x80) {
+            *dst++ = '?';
+        } else {
+            memcpy(dst, p, w);
+            dst += w;
+        }
+        p += w;
+        rem -= w;
+    }
+    *dst = '\0';
+    return out;
+}
+
+static int ck_utf8_scalar_count(const char *utf8)
+{
+    const unsigned char *p = (const unsigned char *)(utf8 ? utf8 : "");
+    size_t rem = strlen((const char *)p);
+    int count = 0;
+    while (rem > 0) {
+        size_t w = ck_utf8_step(p, rem);
+        p += w;
+        rem -= w;
+        ++count;
+    }
+    return count;
+}
+
+static char *ck_utf8_scalar_slice(const char *raw, int start, int end)
+{
+    char *clean = ck_sanitize_utf8(raw);
+    if (!clean) return NULL;
+    const unsigned char *p = (const unsigned char *)clean;
+    size_t rem = strlen(clean);
+    int idx = 0;
+    const unsigned char *s_ptr = NULL;
+    const unsigned char *e_ptr = NULL;
+    if (start < 0 || end < start) {
+        XtFree(clean);
+        return NULL;
+    }
+    while (rem > 0) {
+        if (idx == start) s_ptr = p;
+        if (idx == end) { e_ptr = p; break; }
+        size_t w = ck_utf8_step(p, rem);
+        p += w;
+        rem -= w;
+        ++idx;
+    }
+    if (idx == start) s_ptr = p;
+    if (idx == end) e_ptr = p;
+    if (!s_ptr || !e_ptr || end > idx) {
+        XtFree(clean);
+        return NULL;
+    }
+    size_t bytes = (size_t)(e_ptr - s_ptr);
+    char *res = XtMalloc((Cardinal)(bytes + 1));
+    if (res) {
+        memcpy(res, s_ptr, bytes);
+        res[bytes] = '\0';
+    }
+    XtFree(clean);
+    return res;
+}
+
+static int ck_table_projected_row_count(const CkTable *table)
+{
+    if (!table) return 0;
+    int total = 0;
+    if (table->mode == CK_TABLE_MODE_STANDARD && table->table_widget) {
+        total = table_widget_get_row_count(table->table_widget);
+    } else if (table->mode == CK_TABLE_MODE_VIRTUAL) {
+        int avail = table->row_count - table->row_start;
+        if (avail < 0) avail = 0;
+        int page = table->row_page_size > 0 ? table->row_page_size : CK_TABLE_VIRTUAL_DEFAULT_ROWS;
+        total = avail < page ? avail : page;
+    }
+    if (total > CK_TABLE_MAX_A11Y_ROWS) total = CK_TABLE_MAX_A11Y_ROWS;
+    return total < 0 ? 0 : total;
+}
+
+static int ck_table_entry_for_projected_row(const CkTable *table, int r)
+{
+    if (!table || r < 0) return -1;
+    if (table->mode == CK_TABLE_MODE_STANDARD) return r;
+    int ds_idx = table->row_start + r;
+    if (ds_idx < 0 || ds_idx >= table->row_count) return -1;
+    return table->row_order ? table->row_order[ds_idx] : ds_idx;
+}
+
+static void ck_table_format_cell(CkTable *table, int r, int col, char *buf, size_t len)
+{
+    if (!buf || len == 0) return;
+    buf[0] = '\0';
+    if (!table || col < 0 || col >= table->column_count) return;
+    if (table->mode == CK_TABLE_MODE_STANDARD && table->table_widget) {
+        TableRow *tr = table_widget_get_row_at(table->table_widget, r);
+        const char *v = tr ? table_row_get_cell_value(tr, col) : "";
+        snprintf(buf, len, "%s", v ? v : "");
+    } else if (table->mode == CK_TABLE_MODE_VIRTUAL) {
+        int entry = ck_table_entry_for_projected_row(table, r);
+        if (entry >= 0) {
+            char tmp[256] = {0};
+            const char *v = ck_table_virtual_get_text(table, entry, col, tmp, sizeof(tmp));
+            snprintf(buf, len, "%s", v ? v : "");
+        }
+    }
+}
+
+static void ck_table_format_row(CkTable *table, int r, char *buf, size_t len)
+{
+    if (!buf || len == 0) return;
+    buf[0] = '\0';
+    if (!table) return;
+    size_t used = 0;
+    for (int c = 0; c < table->column_count && used + 4 < len; ++c) {
+        char cell[256];
+        ck_table_format_cell(table, r, c, cell, sizeof(cell));
+        const char *hdr = (table->columns && table->columns[c].label) ? table->columns[c].label : "";
+        int n = snprintf(buf + used, len - used, "%s%s%s%s",
+                         c > 0 ? " | " : "",
+                         hdr, hdr[0] ? ": " : "", cell);
+        if (n > 0) {
+            used += (size_t)n;
+            if (used >= len) used = len - 1;
+        }
+    }
+}
+
+static Boolean ck_table_is_projected_row_selected(const CkTable *table, int r)
+{
+    if (!table || r < 0 || r >= table->a11y_row_count) return False;
+    if (table->mode == CK_TABLE_MODE_STANDARD) {
+        return table->standard_selected_row == r ? True : False;
+    }
+    int entry = ck_table_entry_for_projected_row(table, r);
+    return (entry >= 0 && entry == table->selected_entry_index) ? True : False;
+}
+
+static Boolean ck_table_select_projected_row(CkTable *table, int r, Boolean invoke_cb)
+{
+    if (!table || r < 0 || r >= table->a11y_row_count) return False;
+    if (table->mode == CK_TABLE_MODE_STANDARD) {
+        table->standard_selected_row = r;
+        return True;
+    }
+    int entry = ck_table_entry_for_projected_row(table, r);
+    if (entry < 0 || entry >= table->row_count) return False;
+    table->selected_entry_index = entry;
+    if (table->rows) {
+        for (int i = 0; i < table->rows_alloc; ++i) {
+            if (!table->rows[i].row_form || !XtIsManaged(table->rows[i].row_form)) continue;
+            Boolean is_sel = (table->rows[i].entry_index == entry);
+            ck_table_virtual_apply_row_selection(&table->rows[i], is_sel);
+        }
+    }
+    if (invoke_cb && table->select_callback) {
+        table->select_callback(table->select_context, entry);
+    }
+    return True;
+}
+
+static Boolean ck_a11y_table_query(XtPointer data, XmAccessibleInfo *info)
+{
+    CkTable *table = (CkTable *)data;
+    Widget w = ck_table_get_widget(table);
+    if (!table || !w) return False;
+    info->role = XmACCESSIBLE_TABLE;
+    info->name = ck_sanitize_utf8(table->table_name ? table->table_name : XtName(w));
+    if (!info->name) return False;
+    info->rows = table->a11y_row_count;
+    info->columns = table->column_count;
+    info->has_selection = True;
+    info->states = XmACCESSIBLE_STATE(8) | XmACCESSIBLE_STATE(24) | XmACCESSIBLE_STATE(30);
+    if (XtIsRealized(w) && XtIsManaged(w)) {
+        Position sx = 0, sy = 0;
+        Dimension ww = 0, hh = 0;
+        XtTranslateCoords(w, 0, 0, &sx, &sy);
+        XtVaGetValues(w, XmNwidth, &ww, XmNheight, &hh, NULL);
+        info->has_extents = True;
+        info->screen_x = sx;
+        info->screen_y = sy;
+        info->width = ww;
+        info->height = hh;
+        info->states |= XmACCESSIBLE_STATE(25);
+    }
+    return True;
+}
+
+static XmAccessibleId ck_a11y_table_cell(XtPointer data, int row, int col)
+{
+    CkTable *table = (CkTable *)data;
+    if (!table || row < 0 || row >= table->a11y_row_count ||
+        col < 0 || col >= table->column_count || !table->a11y_rows) {
+        return 0;
+    }
+    return table->a11y_rows[row].cells ? table->a11y_rows[row].cells[col].cell_id : 0;
+}
+
+static int ck_a11y_sel_count(XtPointer data)
+{
+    CkTable *table = (CkTable *)data;
+    if (!table) return 0;
+    for (int r = 0; r < table->a11y_row_count; ++r) {
+        if (ck_table_is_projected_row_selected(table, r)) return 1;
+    }
+    return 0;
+}
+
+static XmAccessibleId ck_a11y_sel_child(XtPointer data, int idx)
+{
+    CkTable *table = (CkTable *)data;
+    if (!table || idx != 0) return 0;
+    for (int r = 0; r < table->a11y_row_count; ++r) {
+        if (ck_table_is_projected_row_selected(table, r)) {
+            return table->a11y_rows[r].row_id;
+        }
+    }
+    return 0;
+}
+
+static Boolean ck_a11y_child_selected(XtPointer data, XmAccessibleId child_id)
+{
+    CkTable *table = (CkTable *)data;
+    if (!table) return False;
+    for (int r = 0; r < table->a11y_row_count; ++r) {
+        if (table->a11y_rows[r].row_id == child_id) {
+            return ck_table_is_projected_row_selected(table, r);
+        }
+    }
+    return False;
+}
+
+static Boolean ck_a11y_change_selection(XtPointer data,
+                                        XmAccessibleSelectionOperation op,
+                                        XmAccessibleId child_id)
+{
+    CkTable *table = (CkTable *)data;
+    if (!table) return False;
+    if (op == XmACCESSIBLE_CLEAR_SELECTION) {
+        if (table->mode == CK_TABLE_MODE_STANDARD) table->standard_selected_row = -1;
+        else table->selected_entry_index = -1;
+        return True;
+    }
+    if (op == XmACCESSIBLE_SELECT_ALL) {
+        if (table->a11y_row_count <= 0) return True;
+        return ck_table_select_projected_row(table, 0, False);
+    }
+    for (int r = 0; r < table->a11y_row_count; ++r) {
+        if (table->a11y_rows[r].row_id == child_id) {
+            if (op == XmACCESSIBLE_SELECT_CHILD) {
+                return ck_table_select_projected_row(table, r, False);
+            }
+            if (op == XmACCESSIBLE_DESELECT_CHILD) {
+                if (ck_table_is_projected_row_selected(table, r)) {
+                    if (table->mode == CK_TABLE_MODE_STANDARD) table->standard_selected_row = -1;
+                    else table->selected_entry_index = -1;
+                }
+                return True;
+            }
+        }
+    }
+    return False;
+}
+
+static Boolean ck_a11y_row_query(XtPointer data, XmAccessibleInfo *info)
+{
+    CkTableA11yRow *rn = (CkTableA11yRow *)data;
+    if (!rn || !rn->table || rn->row_index < 0 || rn->row_index >= rn->table->a11y_row_count)
+        return False;
+    char formatted[1024];
+    ck_table_format_row(rn->table, rn->row_index, formatted, sizeof(formatted));
+    info->role = XmACCESSIBLE_LIST_ITEM;
+    info->rows = info->columns = -1;
+    info->name = ck_sanitize_utf8(formatted);
+    if (!info->name) return False;
+    info->has_text = True;
+    info->text_length = ck_utf8_scalar_count(info->name);
+    info->action_count = 1;
+    info->states = XmACCESSIBLE_STATE(8) | XmACCESSIBLE_STATE(22) |
+                   XmACCESSIBLE_STATE(24) | XmACCESSIBLE_STATE(30) | XmACCESSIBLE_STATE(25);
+    if (ck_table_is_projected_row_selected(rn->table, rn->row_index)) {
+        info->states |= XmACCESSIBLE_STATE(23);
+    }
+    return True;
+}
+
+static char *ck_a11y_row_text(XtPointer data, int start, int end)
+{
+    CkTableA11yRow *rn = (CkTableA11yRow *)data;
+    if (!rn || !rn->table) return NULL;
+    char formatted[1024];
+    ck_table_format_row(rn->table, rn->row_index, formatted, sizeof(formatted));
+    return ck_utf8_scalar_slice(formatted, start, end);
+}
+
+static Boolean ck_a11y_row_action(XtPointer data, unsigned int action)
+{
+    CkTableA11yRow *rn = (CkTableA11yRow *)data;
+    if (!rn || !rn->table || action != 0) return False;
+    CkTable *table = rn->table;
+    if (!ck_table_select_projected_row(table, rn->row_index, True)) return False;
+    if (table->a11y && table->a11y_table_id) {
+        XmAccessibilityChanged(table->a11y, rn->row_id);
+        XmAccessibilityChanged(table->a11y, table->a11y_table_id);
+    }
+    return True;
+}
+
+static char *ck_a11y_action_name(XtPointer data, unsigned int action)
+{
+    (void)data;
+    return action == 0 ? XtNewString("select") : NULL;
+}
+
+static Boolean ck_a11y_cell_query(XtPointer data, XmAccessibleInfo *info)
+{
+    CkTableA11yCell *cn = (CkTableA11yCell *)data;
+    if (!cn || !cn->table || cn->row_index < 0 || cn->row_index >= cn->table->a11y_row_count ||
+        cn->col_index < 0 || cn->col_index >= cn->table->column_count)
+        return False;
+    char val[512], labeled[640];
+    ck_table_format_cell(cn->table, cn->row_index, cn->col_index, val, sizeof(val));
+    const char *hdr = (cn->table->columns && cn->table->columns[cn->col_index].label)
+                          ? cn->table->columns[cn->col_index].label : "";
+    snprintf(labeled, sizeof(labeled), "%s%s%s", hdr, hdr[0] ? ": " : "", val);
+    info->role = XmACCESSIBLE_TABLE_CELL;
+    info->rows = info->columns = -1;
+    info->name = ck_sanitize_utf8(labeled);
+    char *clean_val = ck_sanitize_utf8(val);
+    if (!info->name || !clean_val) {
+        XtFree(clean_val);
+        return False;
+    }
+    info->has_text = True;
+    info->text_length = ck_utf8_scalar_count(clean_val);
+    XtFree(clean_val);
+    info->action_count = 1;
+    info->states = XmACCESSIBLE_STATE(8) | XmACCESSIBLE_STATE(24) |
+                   XmACCESSIBLE_STATE(30) | XmACCESSIBLE_STATE(25);
+    if (ck_table_is_projected_row_selected(cn->table, cn->row_index)) {
+        info->states |= XmACCESSIBLE_STATE(23);
+    }
+    return True;
+}
+
+static char *ck_a11y_cell_text(XtPointer data, int start, int end)
+{
+    CkTableA11yCell *cn = (CkTableA11yCell *)data;
+    if (!cn || !cn->table) return NULL;
+    char val[512];
+    ck_table_format_cell(cn->table, cn->row_index, cn->col_index, val, sizeof(val));
+    return ck_utf8_scalar_slice(val, start, end);
+}
+
+static Boolean ck_a11y_cell_action(XtPointer data, unsigned int action)
+{
+    CkTableA11yCell *cn = (CkTableA11yCell *)data;
+    if (!cn || !cn->table || action != 0) return False;
+    CkTable *table = cn->table;
+    if (!ck_table_select_projected_row(table, cn->row_index, True)) return False;
+    if (table->a11y && table->a11y_table_id) {
+        XmAccessibilityChanged(table->a11y, cn->cell_id);
+        XmAccessibilityChanged(table->a11y, table->a11y_table_id);
+    }
+    return True;
+}
+
+static void ck_table_a11y_map_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
+{
+    (void)w;
+    (void)cont;
+    if (!ev || (ev->type != MapNotify && ev->type != ConfigureNotify)) return;
+    CkTable *table = (CkTable *)client;
+    if (table && !table->a11y_table_id) {
+        ck_table_sync_a11y(table);
+    }
+}
+
+static void ck_table_sync_a11y(CkTable *table)
+{
+    if (!table) return;
+    Widget w = ck_table_get_widget(table);
+    if (!w) return;
+    if (!table->a11y) {
+        table->a11y = XmAccessibilityGetDefault(w);
+    }
+    if (!table->a11y) return;
+    if (!table->a11y_table_id) {
+        XmAccessibleId parent_id = XmAccessibilityWidget(table->a11y, w);
+        if (!parent_id) return;
+        XmAccessibleProvider tp;
+        memset(&tp, 0, sizeof(tp));
+        tp.query = ck_a11y_table_query;
+        tp.cell = ck_a11y_table_cell;
+        tp.selection_count = ck_a11y_sel_count;
+        tp.selected_child = ck_a11y_sel_child;
+        tp.child_selected = ck_a11y_child_selected;
+        tp.change_selection = ck_a11y_change_selection;
+        table->a11y_table_id = XmAccessibilityAdd(table->a11y, parent_id, &tp, table);
+        if (!table->a11y_table_id) return;
+    }
+
+    int target_rows = ck_table_projected_row_count(table);
+    while (table->a11y_row_count > target_rows) {
+        int idx = --table->a11y_row_count;
+        if (table->a11y_rows[idx].row_id) {
+            XmAccessibilityRemove(table->a11y, table->a11y_rows[idx].row_id);
+            table->a11y_rows[idx].row_id = 0;
+        }
+        free(table->a11y_rows[idx].cells);
+        table->a11y_rows[idx].cells = NULL;
+    }
+
+    if (target_rows > table->a11y_row_cap) {
+        /* Note: CkTableA11yRow pointers are passed as XtPointer data to Motif,
+         * so allocate CK_TABLE_MAX_A11Y_ROWS once so addresses never move! */
+        int cap = CK_TABLE_MAX_A11Y_ROWS;
+        if (!table->a11y_rows) {
+            table->a11y_rows = (CkTableA11yRow *)calloc((size_t)cap, sizeof(CkTableA11yRow));
+            if (!table->a11y_rows) return;
+            table->a11y_row_cap = cap;
+        }
+    }
+
+    XmAccessibleProvider rp, cp;
+    memset(&rp, 0, sizeof(rp));
+    rp.query = ck_a11y_row_query;
+    rp.text = ck_a11y_row_text;
+    rp.action = ck_a11y_row_action;
+    rp.action_name = ck_a11y_action_name;
+
+    memset(&cp, 0, sizeof(cp));
+    cp.query = ck_a11y_cell_query;
+    cp.text = ck_a11y_cell_text;
+    cp.action = ck_a11y_cell_action;
+    cp.action_name = ck_a11y_action_name;
+
+    while (table->a11y_row_count < target_rows && table->a11y_row_count < table->a11y_row_cap) {
+        int r = table->a11y_row_count++;
+        CkTableA11yRow *rn = &table->a11y_rows[r];
+        memset(rn, 0, sizeof(*rn));
+        rn->table = table;
+        rn->row_index = r;
+        rn->row_id = XmAccessibilityAdd(table->a11y, table->a11y_table_id, &rp, rn);
+        if (rn->row_id && table->column_count > 0) {
+            rn->cells = (CkTableA11yCell *)calloc((size_t)table->column_count, sizeof(CkTableA11yCell));
+            if (rn->cells) {
+                for (int c = 0; c < table->column_count; ++c) {
+                    rn->cells[c].table = table;
+                    rn->cells[c].row_index = r;
+                    rn->cells[c].col_index = c;
+                    rn->cells[c].cell_id = XmAccessibilityAdd(table->a11y, rn->row_id, &cp, &rn->cells[c]);
+                }
+            }
+        }
+    }
+
+    XmAccessibilityChanged(table->a11y, table->a11y_table_id);
+    for (int r = 0; r < table->a11y_row_count; ++r) {
+        if (table->a11y_rows[r].row_id) {
+            XmAccessibilityChanged(table->a11y, table->a11y_rows[r].row_id);
+        }
+    }
+}
+
+static void ck_table_teardown_a11y(CkTable *table)
+{
+    if (!table) return;
+    if (table->a11y && table->a11y_table_id) {
+        XmAccessibilityRemove(table->a11y, table->a11y_table_id);
+    }
+    table->a11y_table_id = 0;
+    if (table->a11y_rows) {
+        for (int r = 0; r < table->a11y_row_cap; ++r) {
+            free(table->a11y_rows[r].cells);
+        }
+        free(table->a11y_rows);
+        table->a11y_rows = NULL;
+    }
+    table->a11y_row_count = 0;
+    table->a11y_row_cap = 0;
+    table->a11y = NULL;
+}
+
 CkTable *ck_table_create_standard(Widget parent, const char *name,
                                  const TableColumnDef *columns,
                                  int column_count)
@@ -566,6 +1100,8 @@ CkTable *ck_table_create_standard(Widget parent, const char *name,
     CkTable *table = (CkTable *)calloc(1, sizeof(CkTable));
     if (!table) return NULL;
     table->mode = CK_TABLE_MODE_STANDARD;
+    table->table_name = strdup(name ? name : "ckTable");
+    table->standard_selected_row = -1;
     table->columns = ck_table_copy_columns(columns, column_count);
     table->column_count = column_count;
     table->table_widget = table_widget_create(parent, name, columns, column_count);
@@ -573,6 +1109,11 @@ CkTable *ck_table_create_standard(Widget parent, const char *name,
         ck_table_destroy(table);
         return NULL;
     }
+    Widget w = table_widget_get_widget(table->table_widget);
+    if (w) {
+        XtAddEventHandler(w, StructureNotifyMask, False, ck_table_a11y_map_cb, (XtPointer)table);
+    }
+    ck_table_sync_a11y(table);
     return table;
 }
 
@@ -584,6 +1125,8 @@ CkTable *ck_table_create_virtual(Widget parent, const char *name,
     CkTable *table = (CkTable *)calloc(1, sizeof(CkTable));
     if (!table) return NULL;
     table->mode = CK_TABLE_MODE_VIRTUAL;
+    table->table_name = strdup(name ? name : "ckTableScroll");
+    table->standard_selected_row = -1;
     table->columns = ck_table_copy_columns(columns, column_count);
     table->column_count = column_count;
     table->row_height = CK_TABLE_VIRTUAL_DEFAULT_ROW_HEIGHT;
@@ -612,6 +1155,9 @@ CkTable *ck_table_create_virtual(Widget parent, const char *name,
     }
     XtAddEventHandler(scroll, StructureNotifyMask, False,
                       ck_table_virtual_scroll_resize_cb, (XtPointer)table);
+    XtAddEventHandler(scroll, StructureNotifyMask, False,
+                      ck_table_a11y_map_cb, (XtPointer)table);
+    ck_table_sync_a11y(table);
 
     return table;
 }
@@ -619,6 +1165,7 @@ CkTable *ck_table_create_virtual(Widget parent, const char *name,
 void ck_table_destroy(CkTable *table)
 {
     if (!table) return;
+    ck_table_teardown_a11y(table);
     if (table->table_widget) {
         table_widget_destroy(table->table_widget);
         table->table_widget = NULL;
@@ -632,6 +1179,7 @@ void ck_table_destroy(CkTable *table)
         gridlayout_destroy(table->grid);
         table->grid = NULL;
     }
+    free(table->table_name);
     free(table->header_buttons);
     free(table->header_indicators);
     free(table->columns);
@@ -658,7 +1206,9 @@ CkTableMode ck_table_get_mode(const CkTable *table)
 TableRow *ck_table_add_row(CkTable *table, const char *const values[])
 {
     if (!table || table->mode != CK_TABLE_MODE_STANDARD) return NULL;
-    return table_widget_add_row(table->table_widget, values);
+    TableRow *r = table_widget_add_row(table->table_widget, values);
+    ck_table_sync_a11y(table);
+    return r;
 }
 
 TableRow *ck_table_add_row_with_sort_values(CkTable *table,
@@ -666,7 +1216,9 @@ TableRow *ck_table_add_row_with_sort_values(CkTable *table,
                                             const char *const sort_values[])
 {
     if (!table || table->mode != CK_TABLE_MODE_STANDARD) return NULL;
-    return table_widget_add_row_with_sort_values(table->table_widget, values, sort_values);
+    TableRow *r = table_widget_add_row_with_sort_values(table->table_widget, values, sort_values);
+    ck_table_sync_a11y(table);
+    return r;
 }
 
 void ck_table_update_row(TableRow *row, const char *const values[])
@@ -687,12 +1239,15 @@ void ck_table_remove_row(CkTable *table, TableRow *row)
 {
     if (!table || table->mode != CK_TABLE_MODE_STANDARD || !row) return;
     table_widget_remove_row(table->table_widget, row);
+    ck_table_sync_a11y(table);
 }
 
 void ck_table_clear(CkTable *table)
 {
     if (!table || table->mode != CK_TABLE_MODE_STANDARD) return;
     table_widget_clear(table->table_widget);
+    table->standard_selected_row = -1;
+    ck_table_sync_a11y(table);
 }
 
 Widget ck_table_row_get_widget(TableRow *row)
@@ -774,6 +1329,7 @@ void ck_table_resume_updates(CkTable *table, Boolean suspended)
 {
     if (!table || table->mode != CK_TABLE_MODE_STANDARD) return;
     table_widget_resume_updates(table->table_widget, suspended);
+    ck_table_sync_a11y(table);
 }
 
 void ck_table_set_virtual_callbacks(CkTable *table,
@@ -807,6 +1363,7 @@ void ck_table_set_virtual_data(CkTable *table, const void *entries, int count)
     }
     ck_table_virtual_apply_sort(table);
     ck_table_virtual_refresh_rows(table);
+    ck_table_sync_a11y(table);
 }
 
 void ck_table_set_virtual_row_window(CkTable *table, int start)
@@ -821,6 +1378,7 @@ void ck_table_set_virtual_row_window(CkTable *table, int start)
     if (start > max_start) start = max_start;
     table->row_start = start;
     ck_table_virtual_refresh_rows(table);
+    ck_table_sync_a11y(table);
 }
 
 int ck_table_get_virtual_row_page_size(const CkTable *table)
@@ -867,6 +1425,7 @@ void ck_table_set_virtual_selected_entry(CkTable *table, int entry_index)
             ck_table_virtual_apply_row_selection(&table->rows[i], is_sel);
         }
     }
+    ck_table_sync_a11y(table);
 }
 
 int ck_table_get_virtual_selected_entry(const CkTable *table)

@@ -2,6 +2,21 @@
 
 ## 2026-11-19
 
+- Add `ck-magnifier` X11 full-screen magnifier and `CkTable` AT-SPI2 semantic
+  table accessibility for **WP-20** (`src/ck-magnifier/ck-magnifier.c`,
+  `src/shared/ck-table/ck_table.c`, `src/shared/table/table_widget.{h,c}`,
+  `Makefile`, `ckdocs.yml`, `docs/apps.md`, `docs/tools/ck-magnifier.md`,
+  `docs/tools/ck-tasks.md`):
+  - Deliver `ck-magnifier` (`--daemon`, `--zoom <100..400>`, `--in`, `--out`,
+    `--reset`, `--quit`, plus Motif control dialog), compositing redirected X11
+    client pixmaps via `XComposite` without self-recursion, applying an empty
+    `XFixes` `ShapeInput` region for click-through interaction, and syncing
+    `_CK_MAGNIFIER_ZOOM` and `_DT_ACCESSIBILITY_STATE` with `dtwm`.
+  - Register `XmAccessibleProvider` (`XmACCESSIBLE_TABLE`, row
+    `XmACCESSIBLE_LIST_ITEM` children, and cell `XmACCESSIBLE_TABLE_CELL`
+    children with `Table`, `Text`, `Selection`, and `Action` interfaces) in
+    `ck_table.c` whenever `XmAccessibilityGetDefault` returns an active session
+    bridge (`XM_ACCESSIBILITY=1`), with clean `XmAccessibilityRemove` teardown.
 - Add **`ck-admin`** System Administration console and interactive power
   profiles, idle auto-suspend, and laptop lid/clamshell policy in
   **`ck-status`** (**WP-18**, `src/ck-admin/`, `src/ck-status/`,

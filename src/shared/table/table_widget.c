@@ -798,6 +798,29 @@ Widget table_row_get_widget(TableRow *row)
     return row ? row->row_form : NULL;
 }
 
+int table_widget_get_row_count(const TableWidget *table)
+{
+    return table ? table->row_count : 0;
+}
+
+TableRow *table_widget_get_row_at(const TableWidget *table, int index)
+{
+    if (!table || index < 0 || index >= table->row_count || !table->rows) return NULL;
+    return table->rows[index];
+}
+
+const char *table_row_get_cell_value(const TableRow *row, int column)
+{
+    if (!row || !row->table || column < 0 || column >= row->table->column_count) return "";
+    if (!row->values || !row->values[column]) return "";
+    return row->values[column];
+}
+
+TableWidget *table_row_get_table(const TableRow *row)
+{
+    return row ? row->table : NULL;
+}
+
 void table_widget_set_grid(TableWidget *table, Boolean enabled)
 {
     if (!table) return;

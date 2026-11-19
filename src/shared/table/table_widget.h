@@ -43,6 +43,10 @@ void table_widget_update_row_with_sort_values(TableRow *row,
 void table_widget_remove_row(TableWidget *table, TableRow *row);
 void table_widget_clear(TableWidget *table);
 Widget table_row_get_widget(TableRow *row);
+int table_widget_get_row_count(const TableWidget *table);
+TableRow *table_widget_get_row_at(const TableWidget *table, int index);
+const char *table_row_get_cell_value(const TableRow *row, int column);
+TableWidget *table_row_get_table(const TableRow *row);
 
 void table_widget_set_grid(TableWidget *table, Boolean enabled);
 void table_widget_set_header_font(TableWidget *table, XmFontList font);

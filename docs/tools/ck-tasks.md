@@ -35,3 +35,4 @@ ck-tasks [-session <session_id>] [Xt options...]
 ```
 
 - **CDE session state:** Saves and restores window geometry (`x`, `y`, `w`, `h`) and the active tab (`current_tab`) across CDE sessions via `DtSessionSavePath` / `DtSessionRestorePath`.
+- **AT-SPI2 accessibility (`XM_ACCESSIBILITY=1`):** Both standard and virtualized `CkTable` instances register semantic `XmACCESSIBLE_TABLE` (`org.a11y.atspi.Table`), `Selection`, and `Action` providers via `XmAccessibilityGetDefault`, exposing live row/column counts, `GetAccessibleAt(row, col)` cell nodes with header-prefixed text, and programmatic row selection over D-Bus.

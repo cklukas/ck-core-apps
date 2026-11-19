@@ -191,102 +191,88 @@ def _mix(c, x, y, a, b):
 
 
 def speaker(c, x, cy, size):
-    """A loudspeaker horn seen from the side and a little from the front.
-    It is a round body, lit from the upper left: a bright streak runs along
-    the top of the cone, and it turns through dithered half tones into shade
-    underneath. The mouth is an ellipse with a brass lip; inside, the far
-    wall of the horn is in shadow at the top and catches the light at the
-    bottom, and the hollow ends in a dark centre.
+    """A loudspeaker as the desktops of the 1990s drew it: a small magnet
+    box, a cone flaring out from it, and the cone's face seen from the side
+    as a tall, narrow ellipse with a cap in its middle. The body is brass,
+    dithered with white where the light falls on it and with gray in the
+    shade underneath; everything has a black outline.
     (x, cy) is the left edge and the centre line."""
     import math
     if size == 't':
-        # too small for an ellipse: a cone with a lit top, a shaded underside
-        # and a rim line
-        c.rows(x, cy - 4, ["    k ",
-                           "   wk ",
-                           "  wyk ",
-                           " gyyk ",
-                           "ghyyk ",
-                           " jydk ",
-                           "  hdk ",
-                           "   jk ",
-                           "    k "], {'k': BLACK, 'w': WHITE, 'y': YELLOW, 'g': G1,
-                                        'h': G4, 'j': G7, 'd': G6})
+        c.rows(x, cy - 4, ["     k  ",
+                           "    kwk ",
+                           "   kvwk ",
+                           " kkvywk ",
+                           " kvyywk ",
+                           " kkydgk ",
+                           "   kdgk ",
+                           "    kgk ",
+                           "     k  "], {'k': BLACK, 'w': WHITE, 'y': YELLOW, 'v': WHITE,
+                                         'g': G2, 'd': G4})
+        c.set(x + 2, cy, YELLOW)
         return
-    box_w, h0, cone, ry, rx = {'m': (2, 2, 5, 8, 4), 'l': (4, 3, 8, 12, 6)}[size]
+    box_w, h0, cone, rx = {'m': (3, 2, 5, 3), 'l': (4, 3, 7, 5)}[size]
+    ry = h0 + cone + 1
 
-    # the magnet: a short cylinder, lit on top, its far end in shade
+    def body(px, py, t):
+        """Brass at height t of the body: 0 its lit top, 1 its underside."""
+        if t < 0.45:
+            _mix(c, px, py, YELLOW, WHITE)
+        elif t < 0.70:
+            c.set(px, py, YELLOW)
+        elif t < 0.88:
+            _mix(c, px, py, YELLOW, G4)
+        else:
+            _mix(c, px, py, YELLOW, G6)
+
+    # the magnet box
+    c.frame(x, cy - h0 - 1, x + box_w, cy + h0 + 1, BLACK)
     for dy in range(-h0, h0 + 1):
-        t = (dy + h0) / (2.0 * h0)
-        col = G1 if t < 0.2 else G4 if t < 0.6 else G6
-        c.hline(x, x + box_w - 1, cy + dy, col)
-    c.hline(x, x + box_w - 1, cy + h0 + 1, BLACK)
-    c.hline(x, x + box_w - 1, cy - h0 - 1, BLACK)
-    c.vline(x - 1, cy - h0, cy + h0, BLACK)
+        for px in range(x + 1, x + box_w):
+            body(px, cy + dy, (dy + h0) / (2.0 * h0))
 
-    # the cone, from the magnet to the middle of the mouth
-    ex = x + box_w + cone + rx // 2
-    span = ex - (x + box_w)
-    for i in range(span):
-        half = h0 + 1 + int(round(i * (ry - 2 - h0) / float(span - 1)))
+    # the cone: one pixel wider per column, above and below
+    for i in range(cone + rx):
+        half = h0 + 1 + min(i, cone - 1)
         cx = x + box_w + i
+        c.set(cx, cy - half - 1, BLACK)
+        c.set(cx, cy + half + 1, BLACK)
         for dy in range(-half, half + 1):
-            t = (dy + half) / (2.0 * half)
-            py = cy + dy
-            if abs(dy) == half:
-                c.set(cx, py, BLACK)                         # outline
-            elif t < 0.16:
-                c.set(cx, py, YELLOW)
-            elif t < 0.30:
-                c.set(cx, py, WHITE)                         # the bright streak
-            elif t < 0.40:
-                _mix(c, cx, py, WHITE, YELLOW)
-            elif t < 0.60:
-                c.set(cx, py, YELLOW)
-            elif t < 0.74:
-                _mix(c, cx, py, YELLOW, G4)
-            elif t < 0.88:
-                _mix(c, cx, py, YELLOW, G6)
-            else:
-                _mix(c, cx, py, G6, G7)
+            body(cx, cy + dy, (dy + half) / (2.0 * half))
 
-    # the mouth
-    lx, ly = -0.6, -0.8                                      # towards the light
-    for dx in range(-rx, rx + 1):
-        for dy in range(-ry, ry + 1):
-            u, v = dx / float(rx), dy / float(ry)
-            r = math.sqrt(u * u + v * v)
-            if r > 1.0:
-                continue
-            px, py = ex + dx, cy + dy
-            facing = (u * lx + v * ly) / (r if r > 0 else 1.0)   # 1: this side of the lip looks at the light
-            if r > 0.86:
-                c.set(px, py, BLACK)                         # outline
-            elif r > 0.60:
-                # the brass lip, a rounded ring
-                if facing > 0.55:
-                    c.set(px, py, WHITE)
-                elif facing > 0.15:
-                    _mix(c, px, py, WHITE, YELLOW)
-                elif facing > -0.35:
-                    c.set(px, py, YELLOW)
-                elif facing > -0.7:
-                    _mix(c, px, py, YELLOW, G6)
+    # the face: an ellipse, white where the light falls into it
+    ex = x + box_w + cone + rx
+
+    def inside(dx, dy, a, b):
+        return (dx / (a + 0.5)) ** 2 + (dy / (b + 0.5)) ** 2 <= 1.0
+
+    def ellipse(a, b, paint, edge):
+        for dy in range(-b, b + 1):
+            for dx in range(-a, a + 1):
+                if not inside(dx, dy, a, b):
+                    continue
+                rim = not all(inside(dx + ox, dy + oy, a, b)
+                              for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+                if rim:
+                    c.set(ex + dx, cy + dy, edge(dx, dy))
                 else:
-                    _mix(c, px, py, G6, G7)
-            elif r > 0.26:
-                # the inside of the horn: its wall faces the other way
-                if facing > 0.35:
-                    _mix(c, px, py, G7, BLACK)               # under the lip, in shadow
-                elif facing > -0.2:
-                    _mix(c, px, py, G6, G7)
-                elif facing > -0.6:
-                    _mix(c, px, py, YELLOW, G6)
-                else:
-                    _mix(c, px, py, YELLOW, G4)              # lit from across
-            else:
-                c.set(px, py, BLACK)                         # the throat
-    c.set(ex - 1, cy - 1, G4)                                # a glint on the cap in the throat
+                    paint(ex + dx, cy + dy, dx, dy)
+
+    def face(px, py, dx, dy):
+        if dx + dy * rx / float(ry) > rx * 0.45:
+            _mix(c, px, py, WHITE, G2)            # the far wall, in its own shade
+        else:
+            c.set(px, py, WHITE)
+
+    ellipse(rx, ry, face, lambda dx, dy: BLACK)
+    # the cap in the middle of the cone
+    if size == 'l':
+        ellipse(2, 3, lambda px, py, dx, dy: c.set(px, py, G2 if dx <= 0 else G4),
+                lambda dx, dy: G4 if dx + dy < 0 else BLACK)
+    else:
+        c.vline(ex - 1, cy - 1, cy + 1, G4)
+        c.vline(ex, cy - 1, cy + 1, BLACK)
+    return ex + rx
 
 
 def tile(c, margin, a, b):
@@ -353,21 +339,25 @@ def fpsound(size):
     if size == 't':
         c = Canvas(16, 16)
         tile(c, 2, BLUE, G6)
-        speaker(c, 3, 7, 't')
-        single_note(c, 8, 4, 't', CYAN, None, BLACK)
+        speaker(c, 2, 7, 't')
+        c.rows(9, 4, ["  cc",
+                      "  ck",
+                      "  c ",
+                      "ccc ",
+                      "ckk "], {'c': CYAN, 'k': BLACK})
         return c
     if size == 'm':
         c = Canvas(32, 32)
         tile(c, 4, BLUE, G6)
-        speaker(c, 7, 13, 'm')
-        single_note(c, 20, 6, 't', CYAN, None, BLACK)
-        keyboard(c, 13, 18, 3, 3, 6, 4, [0, 1])
+        speaker(c, 5, 13, 'm')
+        single_note(c, 21, 6, 't', CYAN, None, BLACK)
+        keyboard(c, 13, 19, 3, 3, 6, 4, [0, 1])
         return c
     c = Canvas(48, 48)
     tile(c, 6, BLUE, G6)
-    speaker(c, 9, 20, 'l')
-    single_note(c, 31, 9, 'm', CYAN, WHITE, BLACK)
-    keyboard(c, 19, 27, 4, 4, 10, 6, [0, 1, 2])
+    speaker(c, 7, 20, 'l')
+    single_note(c, 32, 9, 'm', CYAN, WHITE, BLACK)
+    keyboard(c, 19, 29, 4, 4, 10, 6, [0, 1, 2])
     return c
 
 

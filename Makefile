@@ -34,7 +34,7 @@ CDE_LIBS := -lDtSvc -lDtXinerama -lDtWidget -ltt -lXm -lXt -lSM -lICE -lXinerama
 CEF_CFLAGS := -Ithird_party/cef/include -Ithird_party/cef/include/include
 CEF_LDFLAGS := -Lthird_party/cef/lib
 CEF_LIBS := -lcef -ldl -lpthread
-CEF_RPATH := -Wl,-rpath,$(abspath third_party/cef/lib)
+CEF_RPATH := -Wl,-rpath,$(abspath third_party/cef/lib) -Wl,-rpath,\$$ORIGIN/../lib/ck-browser -Wl,-rpath,/usr/lib/ck-browser -Wl,-rpath,/usr/local/lib/ck-browser
 XFT_CFLAGS := $(shell pkg-config --cflags xft 2>/dev/null)
 XFT_LIBS := $(shell pkg-config --libs xft 2>/dev/null)
 
@@ -69,6 +69,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-grab \
             $(BIN_DIR)/ck-status \
             $(BIN_DIR)/ck-admin \
+            $(BIN_DIR)/ck-pkg-install \
             $(BIN_DIR)/ck-launch \
             $(BIN_DIR)/ck-polkit-agent \
             $(BIN_DIR)/ck-view \
@@ -81,7 +82,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-mines \
             $(BIN_DIR)/ck-plasma-1
 
-.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-sound ck-midi ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-browser check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-sound ck-midi ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -132,7 +133,7 @@ CK_CALC_LOGIC := src/ck-calc/logic/ddnum.c src/ck-calc/logic/formula_eval.c \
                  src/ck-calc/logic/history.c src/ck-calc/logic/constants.c \
                  src/ck-calc/logic/display_markup.c
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -152,6 +153,12 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-view-test
 	$(BUILD_DIR)/ck-pdf-test
 	$(BUILD_DIR)/ck-midi-test
+	$(BUILD_DIR)/ck-pkg-install-test
+
+$(BUILD_DIR)/ck-pkg-install-test: tests/ck_pkg_install_test.c src/ck-pkg-install/ck-pkg-backend.c src/ck-pkg-install/ck-pkg-backend.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) tests/ck_pkg_install_test.c \
+		src/ck-pkg-install/ck-pkg-backend.c -o $@
 
 $(BUILD_DIR)/ck-load-icon-label-state-test: tests/ck_load_icon_label_state_test.c src/ck-load/icon_label_state.c src/ck-load/icon_label_state.h
 	@mkdir -p $(dir $@)
@@ -227,6 +234,7 @@ ck-character-map: $(BIN_DIR)/ck-character-map
 ck-grab: $(BIN_DIR)/ck-grab
 ck-status: $(BIN_DIR)/ck-status
 ck-admin: $(BIN_DIR)/ck-admin
+ck-pkg-install: $(BIN_DIR)/ck-pkg-install
 ck-launch: $(BIN_DIR)/ck-launch
 ck-polkit-agent: $(BIN_DIR)/ck-polkit-agent
 ck-view: $(BIN_DIR)/ck-view
@@ -450,6 +458,10 @@ $(BIN_DIR)/ck-eyes: src/ck-eyes/ck-eyes.c src/shared/session_utils.c src/shared/
 $(BIN_DIR)/ck-coins: src/ck-coins/ck-coins.c src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(XFT_CFLAGS) $(CURL_CFLAGS) src/ck-coins/ck-coins.c src/shared/session_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(XFT_LIBS),$(XFT_LIBS),-lXft) -lfontconfig -lfreetype $(if $(CURL_LIBS),$(CURL_LIBS),-lcurl) -lm
 
+# ck-pkg-install
+$(BIN_DIR)/ck-pkg-install: src/ck-pkg-install/ck-pkg-install.c src/ck-pkg-install/ck-pkg-backend.c src/ck-pkg-install/ck-pkg-backend.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/ck-pkg-install/ck-pkg-install.c src/ck-pkg-install/ck-pkg-backend.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS)
+
 # ck-browser
 $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \
     src/shared/about_dialog.c src/shared/about_dialog.h \
@@ -527,3 +539,18 @@ uninstall-midi-assets:
 	$(RM) "$(MIDI_DEMO_DEST)/canyon-horizon.mid" "$(MIDI_DEMO_DEST)/bach-prelude-c.mid"
 	$(RM) "$(DESKTOP_DEST)/ck-midi.desktop" "$(DESKTOP_DEST)/ck-sound.desktop" "$(DESKTOP_DEST)/ck-mixer.desktop"
 	$(RM) "$(SOUNDFONT_DEST)/TimGM6mb.sf2" "$(SOUNDFONT_DEST)/TimGM6mb.COPYING"
+
+BROWSER_LIB_DEST := $(DESTDIR)$(PREFIX)/lib/ck-browser
+
+install-browser: $(BIN_DIR)/ck-browser
+	install -d "$(DESTDIR)$(PREFIX)/bin" "$(BROWSER_LIB_DEST)/resources" "$(BROWSER_LIB_DEST)/locales" "$(DESKTOP_DEST)"
+	install -m 755 "$(BIN_DIR)/ck-browser" "$(DESTDIR)$(PREFIX)/bin/ck-browser"
+	cp -a third_party/cef/lib/. "$(BROWSER_LIB_DEST)/"
+	cp -a third_party/cef/resources/. "$(BROWSER_LIB_DEST)/resources/"
+	cp -a third_party/cef/locales/. "$(BROWSER_LIB_DEST)/locales/"
+	install -m 644 data/applications/ck-browser.desktop "$(DESKTOP_DEST)/ck-browser.desktop"
+	@if test -f docs/images/icon-sizes/browser-48.png; then \
+		install -d "$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps" "$(DESTDIR)$(PREFIX)/share/icons/hicolor/32x32/apps"; \
+		install -m 644 docs/images/icon-sizes/browser-48.png "$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps/ck-browser.png"; \
+		install -m 644 docs/images/icon-sizes/browser-32.png "$(DESTDIR)$(PREFIX)/share/icons/hicolor/32x32/apps/ck-browser.png"; \
+	fi

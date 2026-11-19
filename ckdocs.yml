@@ -39,6 +39,7 @@ nav:
     pages:
       - docs/tools/ck-launch.md
       - docs/tools/ck-polkit-agent.md
+      - docs/tools/ck-pkg-install.md
       - docs/tools/ck-admin.md
       - docs/tools/ck-about.md
       - docs/tools/ck-calc.md

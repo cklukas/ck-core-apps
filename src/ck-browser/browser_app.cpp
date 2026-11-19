@@ -1284,25 +1284,52 @@ bool BrowserApp::find_existing_path(char *buffer, size_t buffer_len, const char 
 BrowserPaths BrowserApp::discover_cef_paths() const
 {
     BrowserPaths paths;
-    char resources_path[PATH_MAX];
-    if (!find_existing_path(resources_path, sizeof(resources_path),
-                            "third_party/cef/resources")) {
-        build_cwd_path(resources_path, sizeof(resources_path), "third_party/cef/resources");
+    char resources_path[PATH_MAX] = {0};
+    const char *env_cef = getenv("CK_CEF_PATH");
+    if (env_cef && env_cef[0]) {
+        char cand[PATH_MAX];
+        if (build_path_from_dir(env_cef, "resources", cand, sizeof(cand)) && dir_has_files(cand)) {
+            snprintf(resources_path, sizeof(resources_path), "%s", cand);
+        }
+    }
+    if (!resources_path[0] &&
+        !find_existing_path(resources_path, sizeof(resources_path), "third_party/cef/resources") &&
+        !find_existing_path(resources_path, sizeof(resources_path), "lib/ck-browser/resources") &&
+        !find_existing_path(resources_path, sizeof(resources_path), "local/lib/ck-browser/resources")) {
+        if (dir_has_files("/usr/lib/ck-browser/resources")) {
+            snprintf(resources_path, sizeof(resources_path), "%s", "/usr/lib/ck-browser/resources");
+        } else if (dir_has_files("/usr/local/lib/ck-browser/resources")) {
+            snprintf(resources_path, sizeof(resources_path), "%s", "/usr/local/lib/ck-browser/resources");
+        } else if (dir_has_files("/var/tmp/ck-wayland-build/wp00/apps-src/third_party/cef/resources")) {
+            snprintf(resources_path, sizeof(resources_path), "%s", "/var/tmp/ck-wayland-build/wp00/apps-src/third_party/cef/resources");
+        } else {
+            build_cwd_path(resources_path, sizeof(resources_path), "third_party/cef/resources");
+        }
     }
     if (resources_path[0]) {
         paths.resources_path = resources_path;
     }
 
-    char locales_path[PATH_MAX];
-    if (!find_existing_path(locales_path, sizeof(locales_path),
-                            "third_party/cef/locales")) {
-        build_cwd_path(locales_path, sizeof(locales_path), "third_party/cef/locales");
+    char locales_path[PATH_MAX] = {0};
+    if (env_cef && env_cef[0]) {
+        char cand[PATH_MAX];
+        if (build_path_from_dir(env_cef, "locales", cand, sizeof(cand)) && dir_has_files(cand)) {
+            snprintf(locales_path, sizeof(locales_path), "%s", cand);
+        }
     }
-    if (!dir_has_files(locales_path)) {
-        if (!find_existing_path(locales_path, sizeof(locales_path),
-                                "third_party/cef/resources/locales")) {
-            build_cwd_path(locales_path, sizeof(locales_path),
-                           "third_party/cef/resources/locales");
+    if (!locales_path[0] &&
+        !find_existing_path(locales_path, sizeof(locales_path), "third_party/cef/locales") &&
+        !find_existing_path(locales_path, sizeof(locales_path), "lib/ck-browser/locales") &&
+        !find_existing_path(locales_path, sizeof(locales_path), "local/lib/ck-browser/locales") &&
+        !find_existing_path(locales_path, sizeof(locales_path), "third_party/cef/resources/locales")) {
+        if (dir_has_files("/usr/lib/ck-browser/locales")) {
+            snprintf(locales_path, sizeof(locales_path), "%s", "/usr/lib/ck-browser/locales");
+        } else if (dir_has_files("/usr/local/lib/ck-browser/locales")) {
+            snprintf(locales_path, sizeof(locales_path), "%s", "/usr/local/lib/ck-browser/locales");
+        } else if (dir_has_files("/var/tmp/ck-wayland-build/wp00/apps-src/third_party/cef/locales")) {
+            snprintf(locales_path, sizeof(locales_path), "%s", "/var/tmp/ck-wayland-build/wp00/apps-src/third_party/cef/locales");
+        } else {
+            build_cwd_path(locales_path, sizeof(locales_path), "third_party/cef/locales");
         }
     }
     if (locales_path[0]) {
@@ -1464,12 +1491,35 @@ void BrowserApp::apply_gpu_switches(bool disable_gpu) const
 
 std::string BrowserApp::build_cache_path(const std::string &suffix) const
 {
-    char cache_base[PATH_MAX];
-    build_cwd_path(cache_base, sizeof(cache_base), "build/ck-browser-cache");
-    if (cache_base[0] == '\0') {
+    char cwd_build[PATH_MAX];
+    build_cwd_path(cwd_build, sizeof(cwd_build), "build");
+    std::string cache_path;
+    struct stat st;
+    if (cwd_build[0] != '\0' && stat(cwd_build, &st) == 0 && S_ISDIR(st.st_mode) && access(cwd_build, W_OK) == 0) {
+        char cache_base[PATH_MAX];
+        build_cwd_path(cache_base, sizeof(cache_base), "build/ck-browser-cache");
+        cache_path = cache_base;
+    } else {
+        const char *xdg_cache = getenv("XDG_CACHE_HOME");
+        const char *home = getenv("HOME");
+        char base_dir[PATH_MAX] = {0};
+        if (xdg_cache && xdg_cache[0]) {
+            snprintf(base_dir, sizeof(base_dir), "%s", xdg_cache);
+            mkdir(base_dir, 0755);
+        } else if (home && home[0]) {
+            snprintf(base_dir, sizeof(base_dir), "%s/.cache", home);
+            mkdir(base_dir, 0755);
+        }
+        if (base_dir[0]) {
+            char ck_dir[PATH_MAX];
+            snprintf(ck_dir, sizeof(ck_dir), "%s/ck-core", base_dir);
+            mkdir(ck_dir, 0755);
+            cache_path = std::string(ck_dir) + "/ck-browser-cache";
+        }
+    }
+    if (cache_path.empty()) {
         return std::string();
     }
-    std::string cache_path(cache_base);
     if (!suffix.empty()) {
         cache_path.push_back('-');
         cache_path.append(suffix);
@@ -1529,8 +1579,21 @@ bool BrowserApp::initialize_cef(const BrowserPreflightState &preflight,
     settings.external_message_pump = 1;
     settings.command_line_args_disabled = 1;
     settings.log_severity = LOGSEVERITY_VERBOSE;
-    char log_path[PATH_MAX];
-    build_cwd_path(log_path, sizeof(log_path), "build/ck-browser-cef.log");
+    char log_path[PATH_MAX] = {0};
+    char cwd_build[PATH_MAX] = {0};
+    build_cwd_path(cwd_build, sizeof(cwd_build), "build");
+    struct stat st_log;
+    if (cwd_build[0] != '\0' && stat(cwd_build, &st_log) == 0 && S_ISDIR(st_log.st_mode) && access(cwd_build, W_OK) == 0) {
+        build_cwd_path(log_path, sizeof(log_path), "build/ck-browser-cef.log");
+    } else {
+        const char *xdg_cache = getenv("XDG_CACHE_HOME");
+        const char *home = getenv("HOME");
+        if (xdg_cache && xdg_cache[0]) {
+            snprintf(log_path, sizeof(log_path), "%s/ck-core/ck-browser-cef.log", xdg_cache);
+        } else if (home && home[0]) {
+            snprintf(log_path, sizeof(log_path), "%s/.cache/ck-core/ck-browser-cef.log", home);
+        }
+    }
     if (log_path[0] != '\0') {
         CefString(&settings.log_file) = log_path;
     }

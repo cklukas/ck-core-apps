@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Web Browser (ck-browser)
+GenericName=Web Browser
+Comment=Multi-tab Motif web browser powered by Chromium Embedded Framework
+Exec=ck-browser %U
+TryExec=ck-browser
+Icon=ck-browser
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=CkBrowser

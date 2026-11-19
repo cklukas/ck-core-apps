@@ -14,6 +14,7 @@ description: Complete directory of desktop utilities, live companions, browser, 
 | --- | --- | --- |
 | [`ck-launch`](tools/ck-launch.md) | `Super` / `Alt+F2` instant Motif quick-launcher searching XDG `.desktop` apps, open Wayland/X11 windows, CDE settings, and inline math. | Singleton X11 IPC (`_CK_LAUNCH_SINGLETON`) |
 | [`ck-polkit-agent`](tools/ck-polkit-agent.md) | Native Motif `org.freedesktop.PolicyKit1.AuthenticationAgent` session daemon presenting hardened CDE padlock authentication dialogs for `pkexec` and administrative actions. | Singleton X11 IPC (`_CK_POLKIT_AGENT_OWNER`) |
+| [`ck-pkg-install`](tools/ck-pkg-install.md) | Native Motif on-demand application package installer driving APT, DNF, YUM, Pacman, Zypper, APK, and FreeBSD `pkg` via Polkit authentication. | Invokes `dtappintegrate --xdg` upon install |
 | [`ck-admin`](tools/ck-admin.md) | System Administration console (`XmTabStack`) for XDG Default Applications (`mimeapps.list`), Date/Time & NTP (`timedate1`), and Hardware Firmware Updates (`fwupd`). | `~/.config/mimeapps.list` + CDE session (`geometry`, active tab) |
 | [`ck-about`](tools/ck-about.md) | Tabbed CDE, Motif toolkit, and OS version inspector (`XmNotebook`). | CDE session (`geometry`, active tab) |
 | [`ck-calc`](tools/ck-calc.md) | Basic immediate-execution and Scientific expression calculator with CDE palette styling and clipboard menu. | `~/.config/ck-core/ck-calc.view` + CDE session |

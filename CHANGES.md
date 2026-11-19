@@ -2,6 +2,22 @@
 
 ## 2026-11-19
 
+- Add **`ck-pkg-install`** on-demand multi-distro Motif package installer and
+  installed-prefix deployment support for **`ck-browser`**
+  (`src/ck-pkg-install/`, `tests/ck_pkg_install_test.c`,
+  `docs/tools/ck-pkg-install.md`, `src/ck-browser/browser_app.cpp`,
+  `data/applications/ck-browser.desktop`, `Makefile`, `ckdocs.yml`,
+  `docs/apps.md`, `docs/build.md`):
+  - Deliver `ck-pkg-install` (`CkPkgInstall`), driving `apt`, `dnf`, `yum`,
+    `pacman`, `zypper`, `apk`, and FreeBSD `pkg` via `pkexec` +
+    `ck-polkit-agent` with live non-blocking `XmScrolledText` progress output,
+    candidate fallback resolution (`--pkg` / `--check`), automatic post-install
+    `dtappintegrate --xdg` Application Manager refresh, and **Install & Launch**
+    continuation.
+  - Extend `ck-browser` to discover installed CEF `resources/` and `locales/`
+    under `<prefix>/lib/ck-browser` (and `CK_CEF_PATH`), store profile cache and
+    logs under `$XDG_CACHE_HOME/ck-core/` when launched outside a build tree,
+    and add `make install-browser` plus `data/applications/ck-browser.desktop`.
 - Add General MIDI music support with the **`ck-sound`** Sound & MIDI Control
   Panel and **`ck-midi`** Windows 95-style General MIDI player
   (`src/shared/midi/`, `src/ck-sound/`, `src/ck-midi/`, `download_soundfont.sh`,

@@ -16,6 +16,7 @@ description: Lightweight native Motif image viewer supporting PNG, JPEG, WebP, S
 - **Lossless editing:** **Rotate 90 Right** (`R`), **Rotate 90 Left** (`L`), interactive left-drag rubber-band selection + **Crop to Selection** (`C`), **Revert Edits**, **Save** (`Ctrl+S`), and **Save As...** (`PNG`, `JPEG`, `WebP`, `TIFF`, `BMP`, or quantized 216-color `XPM`).
 - **Clipboard export:** **Edit → Copy Image** (`Ctrl+C`) encodes the current image buffer as `image/png` and publishes it to the X11 `CLIPBOARD` selection (and `wl-copy --type image/png` when running in a Wayland session).
 - **Workspace backdrop integration:** **File → Set as Workspace Backdrop** writes `~/.dt/backdrops/CkViewBackdrop.pm` and calls `DtWsmChangeBackdrop()` so both `dtwm-wayland` and classic X11 `dtwm` apply the image immediately to the active workspace.
+- **DPI-aware toolbar icons with text fallback:** Automatically loads `16x16`–`48x48` RGBA PNG toolbar icons (`document-open`, `document-save`, `go-previous`, `go-next`, `zoom-out`, `zoom-in`, `zoom-fit-best`, `zoom-original`, `object-rotate-left`, `object-rotate-right`, `transform-crop`, `preferences-desktop-wallpaper`) from `data/icons/toolbar` / `/usr/share/ck-core/icons/toolbar` (or `$CK_TOOLBAR_ICON_DIR`), composited onto the active CDE palette with automatic text-label fallback.
 
 ## Command-line options and session state
 

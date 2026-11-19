@@ -2,6 +2,26 @@
 
 ## 2026-11-19
 
+- Add DPI-aware RGBA toolbar icon loading (`src/shared/toolbar_icons.{h,c}`,
+  `data/icons/toolbar/{16x16,24x24,32x32,48x48}/`), resizable `XmPaned`
+  outline sidebar in **`ck-pdf`**, and scrolled tab-overflow menus
+  (`XmNtabOverflowMenu`) in **`ck-tasks`** and **`ck-browser`**:
+  - `ck_toolbar_apply_icon()` looks up `<size>/<icon-name>.png` across
+    `$CK_TOOLBAR_ICON_DIR`, `data/icons/toolbar`,
+    `/usr/{local/,}share/ck-core/icons/toolbar`, and
+    `/usr/dt/appconfig/icons/C/toolbar`, alpha-compositing icons onto each
+    button's active CDE Motif `XmNbackground` and `XmNarmColor` surfaces and
+    preserving text labels whenever an icon asset is not yet installed. Wired
+    across all toolbar buttons in `ck-view`, `ck-pdf`, and `ck-browser`.
+  - Replace the fixed-width `Contents` outline attachment in `ck-pdf` with a
+    horizontal `xmPanedWidgetClass` split (`110..650 px` draggable sash,
+    `SET_OUTLINE_WIDTH` IPC, and `outline_width` persisted across CDE
+    `-session` save/restore).
+  - Configure `XmTabStack` in `ck-tasks` and `ck-browser` with
+    `XmNtabMode = XmTABS_SCROLLED`, `XmNtabArrowPlacement = XmTAB_ARROWS_ON_RIGHT`,
+    `XmNtabOverflowMenu = True`, and `XmNuniformTabSize = False` so narrow
+    windows expose scroll arrows (`<` `>`) plus a drop-down tab list (`▾`)
+    instead of clipping tab titles.
 - Add **`ck-view`** (`src/ck-view/`, `tests/ck_view_test.c`,
   `data/applications/ck-view.desktop`, `docs/tools/ck-view.md`), a lightweight
   native CK Core Motif ABI 9 image viewer (`gdk-pixbuf-2.0`, `librsvg-2.0`,

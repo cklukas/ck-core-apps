@@ -1,6 +1,7 @@
 #include "ck-pdf.h"
 #include "../shared/about_dialog.h"
 #include "../shared/session_utils.h"
+#include "../shared/toolbar_icons.h"
 
 #include <Dt/Dt.h>
 #include <Dt/Session.h>
@@ -17,7 +18,9 @@
 #include <Xm/Frame.h>
 #include <Xm/LabelG.h>
 #include <Xm/List.h>
+#include <Xm/Paned.h>
 #include <Xm/Protocols.h>
+#include <Xm/PushB.h>
 #include <Xm/PushBG.h>
 #include <Xm/RowColumn.h>
 #include <Xm/Scale.h>
@@ -47,6 +50,7 @@ typedef struct {
     XtAppContext app;
     Widget toplevel;
     Widget main_form;
+    Widget split_paned;
     Widget outline_frame;
     Widget outline_list;
     Widget view_form;
@@ -83,6 +87,7 @@ typedef struct {
     CkPdfOutlineItem *outline_items;
     int outline_count;
     Boolean outline_visible;
+    int outline_width;
 
     char search_query[128];
     CkPdfSearchMatch *matches;
@@ -190,23 +195,59 @@ static void pdf_ensure_rendered_page(CkPdfApp *p)
     p->rendered_scale = p->zoom;
 }
 
+static void pdf_set_outline_width(CkPdfApp *p, int width_px)
+{
+    if (!p || !p->outline_frame) return;
+    if (width_px < 110) width_px = 110;
+    if (width_px > 650) width_px = 650;
+    p->outline_width = width_px;
+    XtVaSetValues(p->outline_frame,
+                  XmNpreferredPaneSize, (Dimension)width_px,
+                  XmNwidth, (Dimension)width_px,
+                  NULL);
+    pdf_update_scrollbars(p);
+    pdf_redraw(p);
+    pdf_publish_state(p);
+}
+
+static void on_outline_configure(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
+{
+    (void)w;
+    (void)cont;
+    if (!ev || ev->type != ConfigureNotify) return;
+    CkPdfApp *p = (CkPdfApp *)client;
+    if (!p || !p->outline_visible || !XtIsManaged(p->outline_frame)) return;
+    if (ev->xconfigure.width >= 110 && ev->xconfigure.width <= 650 &&
+        ev->xconfigure.width != p->outline_width) {
+        p->outline_width = ev->xconfigure.width;
+        pdf_publish_state(p);
+    }
+}
+
 static void pdf_set_outline_visible(CkPdfApp *p, Boolean vis)
 {
     if (!p || !p->outline_frame || !p->view_form) return;
+    if (!vis && p->outline_visible && XtIsManaged(p->outline_frame)) {
+        Dimension cur_w = 0;
+        XtVaGetValues(p->outline_frame, XmNwidth, &cur_w, NULL);
+        if (cur_w >= 110 && cur_w <= 650) {
+            p->outline_width = (int)cur_w;
+        }
+    }
     p->outline_visible = vis ? True : False;
     if (p->outline_visible) {
-        XtManageChild(p->outline_frame);
-        XtVaSetValues(p->view_form,
-                      XmNleftAttachment, XmATTACH_WIDGET,
-                      XmNleftWidget, p->outline_frame,
-                      XmNleftOffset, 6,
+        int pref_w = p->outline_width >= 110 ? p->outline_width : 220;
+        XtVaSetValues(p->outline_frame,
+                      XmNpreferredPaneSize, (Dimension)pref_w,
+                      XmNwidth, (Dimension)pref_w,
                       NULL);
+        if (!XtIsManaged(p->outline_frame)) {
+            XtManageChild(p->outline_frame);
+        }
     } else {
-        XtVaSetValues(p->view_form,
-                      XmNleftAttachment, XmATTACH_FORM,
-                      XmNleftOffset, 6,
-                      NULL);
-        XtUnmanageChild(p->outline_frame);
+        if (XtIsManaged(p->outline_frame)) {
+            XtUnmanageChild(p->outline_frame);
+        }
     }
     if (p->outline_toggle_btn) {
         XmToggleButtonGadgetSetState(p->outline_toggle_btn, p->outline_visible, False);
@@ -406,11 +447,17 @@ static void pdf_publish_state(CkPdfApp *p)
     json_escape(p->selected_text ? p->selected_text : "", esc_sel, sizeof(esc_sel));
     json_escape(p->status_text, esc_st, sizeof(esc_st));
 
+    Dimension cur_ow = 0;
+    if (p->outline_frame && XtIsManaged(p->outline_frame)) {
+        XtVaGetValues(p->outline_frame, XmNwidth, &cur_ow, NULL);
+        if (cur_ow >= 110) p->outline_width = (int)cur_ow;
+    }
+
     char json[PATH_MAX + 2048];
     snprintf(json, sizeof(json),
              "{\"loaded\":%s,\"path\":\"%s\",\"page\":%d,\"page_count\":%d,"
              "\"zoom\":%.3f,\"fit_mode\":\"%s\",\"outline_count\":%d,\"outline_visible\":%s,"
-             "\"search_query\":\"%s\",\"match_count\":%d,\"match_index\":%d,"
+             "\"outline_width\":%d,\"search_query\":\"%s\",\"match_count\":%d,\"match_index\":%d,"
              "\"selected_text\":\"%s\",\"status\":\"%s\"}",
              p->doc ? "true" : "false",
              esc_path,
@@ -420,6 +467,7 @@ static void pdf_publish_state(CkPdfApp *p)
              fit_str,
              p->outline_count,
              p->outline_visible ? "true" : "false",
+             p->outline_width,
              esc_q,
              p->match_count,
              p->active_match,
@@ -1151,6 +1199,7 @@ static void on_wm_save(Widget w, XtPointer c, XtPointer call)
     session_data_set_int(p->session_data, "fit_mode", (int)p->fit_mode);
     session_data_set_int(p->session_data, "zoom_pct", (int)(p->zoom * 100.0 + 0.5));
     session_data_set_int(p->session_data, "outline_visible", p->outline_visible ? 1 : 0);
+    session_data_set_int(p->session_data, "outline_width", p->outline_width >= 110 ? p->outline_width : 220);
     session_save(w, p->session_data, p->exec_path);
 }
 
@@ -1195,6 +1244,8 @@ static void on_property_notify(Widget w, XtPointer c, XEvent *ev, Boolean *cont)
         on_cmd_fit_page(NULL, p, NULL);
     } else if (strcmp(cmd, "TOGGLE_OUTLINE") == 0) {
         on_cmd_toggle_outline(NULL, p, NULL);
+    } else if (strncmp(cmd, "SET_OUTLINE_WIDTH ", 18) == 0) {
+        pdf_set_outline_width(p, atoi(cmd + 18));
     } else if (strncmp(cmd, "FIND ", 5) == 0) {
         pdf_run_search(p, cmd + 5);
     } else if (strcmp(cmd, "FIND_NEXT") == 0) {
@@ -1233,15 +1284,19 @@ static Widget add_menu_btn(Widget menu, const char *name, const char *label,
 }
 
 static Widget add_tool_btn(Widget bar, const char *name, const char *label,
+                           const char *icon_name, const char *tooltip,
                            XtCallbackProc cb, XtPointer client)
 {
     XmString xms = XmStringCreateLocalized((String)label);
-    Widget btn = XtVaCreateManagedWidget(name, xmPushButtonGadgetClass, bar,
+    Widget btn = XtVaCreateManagedWidget(name, xmPushButtonWidgetClass, bar,
                                          XmNlabelString, xms,
                                          XmNmarginWidth, 5,
                                          XmNmarginHeight, 3,
                                          NULL);
     XmStringFree(xms);
+    if (icon_name && icon_name[0]) {
+        (void)ck_toolbar_apply_icon(btn, icon_name, tooltip ? tooltip : label, 24);
+    }
     if (cb) XtAddCallback(btn, XmNactivateCallback, cb, client);
     return btn;
 }
@@ -1341,10 +1396,10 @@ static void build_ui(CkPdfApp *p)
                   XmNmarginWidth, 6,
                   XmNmarginHeight, 3,
                   NULL);
-    add_tool_btn(tbar, "tbOpen", "Open", on_cmd_open, p);
-    add_tool_btn(tbar, "tbPrint", "Print", on_cmd_print, p);
-    add_tool_btn(tbar, "tbOutline", "Outline", on_cmd_toggle_outline, p);
-    add_tool_btn(tbar, "tbPrev", "<", on_cmd_prev_page, p);
+    add_tool_btn(tbar, "tbOpen", "Open", "document-open", "Open PDF Document (Ctrl+O)", on_cmd_open, p);
+    add_tool_btn(tbar, "tbPrint", "Print", "document-print", "Print Document (Ctrl+P)", on_cmd_print, p);
+    add_tool_btn(tbar, "tbOutline", "Outline", "sidebar-outline", "Show / Hide Document Outline", on_cmd_toggle_outline, p);
+    add_tool_btn(tbar, "tbPrev", "<", "go-previous", "Previous Page (PgUp)", on_cmd_prev_page, p);
 
     p->page_field = XtVaCreateManagedWidget("pageField", xmTextFieldWidgetClass, tbar,
                                             XmNcolumns, 4, XmNvalue, "0", NULL);
@@ -1355,11 +1410,11 @@ static void build_ui(CkPdfApp *p)
                                                   XmNlabelString, stot, NULL);
     XmStringFree(stot);
 
-    add_tool_btn(tbar, "tbNext", ">", on_cmd_next_page, p);
-    add_tool_btn(tbar, "tbZOut", "Zoom -", on_cmd_zoom_out, p);
-    add_tool_btn(tbar, "tbZIn", "Zoom +", on_cmd_zoom_in, p);
-    add_tool_btn(tbar, "tbFitW", "Fit W", on_cmd_fit_width, p);
-    add_tool_btn(tbar, "tbFitP", "Fit P", on_cmd_fit_page, p);
+    add_tool_btn(tbar, "tbNext", ">", "go-next", "Next Page (PgDn)", on_cmd_next_page, p);
+    add_tool_btn(tbar, "tbZOut", "Zoom -", "zoom-out", "Zoom Out (-)", on_cmd_zoom_out, p);
+    add_tool_btn(tbar, "tbZIn", "Zoom +", "zoom-in", "Zoom In (+)", on_cmd_zoom_in, p);
+    add_tool_btn(tbar, "tbFitW", "Fit W", "zoom-fit-width", "Fit Page Width (W)", on_cmd_fit_width, p);
+    add_tool_btn(tbar, "tbFitP", "Fit P", "zoom-fit-page", "Fit Whole Page (F)", on_cmd_fit_page, p);
 
     XmString sfind = XmStringCreateLocalized("Find:");
     XtVaCreateManagedWidget("findLbl", xmLabelGadgetClass, tbar, XmNlabelString, sfind, NULL);
@@ -1368,8 +1423,8 @@ static void build_ui(CkPdfApp *p)
     p->search_field = XtVaCreateManagedWidget("searchField", xmTextFieldWidgetClass, tbar,
                                               XmNcolumns, 14, NULL);
     XtAddCallback(p->search_field, XmNactivateCallback, on_search_activate, p);
-    add_tool_btn(tbar, "tbFindPrev", "<", on_cmd_find_prev, p);
-    add_tool_btn(tbar, "tbFindNext", ">", on_cmd_find_next, p);
+    add_tool_btn(tbar, "tbFindPrev", "<", "find-previous", "Find Previous Match (Shift+F3)", on_cmd_find_prev, p);
+    add_tool_btn(tbar, "tbFindNext", ">", "find-next", "Find Next Match (F3)", on_cmd_find_next, p);
     XtManageChild(tbar);
 
     /* Status bar */
@@ -1391,20 +1446,43 @@ static void build_ui(CkPdfApp *p)
                                               XmNrecomputeSize, False,
                                               NULL);
 
-    /* Collapsible left Outline sidebar */
-    p->outline_frame = XmCreateFrame(p->main_form, "outlineFrame", NULL, 0);
+    /* Horizontal resizable split pane between Outline sidebar and Page canvas */
+    p->split_paned = XtVaCreateManagedWidget(
+        "pdfSplitPaned", xmPanedWidgetClass, p->main_form,
+        XmNorientation, XmHORIZONTAL,
+        XmNmarginWidth, 0,
+        XmNmarginHeight, 0,
+        XmNspacing, 10,
+        XmNsashWidth, 8,
+        XmNsashHeight, 22,
+        XmNsashIndent, -12,
+        XmNseparatorOn, True,
+        XmNrefigureMode, True,
+        XmNtopAttachment, XmATTACH_WIDGET,
+        XmNtopWidget, tframe,
+        XmNbottomAttachment, XmATTACH_WIDGET,
+        XmNbottomWidget, sframe,
+        XmNleftAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_FORM,
+        XmNtopOffset, 4,
+        XmNbottomOffset, 4,
+        XmNleftOffset, 6,
+        XmNrightOffset, 6,
+        NULL);
+
+    /* Collapsible & sash-resizable left Outline sidebar */
+    p->outline_frame = XmCreateFrame(p->split_paned, "outlineFrame", NULL, 0);
     XtVaSetValues(p->outline_frame,
                   XmNshadowType, XmSHADOW_ETCHED_IN,
-                  XmNtopAttachment, XmATTACH_WIDGET,
-                  XmNtopWidget, tframe,
-                  XmNbottomAttachment, XmATTACH_WIDGET,
-                  XmNbottomWidget, sframe,
-                  XmNleftAttachment, XmATTACH_FORM,
-                  XmNtopOffset, 4,
-                  XmNbottomOffset, 4,
-                  XmNleftOffset, 6,
-                  XmNwidth, 220,
+                  XmNpaneMinimum, 110,
+                  XmNpaneMaximum, 650,
+                  XmNpreferredPaneSize, (Dimension)(p->outline_width >= 110 ? p->outline_width : 220),
+                  XmNskipAdjust, True,
+                  XmNallowResize, True,
+                  XmNshowSash, True,
+                  XmNwidth, (Dimension)(p->outline_width >= 110 ? p->outline_width : 220),
                   NULL);
+    XtAddEventHandler(p->outline_frame, StructureNotifyMask, False, on_outline_configure, p);
 
     Widget oform = XmCreateForm(p->outline_frame, "outlineForm", NULL, 0);
     XtManageChild(oform);
@@ -1433,18 +1511,13 @@ static void build_ui(CkPdfApp *p)
     XtManageChild(p->outline_list);
 
     /* Page canvas area */
-    p->view_form = XmCreateForm(p->main_form, "pdfViewForm", NULL, 0);
+    p->view_form = XmCreateForm(p->split_paned, "pdfViewForm", NULL, 0);
     XtVaSetValues(p->view_form,
-                  XmNtopAttachment, XmATTACH_WIDGET,
-                  XmNtopWidget, tframe,
-                  XmNbottomAttachment, XmATTACH_WIDGET,
-                  XmNbottomWidget, sframe,
-                  XmNleftAttachment, XmATTACH_FORM,
-                  XmNrightAttachment, XmATTACH_FORM,
-                  XmNtopOffset, 4,
-                  XmNbottomOffset, 4,
-                  XmNleftOffset, 6,
-                  XmNrightOffset, 6,
+                  XmNpaneMinimum, 220,
+                  XmNpaneMaximum, 8192,
+                  XmNskipAdjust, False,
+                  XmNallowResize, True,
+                  XmNshowSash, False,
                   NULL);
     XtManageChild(p->view_form);
 
@@ -1498,6 +1571,7 @@ int main(int argc, char *argv[])
     memset(&g_pdf, 0, sizeof(g_pdf));
     g_pdf.zoom = 1.0;
     g_pdf.fit_mode = PDF_FIT_WIDTH;
+    g_pdf.outline_width = 220;
     g_pdf.rendered_page_index = -1;
     g_pdf.active_match = -1;
     init_exec_path(&g_pdf, argv[0]);
@@ -1511,15 +1585,21 @@ int main(int argc, char *argv[])
     DtInitialize(XtDisplay(g_pdf.toplevel), g_pdf.toplevel, "ck-pdf", "CkPdf");
     about_set_window_icon_ck_core(g_pdf.toplevel);
 
-    build_ui(&g_pdf);
-
     const char *initial_file = (argc > 1 && argv[1] && argv[1][0] != '-') ? argv[1] : NULL;
+    Boolean loaded_session = False;
     if (g_pdf.session_data && session_load(g_pdf.toplevel, g_pdf.session_data)) {
+        loaded_session = True;
         session_apply_geometry(g_pdf.toplevel, g_pdf.session_data, "x", "y", "w", "h");
+        if (session_data_has(g_pdf.session_data, "outline_width")) {
+            int ow = session_data_get_int(g_pdf.session_data, "outline_width", 220);
+            if (ow >= 110 && ow <= 650) g_pdf.outline_width = ow;
+        }
         if (!initial_file) {
             initial_file = session_data_get(g_pdf.session_data, "file_path");
         }
     }
+
+    build_ui(&g_pdf);
 
     Atom wm_del = XmInternAtom(XtDisplay(g_pdf.toplevel), "WM_DELETE_WINDOW", False);
     XmAddWMProtocolCallback(g_pdf.toplevel, wm_del, on_cmd_exit, &g_pdf);
@@ -1531,7 +1611,7 @@ int main(int argc, char *argv[])
 
     XtRealizeWidget(g_pdf.toplevel);
     if (initial_file && initial_file[0]) {
-        if (pdf_open_file(&g_pdf, initial_file) && g_pdf.session_data) {
+        if (pdf_open_file(&g_pdf, initial_file) && loaded_session) {
             if (session_data_has(g_pdf.session_data, "fit_mode")) {
                 g_pdf.fit_mode = (PdfFitMode)session_data_get_int(g_pdf.session_data, "fit_mode", 0);
                 int zpct = session_data_get_int(g_pdf.session_data, "zoom_pct", 100);
@@ -1539,6 +1619,10 @@ int main(int argc, char *argv[])
             }
             if (session_data_has(g_pdf.session_data, "outline_visible")) {
                 pdf_set_outline_visible(&g_pdf, session_data_get_int(g_pdf.session_data, "outline_visible", 0) != 0);
+            }
+            if (session_data_has(g_pdf.session_data, "outline_width")) {
+                int ow = session_data_get_int(g_pdf.session_data, "outline_width", 220);
+                if (ow >= 110 && ow <= 650) pdf_set_outline_width(&g_pdf, ow);
             }
             int saved_page = session_data_get_int(g_pdf.session_data, "page_index", 0);
             pdf_goto_page(&g_pdf, saved_page);

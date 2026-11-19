@@ -22,6 +22,7 @@
 #include <cstring>
 
 #include "browser_ui_bridge.h"
+#include "../shared/toolbar_icons.h"
 
 namespace {
 int zoom_percent_from_level(double level)
@@ -785,10 +786,17 @@ void TabManager::updateReloadButton(BrowserTab *tab)
 {
     if (!reload_button_) return;
     bool loading = tab && tab->loading;
-    const char *label = loading ? "Stop" : "Reload";
-    XmString xm_label = XmStringCreateLocalized((String)label);
-    XtVaSetValues(reload_button_, XmNlabelString, xm_label, NULL);
-    XmStringFree(xm_label);
+    const char *icon = loading ? "process-stop" : "view-refresh";
+    const char *tip = loading ? "Stop Loading (Esc)" : "Reload Page (Ctrl+R)";
+    if (!ck_toolbar_apply_icon(reload_button_, icon, tip, 24)) {
+        const char *label = loading ? "Stop" : "Reload";
+        XmString xm_label = XmStringCreateLocalized((String)label);
+        XtVaSetValues(reload_button_,
+                      XmNlabelType, XmSTRING,
+                      XmNlabelString, xm_label,
+                      NULL);
+        XmStringFree(xm_label);
+    }
 }
 
 void TabManager::reloadTab(BrowserTab *tab)

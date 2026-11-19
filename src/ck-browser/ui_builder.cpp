@@ -15,6 +15,7 @@
 
 #include "tab_manager.h"
 #include "browser_ui_bridge.h"
+#include "../shared/toolbar_icons.h"
 
 extern void on_new_window(Widget, XtPointer, XtPointer);
 extern void on_new_tab(Widget, XtPointer, XtPointer);
@@ -315,12 +316,14 @@ Widget createToolbar(Widget parent, Widget attach_top, const MenuHandles *menu_h
     Widget back_button = XtVaCreateManagedWidget("backButton", xmPushButtonWidgetClass, button_row,
                                                   XmNlabelString, back_label, NULL);
     XmStringFree(back_label);
+    (void)ck_toolbar_apply_icon(back_button, "go-previous", "Back (Alt+Left)", 24);
     XtAddCallback(back_button, XmNactivateCallback, on_back, NULL);
 
     XmString forward_label = make_string("Forward");
     Widget forward_button = XtVaCreateManagedWidget("forwardButton", xmPushButtonWidgetClass, button_row,
                                                     XmNlabelString, forward_label, NULL);
     XmStringFree(forward_label);
+    (void)ck_toolbar_apply_icon(forward_button, "go-next", "Forward (Alt+Right)", 24);
     XtAddCallback(forward_button, XmNactivateCallback, on_forward, NULL);
 
     Widget nav_back_widget = NULL;
@@ -338,6 +341,7 @@ Widget createToolbar(Widget parent, Widget attach_top, const MenuHandles *menu_h
     Widget reload_button = XtVaCreateManagedWidget("reloadButton", xmPushButtonWidgetClass, button_row,
                                                    XmNlabelString, reload_label, NULL);
     XmStringFree(reload_label);
+    (void)ck_toolbar_apply_icon(reload_button, "view-refresh", "Reload Page (Ctrl+R)", 24);
     XtAddCallback(reload_button, XmNactivateCallback, on_reload, NULL);
     TabManager::instance().registerReloadButton(reload_button);
 
@@ -345,6 +349,7 @@ Widget createToolbar(Widget parent, Widget attach_top, const MenuHandles *menu_h
     Widget home_button = XtVaCreateManagedWidget("homeButton", xmPushButtonWidgetClass, button_row,
                                                  XmNlabelString, home_label, NULL);
     XmStringFree(home_label);
+    (void)ck_toolbar_apply_icon(home_button, "go-home", "Home Page (Right-click to set)", 24);
     XtAddCallback(home_button, XmNactivateCallback, on_home, NULL);
     XtAddEventHandler(home_button, ButtonPressMask, False, on_home_button_press, NULL);
 

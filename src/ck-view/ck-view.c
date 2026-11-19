@@ -1,6 +1,7 @@
 #include "ck-view.h"
 #include "../shared/about_dialog.h"
 #include "../shared/session_utils.h"
+#include "../shared/toolbar_icons.h"
 
 #include <Dt/Dt.h>
 #include <Dt/Session.h>
@@ -16,6 +17,7 @@
 #include <Xm/Frame.h>
 #include <Xm/LabelG.h>
 #include <Xm/Protocols.h>
+#include <Xm/PushB.h>
 #include <Xm/PushBG.h>
 #include <Xm/RowColumn.h>
 #include <Xm/ScrollBar.h>
@@ -1017,15 +1019,19 @@ static Widget add_menu_btn(Widget menu, const char *name, const char *label,
 }
 
 static Widget add_tool_btn(Widget bar, const char *name, const char *label,
+                           const char *icon_name, const char *tooltip,
                            XtCallbackProc cb, XtPointer client)
 {
     XmString xms = XmStringCreateLocalized((String)label);
-    Widget btn = XtVaCreateManagedWidget(name, xmPushButtonGadgetClass, bar,
+    Widget btn = XtVaCreateManagedWidget(name, xmPushButtonWidgetClass, bar,
                                          XmNlabelString, xms,
                                          XmNmarginWidth, 6,
                                          XmNmarginHeight, 3,
                                          NULL);
     XmStringFree(xms);
+    if (icon_name && icon_name[0]) {
+        (void)ck_toolbar_apply_icon(btn, icon_name, tooltip ? tooltip : label, 24);
+    }
     if (cb) XtAddCallback(btn, XmNactivateCallback, cb, client);
     return btn;
 }
@@ -1125,18 +1131,18 @@ static void build_ui(CkViewApp *v)
                   XmNmarginWidth, 6,
                   XmNmarginHeight, 3,
                   NULL);
-    add_tool_btn(tbar, "tbOpen", "Open", on_cmd_open, v);
-    add_tool_btn(tbar, "tbSave", "Save", on_cmd_save, v);
-    add_tool_btn(tbar, "tbPrev", "< Prev", on_cmd_prev, v);
-    add_tool_btn(tbar, "tbNext", "Next >", on_cmd_next, v);
-    add_tool_btn(tbar, "tbZoomOut", "Zoom -", on_cmd_zoom_out, v);
-    add_tool_btn(tbar, "tbZoomIn", "Zoom +", on_cmd_zoom_in, v);
-    add_tool_btn(tbar, "tbFit", "Fit", on_cmd_zoom_fit, v);
-    add_tool_btn(tbar, "tb100", "1:1", on_cmd_zoom_100, v);
-    add_tool_btn(tbar, "tbRotL", "Rot L", on_cmd_rot_ccw, v);
-    add_tool_btn(tbar, "tbRotR", "Rot R", on_cmd_rot_cw, v);
-    add_tool_btn(tbar, "tbCrop", "Crop", on_cmd_crop, v);
-    add_tool_btn(tbar, "tbBackdrop", "Backdrop", on_cmd_backdrop, v);
+    add_tool_btn(tbar, "tbOpen", "Open", "document-open", "Open Image (Ctrl+O)", on_cmd_open, v);
+    add_tool_btn(tbar, "tbSave", "Save", "document-save", "Save Image (Ctrl+S)", on_cmd_save, v);
+    add_tool_btn(tbar, "tbPrev", "< Prev", "go-previous", "Previous Image in Folder (PgUp)", on_cmd_prev, v);
+    add_tool_btn(tbar, "tbNext", "Next >", "go-next", "Next Image in Folder (PgDn)", on_cmd_next, v);
+    add_tool_btn(tbar, "tbZoomOut", "Zoom -", "zoom-out", "Zoom Out (-)", on_cmd_zoom_out, v);
+    add_tool_btn(tbar, "tbZoomIn", "Zoom +", "zoom-in", "Zoom In (+)", on_cmd_zoom_in, v);
+    add_tool_btn(tbar, "tbFit", "Fit", "zoom-fit-best", "Fit Image to Window (F)", on_cmd_zoom_fit, v);
+    add_tool_btn(tbar, "tb100", "1:1", "zoom-original", "Actual Pixel Size 1:1 (1)", on_cmd_zoom_100, v);
+    add_tool_btn(tbar, "tbRotL", "Rot L", "object-rotate-left", "Rotate 90 Degrees Left (L)", on_cmd_rot_ccw, v);
+    add_tool_btn(tbar, "tbRotR", "Rot R", "object-rotate-right", "Rotate 90 Degrees Right (R)", on_cmd_rot_cw, v);
+    add_tool_btn(tbar, "tbCrop", "Crop", "transform-crop", "Crop to Selected Rectangle (C)", on_cmd_crop, v);
+    add_tool_btn(tbar, "tbBackdrop", "Backdrop", "preferences-desktop-wallpaper", "Set as Workspace Backdrop", on_cmd_backdrop, v);
     XtManageChild(tbar);
 
     /* Status bar */

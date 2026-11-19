@@ -4479,6 +4479,10 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
 
     Widget tab_stack = XmCreateTabStack(main_form, xm_name("browserTabStack"), NULL, 0);
     XtVaSetValues(tab_stack,
+                  XmNtabMode, XmTABS_SCROLLED,
+                  XmNtabArrowPlacement, XmTAB_ARROWS_ON_RIGHT,
+                  XmNtabOverflowMenu, True,
+                  XmNuniformTabSize, False,
                   XmNtopAttachment, XmATTACH_WIDGET,
                   XmNtopWidget, toolbar,
                   XmNbottomAttachment, XmATTACH_WIDGET,

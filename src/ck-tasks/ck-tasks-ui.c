@@ -490,6 +490,10 @@ TasksUi *tasks_ui_create(XtAppContext app, Widget toplevel)
 
     Widget tab_stack = XmCreateTabStack(form, "tasksTabStack", NULL, 0);
     XtVaSetValues(tab_stack,
+                  XmNtabMode, XmTABS_SCROLLED,
+                  XmNtabArrowPlacement, XmTAB_ARROWS_ON_RIGHT,
+                  XmNtabOverflowMenu, True,
+                  XmNuniformTabSize, False,
                   XmNtopAttachment, XmATTACH_WIDGET,
                   XmNtopWidget, menu_bar,
                   XmNbottomAttachment, XmATTACH_WIDGET,

@@ -10,7 +10,7 @@ description: Actionable Motif system monitor with process SIGTERM/SIGKILL/renice
 
 ## Notebook tabs
 
-`ck-tasks` organizes system state across six tabs (opening on **Processes** by default) above a persistent four-segment status bar (`Processes`, `CPU Usage`, `Physical Memory`, and status text):
+`ck-tasks` organizes system state across six tabs (opening on **Processes** by default) inside a proportional `XmTabStack` (`XmTABS_SCROLLED` with `XmNtabOverflowMenu = True` so narrow windows show `<` / `>` scroll arrows, mouse-wheel tab scrolling, and a `▾` overflow tab list without clipping tab labels) above a persistent four-segment status bar (`Processes`, `CPU Usage`, `Physical Memory`, and status text):
 
 | Tab | Data sources | Capabilities |
 | --- | --- | --- |

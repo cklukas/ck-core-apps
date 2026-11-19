@@ -15,6 +15,7 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
 ## Key features
 
 - **Tabbed Motif interface (`XmTabStack`):**
+  - Uses proportional scrolled tabs (`XmTABS_SCROLLED` + `XmNtabOverflowMenu = True`) with mouse-wheel tab scrolling and a right-hand `<` / `>` / `▾` overflow menu when many tabs are open.
   - Each tab embeds an accelerated or software-rendered CEF view (automatically falling back to `--disable-gpu --disable-software-rasterizer --disable-gpu-compositing` when `libGL` is unavailable).
   - **Theme-colored active tabs:** An injected renderer bridge inspects `<meta name="theme-color">` and document background styles to tint the active Motif tab header to match the current site.
   - **Right-click tab menu:** Supports **Reload**, **Close Tab**, **Close Tabs to The Right**, and **Move Tab to New Window**.

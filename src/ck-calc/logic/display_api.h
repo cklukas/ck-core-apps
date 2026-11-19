@@ -27,6 +27,10 @@ void ck_calc_reset_state(AppState *app);
 void ck_calc_ensure_keyboard_focus(AppState *app);
 void ck_calc_reformat_display(AppState *app);
 
+/* Show a word such as COPIED in place of the display for half a second.
+ * The display itself, its text and the value behind it, is untouched. */
+void ck_calc_show_notice(AppState *app, const char *text);
+
 /* A value as the display writes it: grouped, with the locale's characters. */
 void ck_calc_format_value(AppState *app, DD value, char *out, size_t out_size);
 

@@ -6,6 +6,8 @@
 #include "formula_eval.h"
 #include "formula_mode.h"
 #include "calc_state.h"
+#include "../ui/history_panel.h"
+#include <stdio.h>
 
 static void ensure_reset_on_error(AppState *app)
 {
@@ -32,7 +34,8 @@ void input_handler_handle_digit(AppState *app, char digit)
         ck_calc_reset_state(app);
     }
     size_t len = strlen(app->display);
-    if (state->entering_new) {
+    /* a result, or a value put on the display, is replaced by the first digit */
+    if (state->entering_new || app->shown_value_valid) {
         if (state->pending_op == 0) {
             state->has_pending_value = false;
             state->last_op = 0;
@@ -67,7 +70,7 @@ void input_handler_handle_decimal(AppState *app)
     if (state->error_state) {
         ck_calc_reset_state(app);
     }
-    if (state->entering_new) {
+    if (state->entering_new || app->shown_value_valid) {
         char buf[3] = { '0', app->decimal_char, '\0' };
         strncpy(app->display, buf, sizeof(app->display));
         state->entering_new = false;
@@ -269,6 +272,13 @@ void input_handler_handle_equals(AppState *app)
         state->has_pending_value = true;
     }
     DD result = dd_from_double(0.0);
+    char expression[HISTORY_TEXT_MAX];
+    {
+        char lhs_text[MAX_DISPLAY_LEN], rhs_text[MAX_DISPLAY_LEN];
+        ck_calc_format_value(app, state->stored_value, lhs_text, sizeof(lhs_text));
+        ck_calc_format_value(app, rhs, rhs_text, sizeof(rhs_text));
+        snprintf(expression, sizeof(expression), "%s %c %s", lhs_text, op, rhs_text);
+    }
     if (!calc_state_apply_operation(state, op, rhs, &result)) {
         state->error_state = true;
         state->pending_op = 0;
@@ -280,6 +290,7 @@ void input_handler_handle_equals(AppState *app)
     }
     state->stored_value = result;
     ck_calc_set_display_value(app, result);
+    history_panel_add(app, expression, app->display, result);
     state->pending_op = 0;
     state->entering_new = true;
     ck_calc_refresh_indicators(app);

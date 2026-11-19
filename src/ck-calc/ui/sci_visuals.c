@@ -28,26 +28,30 @@ static void set_button_label(Widget btn, const char *label)
     key_face_set(btn, label);
 }
 
-void sci_visuals_register_button(AppState *app, const char *name, Widget button)
+void sci_visuals_register_button(AppState *app, const char *label, Widget button)
 {
-    if (!app || !name || !button) return;
-    if (strcmp(name, "sciR2C5") == 0) {
-        app->btn_sci_10x = button;
-    } else if (strcmp(name, "sciR3C5") == 0) {
-        app->btn_sci_log10 = button;
-    } else if (strcmp(name, "sciR4C1") == 0) {
-        app->btn_sci_sin = button;
-    } else if (strcmp(name, "sciR4C2") == 0) {
-        app->btn_sci_cos = button;
-    } else if (strcmp(name, "sciR4C3") == 0) {
-        app->btn_sci_tan = button;
-    } else if (strcmp(name, "sciR5C1") == 0) {
-        app->btn_sci_sinh = button;
-    } else if (strcmp(name, "sciR5C2") == 0) {
-        app->btn_sci_cosh = button;
-    } else if (strcmp(name, "sciR5C3") == 0) {
-        app->btn_sci_tanh = button;
-    }
+    if (!app || !label || !button) return;
+    /* the keys whose face changes while 2nd is down, by their plain label */
+    if (strcmp(label, "10^x") == 0)       app->btn_sci_10x = button;
+    else if (strcmp(label, "log10") == 0) app->btn_sci_log10 = button;
+    else if (strcmp(label, "sin") == 0)   app->btn_sci_sin = button;
+    else if (strcmp(label, "cos") == 0)   app->btn_sci_cos = button;
+    else if (strcmp(label, "tan") == 0)   app->btn_sci_tan = button;
+    else if (strcmp(label, "sinh") == 0)  app->btn_sci_sinh = button;
+    else if (strcmp(label, "cosh") == 0)  app->btn_sci_cosh = button;
+    else if (strcmp(label, "tanh") == 0)  app->btn_sci_tanh = button;
+}
+
+void sci_visuals_forget_buttons(AppState *app)
+{
+    if (!app) return;
+    app->btn_sci_10x = app->btn_sci_log10 = NULL;
+    app->btn_sci_sin = app->btn_sci_cos = app->btn_sci_tan = NULL;
+    app->btn_sci_sinh = app->btn_sci_cosh = app->btn_sci_tanh = NULL;
+    app->second_latched = false;
+    /* the cached colors belonged to the 2nd key that is gone */
+    app->second_shadow_cached = False;
+    app->second_color_cached = False;
 }
 
 static void refresh_second_button_labels(AppState *app, Boolean active)

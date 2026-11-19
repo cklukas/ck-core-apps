@@ -10,7 +10,11 @@
 extern "C" {
 #endif
 
-void sci_visuals_register_button(AppState *app, const char *name, Widget button);
+/* Note a function key by its plain label ("sin", "log10"). */
+void sci_visuals_register_button(AppState *app, const char *label, Widget button);
+
+/* The keypad is being rebuilt: drop every key noted, and a latched 2nd. */
+void sci_visuals_forget_buttons(AppState *app);
 void sci_visuals_update(AppState *app);
 /* Let go of a latched 2nd key, after the one function it applied to. */
 void sci_visuals_release_second(AppState *app);

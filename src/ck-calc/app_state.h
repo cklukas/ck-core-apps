@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include <X11/Intrinsic.h>
 #include <Xm/Xm.h>
@@ -13,6 +14,8 @@
 #include "logic/trig_mode.h"
 #include "logic/formula_eval.h"
 #include "logic/calc_state.h"
+#include "logic/history.h"
+#include "logic/prog_eval.h"
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -51,7 +54,7 @@ typedef struct AppState {
     bool         show_thousands;
     char         decimal_char;
     char         thousands_char;
-    int          mode; /* 0=basic, 1=scientific */
+    int          mode; /* 0=basic, 1=scientific, 2=programmer */
     TrigMode     trig_mode;
 
     bool         second_latched;   /* the 2nd key is down, for the next function key */
@@ -81,6 +84,7 @@ typedef struct AppState {
     Widget       btn_ac;
     Widget       view_mode_basic_btn;
     Widget       view_mode_sci_btn;
+    Widget       view_mode_prog_btn;
     Widget       btn_sci_10x;
     Widget       btn_sci_log10;
     Widget       btn_sci_sin;
@@ -93,10 +97,7 @@ typedef struct AppState {
     size_t       last_rand_len;
     char         last_rand_token[32];
 
-    XtIntervalId copy_flash_id;
-    char         copy_flash_backup[MAX_DISPLAY_LEN];
-    XtIntervalId paste_flash_id;
-    char         paste_flash_backup[MAX_DISPLAY_LEN];
+    XtIntervalId notice_id;       /* a word such as COPIED is on the display for a moment */
 
     Dimension    chrome_dy;
     Boolean      chrome_inited;
@@ -105,6 +106,26 @@ typedef struct AppState {
     Boolean      palette_ok;
 
     DD           memory_value;
+
+    /* Programmer mode */
+    ProgSettings prog;
+    char         prog_formula[256];
+    bool         prog_showing_result;
+    uint64_t     prog_last_result;
+    char         prog_last_formula[MAX_DISPLAY_LEN];
+    Widget       prog_panel;          /* the readout between display and keys */
+    Widget       prog_value_labels[3]; /* the value in the other bases: HEX, DEC, OCT */
+    Widget       prog_bits;           /* the bit field */
+    Widget       btn_hex_digits[6];   /* A-F */
+    Widget       btn_prog_base[4];    /* HEX, DEC, OCT, BIN */
+    Widget       btn_prog_word;
+    Widget       btn_prog_sign;
+
+    /* History tape */
+    History      history;
+    bool         show_history;
+    Widget       history_panel;
+    Widget       history_list;
     bool         memory_set;
 } AppState;
 

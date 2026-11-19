@@ -59,6 +59,8 @@
 #include "ui/keypad_layout.h"
 #include "ui/sci_visuals.h"
 #include "ui/key_face.h"
+#include "ui/prog_mode.h"
+#include "ui/history_panel.h"
 #include "ui/menu_handlers.h"
 #include "ui/window_metrics.h"
 #include "logic/formula_mode.h"
@@ -241,7 +243,13 @@ static bool get_current_value(AppState *app, DD *out_value)
 {
     if (!app || !out_value) return false;
     if (app->calc_state.error_state) return false;
-
+    if (app->mode == 2) {
+        uint64_t word = 0;
+        if (!prog_mode_current_value(app, &word)) return false;
+        *out_value = app->prog.is_signed ? dd_from_int(prog_as_signed(word, app->prog.bits))
+                                         : dd_from_uint(word);
+        return true;
+    }
     if (app->mode == 1) {
         if (app->formula_showing_result) {
             *out_value = app->formula_last_result;
@@ -286,6 +294,56 @@ static bool append_formula_token(AppState *app, const char *text, Boolean contin
     formula_mode_update_display(app);
     ck_calc_ensure_keyboard_focus(app);
     return true;
+}
+
+/* A whole number as a Programmer-mode word; false if it is not whole or
+ * does not fit the word size. */
+static bool value_as_word(const AppState *app, DD value, uint64_t *out)
+{
+    int64_t s = 0;
+    uint64_t u = 0;
+    int bits = app->prog.bits;
+    if (dd_is_negative(value)) {
+        if (!dd_to_int64(value, &s)) return false;
+        if (bits < 64 && s < -((int64_t)1 << (bits - 1))) return false;
+        *out = prog_wrap((uint64_t)s, bits);
+        return true;
+    }
+    if (!dd_to_uint64(value, &u)) return false;
+    if (bits < 64 && u > (((uint64_t)1 << bits) - 1)) return false;
+    *out = u;
+    return true;
+}
+
+void ck_calc_use_value(AppState *app, DD value)
+{
+    if (!app || !dd_is_finite(value)) return;
+    if (app->mode == 2) {
+        uint64_t word = 0;
+        if (value_as_word(app, value, &word)) prog_mode_set_value(app, word);
+        return;
+    }
+    if (app->calc_state.error_state) {
+        ck_calc_reset_state(app);
+    }
+    if (app->mode == 1) {
+        if (!formula_is_empty(&app->formula_ctx) && !app->formula_showing_result) {
+            /* into the formula being typed, as an operand */
+            char buf[80];
+            format_operand(value, buf, sizeof(buf));
+            append_formula_token(app, buf, False);
+            return;
+        }
+        formula_clear(&app->formula_ctx);
+        app->formula_last_result = value;
+        app->formula_showing_result = true;
+        app->last_formula[0] = '\0';
+        ck_calc_set_display_value(app, value);
+        return;
+    }
+    /* Basic mode: the value stands as an operand; the next digit replaces it. */
+    ck_calc_set_display_value(app, value);
+    app->calc_state.entering_new = false;
 }
 
 void ck_calc_cb_append_str(Widget w, XtPointer client_data, XtPointer call_data)
@@ -502,15 +560,7 @@ void ck_calc_cb_memory_recall(Widget w, XtPointer client_data, XtPointer call_da
     (void)call_data;
     AppState *app = g_app;
     if (!app || !app->memory_set) return;
-    DD value = app->memory_value;
-    if (app->mode == 1) {
-        char buf[80];
-        format_operand(value, buf, sizeof(buf));
-        append_formula_token(app, buf, False);
-    } else {
-        ck_calc_set_display_value(app, value);
-        app->calc_state.entering_new = true;
-    }
+    ck_calc_use_value(app, app->memory_value);
     ck_calc_ensure_keyboard_focus(app);
 }
 
@@ -525,6 +575,12 @@ static void cb_digit(Widget w, XtPointer client_data, XtPointer call_data)
     AppState *app = g_app;
     if (!app) return;
     char digit = (char)(uintptr_t)client_data;
+    if (app->mode == 2) {
+        prog_mode_digit(app, digit);
+        ck_calc_ensure_keyboard_focus(app);
+        return;
+    }
+    if (digit > '9') return;         /* A-F exist only in the Programmer mode */
     input_handler_handle_digit(app, digit);
 }
 
@@ -539,7 +595,7 @@ static void cb_decimal(Widget w, XtPointer client_data, XtPointer call_data)
     (void)client_data;
     (void)call_data;
     AppState *app = g_app;
-    if (!app) return;
+    if (!app || app->mode == 2) return;
     input_handler_handle_decimal(app);
 }
 
@@ -555,6 +611,11 @@ static void cb_backspace(Widget w, XtPointer client_data, XtPointer call_data)
     (void)call_data;
     AppState *app = g_app;
     if (!app) return;
+    if (app->mode == 2) {
+        prog_mode_backspace(app);
+        ck_calc_ensure_keyboard_focus(app);
+        return;
+    }
     input_handler_handle_backspace(app);
 }
 
@@ -570,6 +631,11 @@ static void cb_clear(Widget w, XtPointer client_data, XtPointer call_data)
     (void)call_data;
     AppState *app = g_app;
     if (!app) return;
+    if (app->mode == 2) {
+        prog_mode_reset(app);
+        ck_calc_ensure_keyboard_focus(app);
+        return;
+    }
     input_handler_handle_clear(app);
 }
 
@@ -585,6 +651,11 @@ static void cb_toggle_sign(Widget w, XtPointer client_data, XtPointer call_data)
     (void)call_data;
     AppState *app = g_app;
     if (!app) return;
+    if (app->mode == 2) {
+        prog_mode_negate(app);
+        ck_calc_ensure_keyboard_focus(app);
+        return;
+    }
     input_handler_handle_toggle_sign(app);
 }
 
@@ -600,6 +671,11 @@ static void cb_percent(Widget w, XtPointer client_data, XtPointer call_data)
     (void)call_data;
     AppState *app = g_app;
     if (!app) return;
+    if (app->mode == 2) {
+        prog_mode_operator(app, "MOD");
+        ck_calc_ensure_keyboard_focus(app);
+        return;
+    }
     input_handler_handle_percent(app);
 }
 
@@ -615,6 +691,11 @@ static void cb_operator(Widget w, XtPointer client_data, XtPointer call_data)
     AppState *app = g_app;
     if (!app) return;
     char op = (char)(uintptr_t)client_data;
+    if (app->mode == 2) {
+        prog_mode_arith(app, op);
+        ck_calc_ensure_keyboard_focus(app);
+        return;
+    }
     input_handler_handle_operator(app, op);
 }
 
@@ -630,6 +711,11 @@ static void cb_equals(Widget w, XtPointer client_data, XtPointer call_data)
     (void)call_data;
     AppState *app = g_app;
     if (!app) return;
+    if (app->mode == 2) {
+        prog_mode_equals(app);
+        ck_calc_ensure_keyboard_focus(app);
+        return;
+    }
     if (app->mode == 1) {
         if (app->calc_state.error_state) {
             ck_calc_reset_state(app);
@@ -647,6 +733,7 @@ static void cb_equals(Widget w, XtPointer client_data, XtPointer call_data)
             app->formula_last_result = result;
             app->formula_showing_result = true;
             ck_calc_set_display_value(app, result);
+            history_panel_add(app, app->last_formula, app->display, result);
         } else {
             formula_clear(&app->formula_ctx);
             set_error(app);
@@ -716,16 +803,27 @@ static void set_mode(AppState *app, int mode, Boolean from_menu)
 {
     if (!app) return;
     int prev_mode = app->mode;
-    if (mode != 0 && mode != 1) mode = 0;
+    if (mode < 0 || mode > 2) mode = 0;
     if (prev_mode == mode && from_menu) return;
     app->mode = mode;
-    if (mode == 1 && prev_mode != 1) {
-        formula_clear(&app->formula_ctx);
-        app->formula_showing_result = false;
+    if (mode != prev_mode) {
+        /* each mode has its own kind of entry: start it clean */
+        if (mode == 2) {
+            prog_mode_reset(app);
+        } else {
+            ck_calc_reset_state(app);
+        }
+    }
+    if (app->prog_panel) {
+        if (mode == 2) XtManageChild(app->prog_panel);
+        else XtUnmanageChild(app->prog_panel);
     }
 
     Boolean basic_set = (mode == 0) ? True : False;
     Boolean sci_set   = (mode == 1) ? True : False;
+    if (app->view_mode_prog_btn) {
+        XtVaSetValues(app->view_mode_prog_btn, XmNset, (mode == 2) ? True : False, NULL);
+    }
     if (app->view_mode_basic_btn) {
         XtVaSetValues(app->view_mode_basic_btn, XmNset, basic_set, NULL);
     }
@@ -739,11 +837,7 @@ static void set_mode(AppState *app, int mode, Boolean from_menu)
     }
 
     ck_calc_rebuild_keypad(app);
-
-    ck_calc_apply_current_mode_width(app);
-    ck_calc_apply_wm_hints(app);
-    ck_calc_lock_shell_dimensions(app);
-    ck_calc_log_mode_width(app, "set_mode");
+    ck_calc_window_fit(app, false);
 }
 
 
@@ -846,6 +940,39 @@ static void key_press_handler(Widget w, XtPointer client_data, XEvent *event, Bo
         return;   /* Ctrl+C, Ctrl+V, Ctrl+N are menu accelerators, not keys of the pad */
     }
 
+    if (app->mode == 2) {
+        /* a-f are digits here, and the logic operators have their C signs */
+        const char *word = NULL;
+        if (sym >= XK_a && sym <= XK_f) {
+            prog_mode_digit(app, (char)('A' + (sym - XK_a)));
+            return;
+        }
+        if (sym >= XK_A && sym <= XK_F) {
+            prog_mode_digit(app, (char)('A' + (sym - XK_A)));
+            return;
+        }
+        switch (sym) {
+            case XK_ampersand:   word = "AND"; break;
+            case XK_bar:         word = "OR";  break;
+            case XK_asciicircum: word = "XOR"; break;
+            case XK_asciitilde:  word = "NOT"; break;
+            case XK_less:        word = "<<";  break;
+            case XK_greater:     word = ">>";  break;
+            case XK_parenleft:   prog_mode_paren(app, '('); return;
+            case XK_parenright:  prog_mode_paren(app, ')'); return;
+            case XK_exclam:      return;
+            default: break;
+        }
+        if (word) {
+            prog_mode_operator(app, word);
+            return;
+        }
+        if (sym == XK_Escape) {
+            activate_button(app->btn_ac, event);
+            return;
+        }
+    }
+
     switch (sym) {
         case XK_BackSpace:
         case XK_Delete:
@@ -930,8 +1057,7 @@ static void shell_map_handler(Widget w, XtPointer client_data, XEvent *event, Bo
     if (!event || event->type != MapNotify) return;
     AppState *app = (AppState *)client_data;
     if (!app) return;
-    ck_calc_apply_current_mode_width(app);
-    ck_calc_lock_shell_dimensions(app);
+    ck_calc_window_fit(app, true);
 }
 
 static void build_ui(AppState *app)
@@ -1051,6 +1177,23 @@ static void build_ui(AppState *app)
         NULL
     );
     XtAddCallback(edit_paste, XmNactivateCallback, cb_display_paste, (XtPointer)app);
+    XtVaCreateManagedWidget("editSeparator", xmSeparatorGadgetClass, edit_pane, NULL);
+    Widget copy_history = XtVaCreateManagedWidget(
+        "copyHistoryItem",
+        xmPushButtonWidgetClass, edit_pane,
+        XmNlabelString, XmStringCreateLocalized("Copy History"),
+        XmNmnemonic,    'H',
+        NULL
+    );
+    XtAddCallback(copy_history, XmNactivateCallback, menu_handlers_cb_copy_history, (XtPointer)app);
+    Widget clear_history = XtVaCreateManagedWidget(
+        "clearHistoryItem",
+        xmPushButtonWidgetClass, edit_pane,
+        XmNlabelString, XmStringCreateLocalized("Clear History"),
+        XmNmnemonic,    'l',
+        NULL
+    );
+    XtAddCallback(clear_history, XmNactivateCallback, menu_handlers_cb_clear_history, (XtPointer)app);
 
     /* View menu */
     Widget view_pane = XmCreatePulldownMenu(menubar, "viewMenu", NULL, 0);
@@ -1072,6 +1215,54 @@ static void build_ui(AppState *app)
         NULL
     );
     XtAddCallback(thousand_toggle, XmNvalueChangedCallback, menu_handlers_cb_toggle_thousands, (XtPointer)app);
+
+    /* How results are written, and with how many digits. */
+    Arg radio_args[1];
+    XtSetArg(radio_args[0], XmNradioBehavior, True);
+    Widget notation_pane = XmCreatePulldownMenu(view_pane, "notationMenu", radio_args, 1);
+    XtVaCreateManagedWidget(
+        "notationCascade",
+        xmCascadeButtonWidgetClass, view_pane,
+        XmNlabelString, XmStringCreateLocalized("Notation"),
+        XmNmnemonic,    'N',
+        XmNsubMenuId,   notation_pane,
+        NULL
+    );
+    static const char *notation_names[DD_NOTATION_COUNT] = { "General", "Fixed", "Scientific", "Engineering" };
+    for (int i = 0; i < DD_NOTATION_COUNT; ++i) {
+        Widget item = XtVaCreateManagedWidget(
+            "notationItem",
+            xmToggleButtonWidgetClass, notation_pane,
+            XmNlabelString,   XmStringCreateLocalized((char *)notation_names[i]),
+            XmNindicatorType, XmONE_OF_MANY,
+            XmNset,           (app->notation == (DDNotation)i) ? True : False,
+            NULL
+        );
+        XtAddCallback(item, XmNvalueChangedCallback, menu_handlers_cb_notation, (XtPointer)(intptr_t)i);
+    }
+    Widget digits_pane = XmCreatePulldownMenu(view_pane, "digitsMenu", radio_args, 1);
+    XtVaCreateManagedWidget(
+        "digitsCascade",
+        xmCascadeButtonWidgetClass, view_pane,
+        XmNlabelString, XmStringCreateLocalized("Digits"),
+        XmNmnemonic,    'D',
+        XmNsubMenuId,   digits_pane,
+        NULL
+    );
+    static const int digit_choices[] = { 0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25 };
+    for (size_t i = 0; i < sizeof(digit_choices) / sizeof(digit_choices[0]); ++i) {
+        char text[8];
+        snprintf(text, sizeof(text), "%d", digit_choices[i]);
+        Widget item = XtVaCreateManagedWidget(
+            "digitsItem",
+            xmToggleButtonWidgetClass, digits_pane,
+            XmNlabelString,   XmStringCreateLocalized(text),
+            XmNindicatorType, XmONE_OF_MANY,
+            XmNset,           (app->digits == digit_choices[i]) ? True : False,
+            NULL
+        );
+        XtAddCallback(item, XmNvalueChangedCallback, menu_handlers_cb_digits, (XtPointer)(intptr_t)digit_choices[i]);
+    }
 
     XtVaCreateManagedWidget(
         "viewSeparator",
@@ -1097,10 +1288,34 @@ static void build_ui(AppState *app)
         XmNset, (app->mode == 1) ? True : False,
         NULL
     );
+    Widget mode_prog = XtVaCreateManagedWidget(
+        "modeProgrammer",
+        xmToggleButtonWidgetClass, view_pane,
+        XmNlabelString, XmStringCreateLocalized("Programmer"),
+        XmNindicatorType, XmONE_OF_MANY,
+        XmNvisibleWhenOff, True,
+        XmNset, (app->mode == 2) ? True : False,
+        NULL
+    );
     app->view_mode_basic_btn = mode_basic;
     app->view_mode_sci_btn   = mode_sci;
+    app->view_mode_prog_btn  = mode_prog;
     XtAddCallback(mode_basic, XmNvalueChangedCallback, cb_mode_toggle, (XtPointer)(intptr_t)0);
     XtAddCallback(mode_sci,   XmNvalueChangedCallback, cb_mode_toggle, (XtPointer)(intptr_t)1);
+    XtAddCallback(mode_prog,  XmNvalueChangedCallback, cb_mode_toggle, (XtPointer)(intptr_t)2);
+
+    XtVaCreateManagedWidget("historySeparator", xmSeparatorGadgetClass, view_pane, NULL);
+    Widget history_toggle = XtVaCreateManagedWidget(
+        "historyToggle",
+        xmToggleButtonWidgetClass, view_pane,
+        XmNlabelString,     XmStringCreateLocalized("Show History"),
+        XmNmnemonic,        'H',
+        XmNaccelerator,     "Ctrl<Key>H",
+        XmNacceleratorText, XmStringCreateLocalized("Ctrl+H"),
+        XmNset,             app->show_history ? True : False,
+        NULL
+    );
+    XtAddCallback(history_toggle, XmNvalueChangedCallback, menu_handlers_cb_toggle_history, (XtPointer)app);
 
     /* Help menu */
     Widget help_pane = XmCreatePulldownMenu(menubar, "helpMenu", NULL, 0);
@@ -1197,6 +1412,9 @@ static void build_ui(AppState *app)
     XtAddEventHandler(display_label, ButtonPressMask, True, display_button_handler, (XtPointer)app);
     XtAddEventHandler(app->info_label, ButtonPressMask, True, display_button_handler, (XtPointer)app);
 
+    prog_mode_create_panel(app, content_form, display_frame);
+    history_panel_create(app, main_form, menubar);
+
     /* Context menu for display (Copy/Paste) */
     Widget menu = XmCreatePopupMenu(display_label, "displayPopup", NULL, 0);
     app->display_menu = menu;
@@ -1236,6 +1454,10 @@ int main(int argc, char *argv[])
     app.show_thousands = true;
     app.notation = DD_NOTATION_GENERAL;
     app.digits = 12;
+    app.prog.bits = 64;
+    app.prog.is_signed = true;
+    app.prog.base = 10;
+    history_init(&app.history);
     app.mode = 0; /* basic by default */
     app.trig_mode = TRIG_MODE_RAD;
     ck_calc_load_view_state(&app);
@@ -1256,6 +1478,7 @@ int main(int argc, char *argv[])
                                   XmNkeyboardFocusPolicy, XmEXPLICIT,
                                   NULL);
 
+    XtVaSetValues(app.shell, XmNuserData, (XtPointer)&app, NULL);
     DtInitialize(XtDisplay(app.shell), app.shell, "CkCalc", "CkCalc");
     Display *dpy = XtDisplay(app.shell);
     Colormap cmap = DefaultColormapOfScreen(XtScreen(app.shell));
@@ -1284,9 +1507,9 @@ int main(int argc, char *argv[])
     }
 
     build_ui(&app);
+    ck_calc_window_setup(&app);
+    history_panel_set_visible(&app, app.show_history);
     set_mode(&app, app.mode, False);
-    ck_calc_log_mode_width(&app, "startup");
-    ck_calc_apply_wm_hints(&app);
 
     if (app.session_data) {
         if (!session_apply_geometry(app.shell, app.session_data, "x", "y", "w", "h")) {
@@ -1296,12 +1519,10 @@ int main(int argc, char *argv[])
         center_shell_on_screen(app.shell);
     }
 
-    ck_calc_apply_current_mode_width(&app);
-    ck_calc_lock_shell_dimensions(&app);
+    ck_calc_window_fit(&app, true);
 
     XtRealizeWidget(app.shell);
-    ck_calc_apply_wm_hints(&app);
-    ck_calc_lock_shell_dimensions(&app);
+    ck_calc_window_fit(&app, true);
 
     /* Keyboard handler for shortcuts/digits */
     XtAddEventHandler(app.shell, StructureNotifyMask, False, shell_map_handler, (XtPointer)&app);

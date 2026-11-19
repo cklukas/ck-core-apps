@@ -11,62 +11,12 @@
 
 #include "logic/display_api.h"
 #include "logic/formula_eval.h"
+#include "ui/history_panel.h"
+#include "ui/prog_mode.h"
 
-static void copy_flash_reset(XtPointer client_data, XtIntervalId *id)
+void ck_calc_clipboard_copy_text(AppState *app, const char *text)
 {
-    (void)id;
-    AppState *app = (AppState *)client_data;
-    if (!app) return;
-    if (app->copy_flash_id) {
-        app->copy_flash_id = 0;
-    }
-    if (app->copy_flash_backup[0]) {
-        ck_calc_set_display(app, app->copy_flash_backup);
-        app->copy_flash_backup[0] = '\0';
-    }
-}
-
-static void paste_flash_reset(XtPointer client_data, XtIntervalId *id)
-{
-    (void)id;
-    AppState *app = (AppState *)client_data;
-    if (!app) return;
-    if (app->paste_flash_id) {
-        app->paste_flash_id = 0;
-    }
-    if (app->paste_flash_backup[0]) {
-        ck_calc_set_display(app, app->paste_flash_backup);
-        app->paste_flash_backup[0] = '\0';
-    }
-}
-
-void ck_calc_clipboard_copy(AppState *app)
-{
-    if (!app || !app->shell) return;
-    if (app->copy_flash_id) {
-        XtRemoveTimeOut(app->copy_flash_id);
-        app->copy_flash_id = 0;
-    }
-    /* Copy the value, not the text: of a formula that is its result. A
-     * formula that does not evaluate has no value to copy. */
-    DD val;
-    if (app->mode == 1 && app->formula_showing_result) {
-        val = app->formula_last_result;
-    } else if (app->mode == 1 && !formula_is_empty(&app->formula_ctx)) {
-        if (!formula_evaluate(&app->formula_ctx, &val, app->trig_mode, &app->formula_last_result)) return;
-    } else {
-        val = ck_calc_current_input(app);
-    }
-    strncpy(app->copy_flash_backup, app->display, sizeof(app->copy_flash_backup) - 1);
-    app->copy_flash_backup[sizeof(app->copy_flash_backup) - 1] = '\0';
-
-    ck_calc_set_display(app, "COPIED");
-    app->copy_flash_id = XtAppAddTimeOut(app->app_context, 500, copy_flash_reset, (XtPointer)app);
-
-    char buf[128];
-    /* as shown, but plain: '.' as the decimal point and no grouping */
-    dd_format(val, app->notation, app->digits, buf, sizeof(buf));
-
+    if (!app || !app->shell || !text) return;
     Display *dpy = XtDisplay(app->shell);
     if (!dpy || !XtIsRealized(app->shell)) return;
     Window win = XtWindow(app->shell);
@@ -75,37 +25,56 @@ void ck_calc_clipboard_copy(AppState *app)
     int status = XmClipboardStartCopy(dpy, win, label, CurrentTime, NULL, NULL, &item_id);
     if (label) XmStringFree(label);
     if (status != ClipboardSuccess) return;
-    status = XmClipboardCopy(dpy, win, item_id, "STRING", buf, (int)strlen(buf), 0, NULL);
+    XmClipboardCopy(dpy, win, item_id, "STRING", (XtPointer)text, (unsigned long)strlen(text), 0, NULL);
     XmClipboardEndCopy(dpy, win, item_id);
-    (void)status;
 }
 
-void ck_calc_clipboard_paste(AppState *app)
+void ck_calc_clipboard_copy(AppState *app)
 {
     if (!app || !app->shell) return;
+    char buf[128];
 
-    if (app->paste_flash_id) {
-        XtRemoveTimeOut(app->paste_flash_id);
-        app->paste_flash_id = 0;
+    /* Copy the value, not the text: of a formula that is its result. A
+     * formula that does not evaluate has no value to copy. The text is
+     * plain: '.' as the decimal point and no grouping. */
+    if (app->mode == 2) {
+        uint64_t value = 0;
+        if (!prog_mode_current_value(app, &value)) return;
+        prog_format(value, &app->prog, app->prog.base, buf, sizeof(buf));
+    } else {
+        DD val;
+        if (app->mode == 1 && app->formula_showing_result) {
+            val = app->formula_last_result;
+        } else if (app->mode == 1 && !formula_is_empty(&app->formula_ctx)) {
+            if (!formula_evaluate(&app->formula_ctx, &val, app->trig_mode, &app->formula_last_result)) return;
+        } else {
+            val = ck_calc_current_input(app);
+        }
+        dd_format(val, app->notation, app->digits, buf, sizeof(buf));
     }
+    ck_calc_clipboard_copy_text(app, buf);
+    ck_calc_show_notice(app, "COPIED");
+}
 
+/* The text on the clipboard, or false if there is none. */
+static bool retrieve_text(AppState *app, char *data, size_t data_size)
+{
     Display *dpy = XtDisplay(app->shell);
-    if (!dpy || !XtIsRealized(app->shell)) return;
+    if (!dpy || !XtIsRealized(app->shell)) return false;
     Window win = XtWindow(app->shell);
     Time ts = XtLastTimestampProcessed(dpy);
 
 
-    char data[512];
     unsigned long out_len = 0;
     long private_id = 0;
     int status = XmClipboardStartRetrieve(dpy, win, ts);
     if (status == ClipboardSuccess || status == ClipboardTruncate) {
-        status = XmClipboardRetrieve(dpy, win, "STRING", data, sizeof(data)-1, (unsigned long *)&out_len, &private_id);
+        status = XmClipboardRetrieve(dpy, win, "STRING", data, data_size-1, (unsigned long *)&out_len, &private_id);
         if (status != ClipboardSuccess && status != ClipboardTruncate) {
-            status = XmClipboardRetrieve(dpy, win, "COMPOUND_TEXT", data, sizeof(data)-1, (unsigned long *)&out_len, &private_id);
+            status = XmClipboardRetrieve(dpy, win, "COMPOUND_TEXT", data, data_size-1, (unsigned long *)&out_len, &private_id);
         }
         if (status != ClipboardSuccess && status != ClipboardTruncate) {
-            status = XmClipboardRetrieve(dpy, win, "UTF8_STRING", data, sizeof(data)-1, (unsigned long *)&out_len, &private_id);
+            status = XmClipboardRetrieve(dpy, win, "UTF8_STRING", data, data_size-1, (unsigned long *)&out_len, &private_id);
         }
         XmClipboardEndRetrieve(dpy, win);
     }
@@ -116,30 +85,68 @@ void ck_calc_clipboard_paste(AppState *app)
         char *buf = XFetchBuffer(dpy, &bytes, 0);
         if (!buf || bytes <= 0) {
             if (buf) XFree(buf);
-            return;
+            return false;
         }
-        size_t copy_len = (bytes < (int)sizeof(data)-1) ? (size_t)bytes : sizeof(data)-1;
+        size_t copy_len = (bytes < (int)data_size-1) ? (size_t)bytes : data_size-1;
         memcpy(data, buf, copy_len);
         data[copy_len] = '\0';
         XFree(buf);
     } else {
-        data[(out_len < sizeof(data)-1) ? out_len : (sizeof(data)-1)] = '\0';
+        data[(out_len < data_size-1) ? out_len : (data_size-1)] = '\0';
     }
 
+    return true;
+}
+
+static void paste_programmer(AppState *app, const char *data)
+{
+    /* the digits of the current base, with an optional sign; blanks between
+     * groups are skipped and anything else ends the number */
+    char formula[80];
+    size_t pos = 0;
+    const char *p = data;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p == '-') formula[pos++] = *p++;
+    for (; *p && pos + 1 < sizeof(formula); ++p) {
+        char c = *p;
+        if (c >= 'a' && c <= 'f') c = (char)(c - 'a' + 'A');
+        if (c == ' ') continue;
+        int d = (c >= '0' && c <= '9') ? c - '0' : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+        if (d < 0 || d >= app->prog.base) break;
+        formula[pos++] = c;
+    }
+    formula[pos] = '\0';
+    uint64_t value = 0;
+    if (!prog_evaluate(formula, &app->prog, NULL, &value)) return;
+    prog_mode_set_value(app, value);
+    ck_calc_show_notice(app, "PASTED");
+}
+
+void ck_calc_clipboard_paste(AppState *app)
+{
+    if (!app || !app->shell) return;
+    char data[512];
+    if (!retrieve_text(app, data, sizeof(data))) return;
+
+    if (app->mode == 2) {
+        paste_programmer(app, data);
+        return;
+    }
+
+    /* A number as people write it: either separator may be the decimal
+     * point once the grouping character of this locale is set aside. */
     char cleaned[128];
     size_t pos = 0;
-    char decimal_seen = 0;
+    bool decimal_seen = false;
     for (size_t i = 0; data[i] && pos + 1 < sizeof(cleaned); ++i) {
         char c = data[i];
-        if (c == '\0' || c == '\n' || c == '\r' || c == '\t' || c == ' ') continue;
+        if (c == '\n' || c == '\r' || c == '\t' || c == ' ') continue;
         if (c == app->thousands_char) continue;
         if (c == ',' || c == '.') {
             if (decimal_seen) continue;
             cleaned[pos++] = '.';
-            decimal_seen = 1;
-            continue;
-        }
-        if (c == '+' || c == '-' || (c >= '0' && c <= '9')) {
+            decimal_seen = true;
+        } else if (c == '+' || c == '-' || (c >= '0' && c <= '9')) {
             cleaned[pos++] = c;
         } else if (c == 'e' || c == 'E') {
             cleaned[pos++] = 'E';
@@ -147,12 +154,6 @@ void ck_calc_clipboard_paste(AppState *app)
     }
     cleaned[pos] = '\0';
 
-
-    if (pos == 0) {
-        return;
-    }
-
-    /* a number, with an optional sign; anything after it is ignored */
     const char *digits = cleaned;
     bool negative = false;
     if (*digits == '+' || *digits == '-') {
@@ -160,23 +161,9 @@ void ck_calc_clipboard_paste(AppState *app)
         digits++;
     }
     DD val;
-    if (dd_parse(digits, &val) == 0 || !dd_is_finite(val)) {
-        return;
-    }
+    if (dd_parse(digits, &val) == 0 || !dd_is_finite(val)) return;
     if (negative) val = dd_neg(val);
 
-    ck_calc_set_display_value(app, val);
-    if (app->mode == 1) {
-        /* In a formula the pasted number stands like a result: an operator
-         * continues from it, a digit replaces it. */
-        formula_clear(&app->formula_ctx);
-        app->formula_last_result = val;
-        app->formula_showing_result = true;
-        app->last_formula[0] = '\0';
-    }
-    strncpy(app->paste_flash_backup, app->display, sizeof(app->paste_flash_backup) - 1);
-    app->paste_flash_backup[sizeof(app->paste_flash_backup) - 1] = '\0';
-    app->paste_flash_id = XtAppAddTimeOut(app->app_context, 500, paste_flash_reset, (XtPointer)app);
-    ck_calc_set_display(app, "PASTED");
-    app->calc_state.entering_new = false;
+    ck_calc_use_value(app, val);
+    ck_calc_show_notice(app, "PASTED");
 }

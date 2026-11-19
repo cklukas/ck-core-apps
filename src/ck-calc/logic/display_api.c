@@ -79,6 +79,23 @@ static void ensure_keyboard_focus(AppState *app)
     }
 }
 
+static void notice_done(XtPointer client_data, XtIntervalId *id)
+{
+    (void)id;
+    AppState *app = (AppState *)client_data;
+    if (!app) return;
+    app->notice_id = 0;
+    update_display(app);
+}
+
+void ck_calc_show_notice(AppState *app, const char *text)
+{
+    if (!app || !app->display_label || !text) return;
+    if (app->notice_id) XtRemoveTimeOut(app->notice_id);
+    set_label_text(app->display_label, text);
+    app->notice_id = XtAppAddTimeOut(app->app_context, 500, notice_done, app);
+}
+
 void ck_calc_format_value(AppState *app, DD value, char *out, size_t out_size)
 {
     format_number(app, value, out, out_size);
@@ -95,6 +112,10 @@ void ck_calc_refresh_indicators(AppState *app)
     } else if (app->mode == 1) {
         if (app->formula_showing_result && app->last_formula[0]) {
             snprintf(info, sizeof(info), "%s =", app->last_formula);
+        }
+    } else if (app->mode == 2) {
+        if (app->prog_showing_result && app->prog_last_formula[0]) {
+            snprintf(info, sizeof(info), "%s =", app->prog_last_formula);
         }
     } else if (state->pending_op && state->has_pending_value) {
         char value[MAX_DISPLAY_LEN];

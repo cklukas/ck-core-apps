@@ -2,6 +2,25 @@
 
 ## 2026-11-19
 
+- Extend `ck-calc` into a workstation calculator (`src/ck-calc/`,
+  `tests/ck_calc_test.c`, `tests/ck_calc_dd_test.c`, `docs/tools/ck-calc.md`,
+  `Makefile`):
+  - Numbers are double-doubles of about 31 digits (`logic/ddnum.c`), so the
+    digits shown are all correct and decimal arithmetic comes out as typed;
+    the library is checked against 203 reference values computed to 40
+    digits. A result stays behind the display at full precision, and a
+    formula refers to the previous result as `ans`.
+  - **View → Notation / Digits**: General, Fixed, Scientific or Engineering
+    with 0 to 25 digits.
+  - **Programmer mode**: words of 8, 16, 32 or 64 bits, signed or unsigned,
+    in base 16, 10, 8 or 2; `AND` `OR` `XOR` `NOT` `NAND` `NOR` `XNOR`,
+    shifts and rotates; the value in three bases at once and a clickable
+    bit field.
+  - **History tape** (`Ctrl+H`): every completed calculation, click to reuse
+    the result, copy as text.
+  - The window is resizable; the keypad is a grid that scales with it.
+  - Copy and paste work in every mode, and no longer disturb the value on
+    the display while `COPIED` / `PASTED` is shown.
 - Give the `ck-calc` keys mathematical faces (`src/ck-calc/ui/key_face.c`,
   `src/ck-calc/ui/keypad_layout.c`, `docs/tools/ck-calc.md`, `Makefile`):
   - The CDE interface font is a Latin-1 bitmap font without a radical, pi, a

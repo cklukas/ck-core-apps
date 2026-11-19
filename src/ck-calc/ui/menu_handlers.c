@@ -19,6 +19,9 @@
 #include "../../shared/about_dialog.h"
 #include "../logic/display_api.h"
 #include "../logic/formula_mode.h"
+#include "history_panel.h"
+#include "window_metrics.h"
+#include <stdint.h>
 #include "../app_state_utils.h"
 
 static Widget g_about_shell = NULL;
@@ -132,6 +135,9 @@ static void show_about_dialog(AppState *app)
 void menu_handlers_refresh_display(AppState *app)
 {
     if (!app) return;
+    if (app->mode == 2) {
+        return;                      /* whole numbers have no notation */
+    }
     if (app->mode != 1) {
         ck_calc_redisplay(app);
     } else if (app->formula_showing_result) {
@@ -139,6 +145,70 @@ void menu_handlers_refresh_display(AppState *app)
     } else {
         formula_mode_update_display(app);   /* a formula is shown as typed */
     }
+}
+
+/* The application state; the menu items of the notation and digit lists
+ * carry their value, not the state, as client data. */
+static AppState *state_of(Widget w)
+{
+    AppState *app = NULL;
+    Widget shell = w;
+    while (shell && !XtIsApplicationShell(shell)) shell = XtParent(shell);
+    if (shell) XtVaGetValues(shell, XmNuserData, &app, NULL);
+    return app;
+}
+
+void menu_handlers_cb_notation(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)call_data;
+    AppState *app = state_of(w);
+    if (!app || !XmToggleButtonGetState(w)) return;
+    app->notation = (DDNotation)(intptr_t)client_data;
+    ck_calc_save_view_state(app);
+    menu_handlers_refresh_display(app);
+    ck_calc_ensure_keyboard_focus(app);
+}
+
+void menu_handlers_cb_digits(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)call_data;
+    AppState *app = state_of(w);
+    if (!app || !XmToggleButtonGetState(w)) return;
+    app->digits = (int)(intptr_t)client_data;
+    ck_calc_save_view_state(app);
+    menu_handlers_refresh_display(app);
+    ck_calc_ensure_keyboard_focus(app);
+}
+
+void menu_handlers_cb_toggle_history(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)call_data;
+    AppState *app = (AppState *)client_data;
+    if (!app) return;
+    history_panel_set_visible(app, XmToggleButtonGetState(w) != False);
+    ck_calc_save_view_state(app);
+    ck_calc_window_fit(app, false);
+    ck_calc_ensure_keyboard_focus(app);
+}
+
+void menu_handlers_cb_copy_history(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)call_data;
+    AppState *app = (AppState *)client_data;
+    if (!app) return;
+    history_panel_copy(app);
+    ck_calc_ensure_keyboard_focus(app);
+}
+
+void menu_handlers_cb_clear_history(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)call_data;
+    AppState *app = (AppState *)client_data;
+    if (!app) return;
+    history_panel_clear(app);
+    ck_calc_ensure_keyboard_focus(app);
 }
 
 void menu_handlers_cb_toggle_thousands(Widget w, XtPointer client_data, XtPointer call_data)

@@ -233,7 +233,8 @@ CK_CALC_SRCS := src/ck-calc/ck-calc.c src/ck-calc/app_state_utils.c src/ck-calc/
                 src/ck-calc/logic/display_api.c src/ck-calc/logic/input_handler.c \
                 src/ck-calc/ui/keypad_layout.c src/ck-calc/ui/sci_visuals.c \
                 src/ck-calc/ui/key_face.c src/ck-calc/ui/window_metrics.c \
-                src/ck-calc/ui/menu_handlers.c \
+                src/ck-calc/ui/menu_handlers.c src/ck-calc/ui/prog_mode.c \
+                src/ck-calc/ui/history_panel.c \
                 $(CK_CALC_LOGIC) \
                 src/shared/session_utils.c src/shared/about_dialog.c \
                 src/shared/config_utils.c src/shared/cde_palette.c

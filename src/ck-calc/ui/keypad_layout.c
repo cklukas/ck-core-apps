@@ -14,9 +14,20 @@
 #include "../../shared/cde_palette.h"
 #include "sci_visuals.h"
 #include "key_face.h"
+#include "prog_mode.h"
 #include "../logic/display_api.h"
 
-static const char *SCI_LABELS[5][6] = {
+/* The keypad is a grid: a block of function keys, six columns wide, in the
+ * Scientific and Programmer modes, and the number pad of four columns in
+ * every mode. All keys are attached to grid positions on all four sides, so
+ * the pad scales with the window. */
+
+#define PAD_ROWS 5
+#define FUNCTION_COLS 6
+#define NUMBER_COLS 4
+#define GRID_BASE 1000
+
+static const char *SCI_LABELS[PAD_ROWS][FUNCTION_COLS] = {
     { "(", ")", "mc",  "m+",   "m-",  "mr" },
     { "2nd", "x^2", "x^3", "x^y",  "e^x","10^x" },
     { "1/x", "sqrt", "cbrt", "x^1/y", "ln", "log10" },
@@ -24,43 +35,36 @@ static const char *SCI_LABELS[5][6] = {
     { "Rand", "sinh", "cosh", "tanh", "pi",  "Rad" }
 };
 
-static const char *get_sci_label(int row, int col)
-{
-    if (row < 0 || row >= 5 || col < 0 || col >= 6) return "?";
-    return SCI_LABELS[row][col];
-}
+static const char *PROG_LABELS[PAD_ROWS][FUNCTION_COLS] = {
+    { "(",    ")",   "mc",   "m+",  "m-",   "mr"   },
+    { "AND",  "OR",  "XOR",  "NOT", "<<",   ">>"   },
+    { "ROL",  "ROR", "00",   "D",   "E",    "F"    },
+    { "NAND", "NOR", "XNOR", "A",   "B",    "C"    },
+    { "HEX",  "DEC", "OCT",  "BIN", "Word", "Sign" }
+};
 
 static Widget create_key_button(Widget parent, const char *name, const char *label,
-                                Widget top_widget, Boolean align_top,
-                                int col, int col_span, int col_step,
+                                int row, int col, int total_cols,
                                 XtCallbackProc cb, XtPointer data)
 {
-    Arg args[12];
+    Arg args[16];
     int n = 0;
-    XtSetArg(args[n], XmNleftAttachment,  XmATTACH_POSITION); n++;
-    XtSetArg(args[n], XmNleftPosition,    col * col_step); n++;
-    XtSetArg(args[n], XmNrightAttachment, XmATTACH_POSITION); n++;
-    XtSetArg(args[n], XmNrightPosition,   (col + col_span) * col_step); n++;
-    XtSetArg(args[n], XmNleftOffset,      4); n++;
-    XtSetArg(args[n], XmNrightOffset,     4); n++;
-    if (top_widget) {
-        XtSetArg(args[n], XmNtopWidget, top_widget); n++;
-        if (align_top) {
-            XtSetArg(args[n], XmNtopAttachment, XmATTACH_OPPOSITE_WIDGET); n++;
-            XtSetArg(args[n], XmNtopOffset,     0); n++;
-        } else {
-            XtSetArg(args[n], XmNtopAttachment, XmATTACH_WIDGET); n++;
-            XtSetArg(args[n], XmNtopOffset,     6); n++;
-        }
-    } else {
-        XtSetArg(args[n], XmNtopAttachment, XmATTACH_FORM); n++;
-        XtSetArg(args[n], XmNtopOffset,     6); n++;
-    }
-
+    XtSetArg(args[n], XmNleftAttachment,   XmATTACH_POSITION); n++;
+    XtSetArg(args[n], XmNleftPosition,     col * GRID_BASE / total_cols); n++;
+    XtSetArg(args[n], XmNrightAttachment,  XmATTACH_POSITION); n++;
+    XtSetArg(args[n], XmNrightPosition,    (col + 1) * GRID_BASE / total_cols); n++;
+    XtSetArg(args[n], XmNtopAttachment,    XmATTACH_POSITION); n++;
+    XtSetArg(args[n], XmNtopPosition,      row * GRID_BASE / PAD_ROWS); n++;
+    XtSetArg(args[n], XmNbottomAttachment, XmATTACH_POSITION); n++;
+    XtSetArg(args[n], XmNbottomPosition,   (row + 1) * GRID_BASE / PAD_ROWS); n++;
+    XtSetArg(args[n], XmNleftOffset,       4); n++;
+    XtSetArg(args[n], XmNrightOffset,      4); n++;
+    XtSetArg(args[n], XmNtopOffset,        3); n++;
+    XtSetArg(args[n], XmNbottomOffset,     3); n++;
+    XtSetArg(args[n], XmNrecomputeSize,    False); n++;
     Widget btn = XmCreatePushButton(parent, (char *)name, args, n);
     XmString xms = XmStringCreateLocalized((char *)label);
-    /* The label is kept for the face pass at the end of ck_calc_rebuild_keypad(). */
-    XtVaSetValues(btn, XmNlabelString, xms, XmNuserData, (XtPointer)label, NULL);
+    XtVaSetValues(btn, XmNlabelString, xms, NULL);
     XmStringFree(xms);
     XtManageChild(btn);
     if (cb) XtAddCallback(btn, XmNactivateCallback, cb, data);
@@ -146,48 +150,6 @@ void ck_calc_cleanup_scientific_font(AppState *app)
     cleanup_scientific_font(app);
 }
 
-static void register_scientific_button(AppState *app,
-                                       Widget button,
-                                       Widget stash[],
-                                       size_t *count,
-                                       size_t capacity,
-                                       Dimension height,
-                                       Boolean flushed)
-{
-    if (!button || !stash || !count || capacity == 0) return;
-    if (flushed) {
-        if (height > 0) {
-            XtVaSetValues(button, XmNheight, height, NULL);
-        }
-        if (app && app->sci_font_list) {
-            apply_scientific_button_font(app, button);
-        }
-        return;
-    }
-    if (*count < capacity) {
-        stash[(*count)++] = button;
-    }
-}
-
-static void flush_scientific_extra_buttons(AppState *app,
-                                           Widget stash[],
-                                           size_t *count,
-                                           Dimension height)
-{
-    if (!app || !stash || !count || *count == 0) return;
-    for (size_t i = 0; i < *count; ++i) {
-        Widget button = stash[i];
-        if (!button) continue;
-        if (height > 0) {
-            XtVaSetValues(button, XmNheight, height, NULL);
-        }
-        if (app->sci_font_list) {
-            apply_scientific_button_font(app, button);
-        }
-    }
-    *count = 0;
-}
-
 extern void ck_calc_cb_backspace(Widget, XtPointer, XtPointer);
 extern void ck_calc_cb_clear(Widget, XtPointer, XtPointer);
 extern void ck_calc_cb_percent(Widget, XtPointer, XtPointer);
@@ -207,10 +169,18 @@ extern void ck_calc_cb_memory_add(Widget, XtPointer, XtPointer);
 extern void ck_calc_cb_memory_subtract(Widget, XtPointer, XtPointer);
 extern void ck_calc_cb_memory_recall(Widget, XtPointer, XtPointer);
 
+static bool is_memory_key(const char *op, XtCallbackProc *cb)
+{
+    if (strcmp(op, "mc") == 0) { *cb = ck_calc_cb_memory_clear; return true; }
+    if (strcmp(op, "m+") == 0) { *cb = ck_calc_cb_memory_add; return true; }
+    if (strcmp(op, "m-") == 0) { *cb = ck_calc_cb_memory_subtract; return true; }
+    if (strcmp(op, "mr") == 0) { *cb = ck_calc_cb_memory_recall; return true; }
+    return false;
+}
+
 static void assign_sci_action(AppState *app, Widget button, const char *op)
 {
-    if (!app || !button || !op) return;
-
+    XtCallbackProc memory = NULL;
     if (strcmp(op, "(") == 0 || strcmp(op, ")") == 0) {
         XtAddCallback(button, XmNactivateCallback, ck_calc_cb_append_str, (XtPointer)op);
     } else if (strcmp(op, "EE") == 0) {
@@ -219,21 +189,80 @@ static void assign_sci_action(AppState *app, Widget button, const char *op)
         XtAddCallback(button, XmNactivateCallback, ck_calc_cb_insert_constant, (XtPointer)op);
     } else if (strcmp(op, "Rand") == 0) {
         XtAddCallback(button, XmNactivateCallback, ck_calc_cb_insert_random, NULL);
-    } else if (strcmp(op, "mc") == 0) {
-        XtAddCallback(button, XmNactivateCallback, ck_calc_cb_memory_clear, NULL);
-    } else if (strcmp(op, "m+") == 0) {
-        XtAddCallback(button, XmNactivateCallback, ck_calc_cb_memory_add, NULL);
-    } else if (strcmp(op, "m-") == 0) {
-        XtAddCallback(button, XmNactivateCallback, ck_calc_cb_memory_subtract, NULL);
-    } else if (strcmp(op, "mr") == 0) {
-        XtAddCallback(button, XmNactivateCallback, ck_calc_cb_memory_recall, NULL);
+    } else if (is_memory_key(op, &memory)) {
+        XtAddCallback(button, XmNactivateCallback, memory, NULL);
     } else if (strcmp(op, "Rad") == 0) {
         app->btn_trig_unit = button;
         XtAddCallback(button, XmNactivateCallback, ck_calc_cb_toggle_trig_mode, NULL);
-    } else if (strcmp(op, "2nd") != 0) {
+    } else if (strcmp(op, "2nd") == 0) {
+        app->btn_second = button;
+        XtAddCallback(button, XmNactivateCallback, sci_visuals_toggle_button, app);
+        XtAddEventHandler(button, ButtonPressMask, False, sci_visuals_second_button_event, app);
+        XtAddEventHandler(button, ButtonReleaseMask, False, sci_visuals_second_button_event, app);
+        XtAddCallback(button, XmNarmCallback, sci_visuals_arm_button, app);
+    } else {
         /* Every other key is a function or operator named by its table label. */
         XtAddCallback(button, XmNactivateCallback, ck_calc_cb_unary_math, (XtPointer)op);
     }
+    sci_visuals_register_button(app, op, button);
+}
+
+static void assign_prog_action(AppState *app, Widget button, const char *op)
+{
+    XtCallbackProc memory = NULL;
+    if (strcmp(op, "(") == 0 || strcmp(op, ")") == 0) {
+        XtAddCallback(button, XmNactivateCallback, prog_mode_cb_paren, (XtPointer)op);
+    } else if (is_memory_key(op, &memory)) {
+        XtAddCallback(button, XmNactivateCallback, memory, NULL);
+    } else if (strcmp(op, "00") == 0) {
+        XtAddCallback(button, XmNactivateCallback, prog_mode_cb_double_zero, NULL);
+    } else if (strlen(op) == 1 && op[0] >= 'A' && op[0] <= 'F') {
+        app->btn_hex_digits[op[0] - 'A'] = button;
+        XtAddCallback(button, XmNactivateCallback, ck_calc_cb_digit, (XtPointer)(uintptr_t)op[0]);
+    } else if (strcmp(op, "HEX") == 0 || strcmp(op, "DEC") == 0 ||
+               strcmp(op, "OCT") == 0 || strcmp(op, "BIN") == 0) {
+        int base = (op[0] == 'H') ? 16 : (op[0] == 'D') ? 10 : (op[0] == 'O') ? 8 : 2;
+        int slot = (base == 16) ? 0 : (base == 10) ? 1 : (base == 8) ? 2 : 3;
+        app->btn_prog_base[slot] = button;
+        XtAddCallback(button, XmNactivateCallback, prog_mode_cb_base, (XtPointer)(intptr_t)base);
+    } else if (strcmp(op, "Word") == 0) {
+        app->btn_prog_word = button;
+        XtAddCallback(button, XmNactivateCallback, prog_mode_cb_word, NULL);
+    } else if (strcmp(op, "Sign") == 0) {
+        app->btn_prog_sign = button;
+        XtAddCallback(button, XmNactivateCallback, prog_mode_cb_sign, NULL);
+    } else {
+        XtAddCallback(button, XmNactivateCallback, prog_mode_cb_operator, (XtPointer)op);
+    }
+}
+
+static void apply_palette_accents(AppState *app)
+{
+    /* Operators take the color of the active window frame, the editing keys
+     * above the digits that of an inactive one, as the palette defines them. */
+    int set_count = cde_palette_set_count(&app->palette);
+    Boolean have_active   = (app->palette.active   >= 0 && app->palette.active   < set_count);
+    Boolean have_inactive = (app->palette.inactive >= 0 && app->palette.inactive < set_count);
+    if (!app->palette_ok || !have_active || !have_inactive) return;
+
+    Pixel op_bg = app->palette.set[app->palette.active].bg.pixel;
+    Pixel op_fg = app->palette.set[app->palette.active].fg.pixel;
+    Pixel top_bg = app->palette.set[app->palette.inactive].bg.pixel;
+    Pixel top_fg = app->palette.set[app->palette.inactive].fg.pixel;
+
+    Widget ops[] = { app->btn_div, app->btn_mul, app->btn_minus, app->btn_plus, app->btn_eq };
+    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); ++i) {
+        if (ops[i]) XtVaSetValues(ops[i], XmNbackground, op_bg, XmNforeground, op_fg, NULL);
+    }
+    Widget accents[] = { app->btn_back, app->btn_ac, app->btn_percent };
+    for (size_t i = 0; i < sizeof(accents) / sizeof(accents[0]); ++i) {
+        if (accents[i]) XtVaSetValues(accents[i], XmNbackground, top_bg, XmNforeground, top_fg, NULL);
+    }
+}
+
+int ck_calc_keypad_columns(const AppState *app)
+{
+    return NUMBER_COLS + ((app && app->mode != 0) ? FUNCTION_COLS : 0);
 }
 
 void ck_calc_rebuild_keypad(AppState *app)
@@ -245,228 +274,113 @@ void ck_calc_rebuild_keypad(AppState *app)
         app->keypad = NULL;
     }
     app->btn_trig_unit = NULL;
+    app->btn_second = NULL;
+    app->btn_prog_word = NULL;
+    app->btn_prog_sign = NULL;
+    memset(app->btn_hex_digits, 0, sizeof(app->btn_hex_digits));
+    memset(app->btn_prog_base, 0, sizeof(app->btn_prog_base));
+    sci_visuals_forget_buttons(app);
 
-    Arg pad_args[4];
-    int pn = 0;
-    int base_cols = 4 + ((app->mode == 1) ? 6 : 0);
-    int col_step = 25;
-    XtSetArg(pad_args[pn], XmNfractionBase, base_cols * col_step); pn++;
-    Widget keypad = XmCreateForm(app->content_form, "keypadForm", pad_args, pn);
-    Widget top_anchor = app->display_frame ? app->display_frame : app->display_label;
-    int top_offset = 8;
-    XtVaSetValues(keypad,
-                  XmNtopAttachment,    XmATTACH_WIDGET,
-                  XmNtopWidget,        top_anchor,
-                  XmNtopOffset,        top_offset,
-                  XmNleftAttachment,   XmATTACH_FORM,
-                  XmNrightAttachment,  XmATTACH_FORM,
-                  XmNbottomAttachment, XmATTACH_FORM,
-                  NULL);
-    XtManageChild(keypad);
+    Widget top_anchor = app->display_frame;
+    if (app->mode == 2 && app->prog_panel && XtIsManaged(app->prog_panel)) {
+        top_anchor = app->prog_panel;
+    }
+    Widget keypad = XtVaCreateWidget(
+        "keypadForm", xmFormWidgetClass, app->content_form,
+        XmNfractionBase,     GRID_BASE,
+        XmNuserData,         (XtPointer)app,
+        XmNtopAttachment,    XmATTACH_WIDGET,
+        XmNtopWidget,        top_anchor,
+        XmNtopOffset,        8,
+        XmNleftAttachment,   XmATTACH_FORM,
+        XmNrightAttachment,  XmATTACH_FORM,
+        XmNbottomAttachment, XmATTACH_FORM,
+        NULL);
     app->keypad = keypad;
 
-    Widget row_anchor = NULL;
-    Widget row_top = NULL;
-    int offset = (app->mode == 1) ? 6 : 0;
-    Widget sci_extra_buttons[64] = { 0 };
-    const size_t sci_extra_capacity = sizeof(sci_extra_buttons) / sizeof(sci_extra_buttons[0]);
-    size_t sci_extra_count = 0;
-    Dimension sci_extra_height = 0;
-    Boolean sci_extra_flushed = False;
+    int function_cols = (app->mode != 0) ? FUNCTION_COLS : 0;
+    int cols = function_cols + NUMBER_COLS;
 
-    /* Row 1 */
-    row_anchor = create_key_button(keypad, "backBtn", "Bksp", NULL, False, offset + 0, 1, col_step, ck_calc_cb_backspace, NULL);
-    app->btn_back = row_anchor;
-    row_top = row_anchor;
-    if (offset > 0) {
-        for (int i = 0; i < offset; ++i) {
-            char name[32];
-            const char *label = get_sci_label(0, i);
-            snprintf(name, sizeof(name), "sciR1C%d", i);
-            Widget sci_button = create_key_button(keypad, name, label, row_top, True, i, 1, col_step, NULL, NULL);
-            register_scientific_button(app, sci_button, sci_extra_buttons, &sci_extra_count, sci_extra_capacity, sci_extra_height, sci_extra_flushed);
-            sci_visuals_register_button(app, name, sci_button);
-            assign_sci_action(app, sci_button, label);
-        }
+    /* What the face pass at the end needs: every key with its plain label. */
+    struct { Widget button; const char *label; } keys[PAD_ROWS * (FUNCTION_COLS + NUMBER_COLS)];
+    size_t key_count = 0;
+#define ADD_KEY(widget, text) do { keys[key_count].button = (widget); keys[key_count].label = (text); key_count++; } while (0)
+
+    /* The number pad. */
+    char decimal_label[2] = { app->decimal_char, '\0' };
+    static const char *digit_names[10] = { "zeroBtn", "oneBtn", "twoBtn", "threeBtn", "fourBtn",
+                                           "fiveBtn", "sixBtn", "sevenBtn", "eightBtn", "nineBtn" };
+    static const char *digit_labels[10] = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" };
+    static const int digit_rows[10] = { 4, 3, 3, 3, 2, 2, 2, 1, 1, 1 };
+    static const int digit_cols[10] = { 1, 0, 1, 2, 0, 1, 2, 0, 1, 2 };
+    int c0 = function_cols;
+    for (int d = 0; d <= 9; ++d) {
+        app->btn_digits[d] = create_key_button(keypad, digit_names[d], digit_labels[d],
+                                               digit_rows[d], c0 + digit_cols[d], cols,
+                                               ck_calc_cb_digit, (XtPointer)(uintptr_t)('0' + d));
+        ADD_KEY(app->btn_digits[d], digit_labels[d]);
     }
-    app->btn_ac = create_key_button(keypad, "acBtn",   "AC",   row_top, True, offset + 1, 1, col_step, ck_calc_cb_clear, NULL);
-    app->btn_percent = create_key_button(keypad, "percentBtn", "%", row_top, True, offset + 2, 1, col_step, ck_calc_cb_percent, NULL);
-    app->btn_div = create_key_button(keypad, "divBtn", "/", row_top, True, offset + 3, 1, col_step, ck_calc_cb_operator, (XtPointer)(uintptr_t)'/');
-    if (app->btn_back && app->btn_ac) {
-        Dimension ac_h = 0;
-        XtVaGetValues(app->btn_ac, XmNheight, &ac_h, NULL);
-        if (ac_h > 0) {
-            XtVaSetValues(app->btn_back, XmNheight, ac_h, NULL);
-        }
-    }
-    if (sci_extra_height == 0 && app->btn_back) {
-        Dimension back_h = 0;
-        XtVaGetValues(app->btn_back, XmNheight, &back_h, NULL);
-        if (back_h <= 1) {
-            /* Before the window is realized a key has no size yet; ask what it wants. */
-            XtWidgetGeometry preferred;
-            memset(&preferred, 0, sizeof(preferred));
-            XtQueryGeometry(app->btn_back, NULL, &preferred);
-            back_h = preferred.height;
-        }
-        if (back_h > 1) {
-            sci_extra_height = back_h;
-            ensure_scientific_font(app);
-            flush_scientific_extra_buttons(app, sci_extra_buttons, &sci_extra_count, sci_extra_height);
-            sci_extra_flushed = True;
-        }
+    app->btn_back = create_key_button(keypad, "backBtn", "Bksp", 0, c0 + 0, cols, ck_calc_cb_backspace, NULL);
+    app->btn_ac = create_key_button(keypad, "acBtn", "AC", 0, c0 + 1, cols, ck_calc_cb_clear, NULL);
+    app->btn_percent = create_key_button(keypad, "percentBtn", app->mode == 2 ? "MOD" : "%", 0, c0 + 2, cols,
+                                         ck_calc_cb_percent, NULL);
+    app->btn_div = create_key_button(keypad, "divBtn", "/", 0, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'/');
+    app->btn_mul = create_key_button(keypad, "mulBtn", "*", 1, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'*');
+    app->btn_minus = create_key_button(keypad, "minusBtn", "-", 2, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'-');
+    app->btn_plus = create_key_button(keypad, "plusBtn", "+", 3, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'+');
+    app->btn_sign = create_key_button(keypad, "signBtn", "+/-", 4, c0 + 0, cols, ck_calc_cb_toggle_sign, NULL);
+    app->btn_decimal = create_key_button(keypad, "decimalBtn", decimal_label, 4, c0 + 2, cols, ck_calc_cb_decimal, NULL);
+    app->btn_eq = create_key_button(keypad, "eqBtn", "=", 4, c0 + 3, cols, ck_calc_cb_equals, NULL);
+    ADD_KEY(app->btn_back, "Bksp");
+    ADD_KEY(app->btn_ac, "AC");
+    ADD_KEY(app->btn_percent, app->mode == 2 ? "MOD" : "%");
+    ADD_KEY(app->btn_div, "/");
+    ADD_KEY(app->btn_mul, "*");
+    ADD_KEY(app->btn_minus, "-");
+    ADD_KEY(app->btn_plus, "+");
+    ADD_KEY(app->btn_sign, "+/-");
+    ADD_KEY(app->btn_eq, "=");
+    if (app->mode == 2) {
+        XtSetSensitive(app->btn_decimal, False);     /* whole numbers only */
     }
 
-    /* Row 2 */
-    row_anchor = create_key_button(keypad, "sevenBtn", "7", row_anchor, False, offset + 0, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'7');
-    app->btn_digits[7] = row_anchor;
-    row_top = row_anchor;
-    if (offset > 0) {
-        for (int i = 0; i < offset; ++i) {
-            char name[32];
-            const char *label = get_sci_label(1, i);
-            snprintf(name, sizeof(name), "sciR2C%d", i);
-            Widget sci_button = create_key_button(keypad, name, label, row_top, True, i, 1, col_step, (i == 0) ? sci_visuals_toggle_button : NULL, app);
-            register_scientific_button(app, sci_button, sci_extra_buttons, &sci_extra_count, sci_extra_capacity, sci_extra_height, sci_extra_flushed);
-            sci_visuals_register_button(app, name, sci_button);
-            if (i == 0) {
-                app->btn_second = sci_button;
-                XtAddEventHandler(sci_button, ButtonPressMask, False, sci_visuals_second_button_event, app);
-                XtAddEventHandler(sci_button, ButtonReleaseMask, False, sci_visuals_second_button_event, app);
-                XtAddCallback(sci_button, XmNarmCallback, sci_visuals_arm_button, app);
-            }
-            assign_sci_action(app, sci_button, label);
-        }
-    }
-    app->btn_digits[8] = create_key_button(keypad, "eightBtn", "8", row_top, True, offset + 1, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'8');
-    app->btn_digits[9] = create_key_button(keypad, "nineBtn",  "9", row_top, True, offset + 2, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'9');
-    app->btn_mul = create_key_button(keypad, "mulBtn",   "*", row_top, True, offset + 3, 1, col_step, ck_calc_cb_operator, (XtPointer)(uintptr_t)'*');
-
-    /* Row 3 */
-    row_anchor = create_key_button(keypad, "fourBtn", "4", row_anchor, False, offset + 0, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'4');
-    app->btn_digits[4] = row_anchor;
-    row_top = row_anchor;
-    if (offset > 0) {
-        for (int i = 0; i < offset; ++i) {
-            char name[32];
-            const char *label = get_sci_label(2, i);
-            snprintf(name, sizeof(name), "sciR3C%d", i);
-            Widget sci_button = create_key_button(keypad, name, label, row_top, True, i, 1, col_step, NULL, NULL);
-            register_scientific_button(app, sci_button, sci_extra_buttons, &sci_extra_count, sci_extra_capacity, sci_extra_height, sci_extra_flushed);
-            sci_visuals_register_button(app, name, sci_button);
-            assign_sci_action(app, sci_button, label);
-        }
-    }
-    app->btn_digits[5] = create_key_button(keypad, "fiveBtn", "5", row_top, True, offset + 1, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'5');
-    app->btn_digits[6] = create_key_button(keypad, "sixBtn",  "6", row_top, True, offset + 2, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'6');
-    app->btn_minus = create_key_button(keypad, "minusBtn","-", row_top, True, offset + 3, 1, col_step, ck_calc_cb_operator, (XtPointer)(uintptr_t)'-');
-
-    /* Row 4 */
-    row_anchor = create_key_button(keypad, "oneBtn", "1", row_anchor, False, offset + 0, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'1');
-    app->btn_digits[1] = row_anchor;
-    row_top = row_anchor;
-    if (offset > 0) {
-        for (int i = 0; i < offset; ++i) {
-            char name[32];
-            const char *label = get_sci_label(3, i);
-            snprintf(name, sizeof(name), "sciR4C%d", i);
-            Widget sci_button = create_key_button(keypad, name, label, row_top, True, i, 1, col_step, NULL, NULL);
-            register_scientific_button(app, sci_button, sci_extra_buttons, &sci_extra_count, sci_extra_capacity, sci_extra_height, sci_extra_flushed);
-            sci_visuals_register_button(app, name, sci_button);
-            assign_sci_action(app, sci_button, label);
-        }
-    }
-    app->btn_digits[2] = create_key_button(keypad, "twoBtn", "2", row_top, True, offset + 1, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'2');
-    app->btn_digits[3] = create_key_button(keypad, "threeBtn", "3", row_top, True, offset + 2, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'3');
-    app->btn_plus = create_key_button(keypad, "plusBtn", "+", row_top, True, offset + 3, 1, col_step, ck_calc_cb_operator, (XtPointer)(uintptr_t)'+');
-
-    /* Row 5 */
-    char decimal_label[2] = {app->decimal_char, '\0'};
-    row_anchor = create_key_button(keypad, "signBtn", "+/-", row_anchor, False, offset + 0, 1, col_step, ck_calc_cb_toggle_sign, NULL);
-    app->btn_sign = row_anchor;
-    row_top = row_anchor;
-    if (offset > 0) {
-        for (int i = 0; i < offset; ++i) {
-            char name[32];
-            const char *label = get_sci_label(4, i);
-            snprintf(name, sizeof(name), "sciR5C%d", i);
-            Widget sci_button = create_key_button(keypad, name, label, row_top, True, i, 1, col_step, NULL, NULL);
-            register_scientific_button(app, sci_button, sci_extra_buttons, &sci_extra_count, sci_extra_capacity, sci_extra_height, sci_extra_flushed);
-            sci_visuals_register_button(app, name, sci_button);
-            assign_sci_action(app, sci_button, label);
-        }
-    }
-    app->btn_digits[0] = create_key_button(keypad, "zeroBtn", "0", row_top, True, offset + 1, 1, col_step, ck_calc_cb_digit, (XtPointer)(uintptr_t)'0');
-    app->btn_decimal = create_key_button(keypad, "decimalBtn", decimal_label, row_top, True, offset + 2, 1, col_step, ck_calc_cb_decimal, NULL);
-    Widget eq_btn = create_key_button(keypad, "eqBtn", "=", row_top, True, offset + 3, 1, col_step, ck_calc_cb_equals, NULL);
-    app->btn_eq = eq_btn;
-
-    /* Apply color accents to right column using CDE select color */
-    int set_count = cde_palette_set_count(&app->palette);
-    Boolean have_active   = (app->palette.active   >= 0 && app->palette.active   < set_count);
-    Boolean have_inactive = (app->palette.inactive >= 0 && app->palette.inactive < set_count);
-    Boolean allow_color = app->palette_ok && have_active && have_inactive;
-    if (allow_color) {
-        Pixel op_bg = 0, op_fg = 0;
-        Pixel top_bg = 0, top_fg = 0;
-
-        int active = app->palette.active;
-        int inactive = app->palette.inactive;
-        if (active >= 0 && active < app->palette.count) {
-            op_bg = app->palette.set[active].bg.pixel;
-            op_fg = app->palette.set[active].fg.pixel;
-        }
-        if (inactive >= 0 && inactive < app->palette.count) {
-            top_bg = app->palette.set[inactive].bg.pixel;
-            top_fg = app->palette.set[inactive].fg.pixel;
-        }
-
-        Widget ops[] = { app->btn_div, app->btn_mul, app->btn_minus, app->btn_plus, app->btn_eq };
-        for (size_t i = 0; i < sizeof(ops)/sizeof(ops[0]); ++i) {
-            if (ops[i]) {
-                XtVaSetValues(ops[i],
-                              XmNbackground, op_bg,
-                              XmNforeground, op_fg,
-                              NULL);
+    /* The function keys, in the next smaller font. */
+    if (function_cols > 0) {
+        ensure_scientific_font(app);
+        for (int row = 0; row < PAD_ROWS; ++row) {
+            for (int col = 0; col < FUNCTION_COLS; ++col) {
+                const char *label = (app->mode == 2) ? PROG_LABELS[row][col] : SCI_LABELS[row][col];
+                char name[32];
+                snprintf(name, sizeof(name), "fnR%dC%d", row + 1, col);
+                Widget button = create_key_button(keypad, name, label, row, col, cols, NULL, NULL);
+                apply_scientific_button_font(app, button);
+                if (app->mode == 2) {
+                    assign_prog_action(app, button, label);
+                } else {
+                    assign_sci_action(app, button, label);
+                }
+                ADD_KEY(button, label);
             }
         }
-
-        Widget accents[] = { app->btn_back, app->btn_ac, app->btn_percent };
-        for (size_t i = 0; i < sizeof(accents)/sizeof(accents[0]); ++i) {
-            if (accents[i]) {
-                XtVaSetValues(accents[i],
-                              XmNbackground, top_bg,
-                              XmNforeground, top_fg,
-                              NULL);
-            }
-        }
-    }
-
-    /* Set the number pad a little apart from the function keys beside it. */
-    if (offset > 0) {
+        /* Set the number pad a little apart from the function keys beside it. */
         Widget first_col[] = { app->btn_back, app->btn_digits[7], app->btn_digits[4],
                                app->btn_digits[1], app->btn_sign };
         for (size_t i = 0; i < sizeof(first_col) / sizeof(first_col[0]); ++i) {
-            if (first_col[i]) {
-                XtVaSetValues(first_col[i], XmNleftOffset, 12, NULL);
-            }
+            XtVaSetValues(first_col[i], XmNleftOffset, 12, NULL);
         }
     }
+
+    apply_palette_accents(app);
 
     /* Now that every key has its final colors, give those that have one
      * their mathematical face. */
-    WidgetList keys = NULL;
-    Cardinal key_count = 0;
-    XtVaGetValues(keypad, XmNchildren, &keys, XmNnumChildren, &key_count, NULL);
-    for (Cardinal i = 0; i < key_count; ++i) {
-        XtPointer label = NULL;
-        XtVaGetValues(keys[i], XmNuserData, &label, NULL);
-        if (label) {
-            key_face_set(keys[i], (const char *)label);
-            XtVaSetValues(keys[i], XmNuserData, NULL, NULL);   /* the label may not outlive this call */
-        }
+    for (size_t i = 0; i < key_count; ++i) {
+        key_face_set(keys[i].button, keys[i].label);
     }
+#undef ADD_KEY
 
+    XtManageChild(keypad);
     sci_visuals_update(app);
+    prog_mode_refresh(app);
     ck_calc_refresh_indicators(app);
 }

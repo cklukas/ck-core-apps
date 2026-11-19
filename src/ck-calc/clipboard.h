@@ -7,7 +7,11 @@ extern "C" {
 
 #include "app_state.h"
 
+/* Copy the value on the display. */
 void ck_calc_clipboard_copy(AppState *app);
+
+/* Put any text on the clipboard. */
+void ck_calc_clipboard_copy_text(AppState *app, const char *text);
 void ck_calc_clipboard_paste(AppState *app);
 
 #ifdef __cplusplus

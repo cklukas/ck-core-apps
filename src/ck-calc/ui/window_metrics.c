@@ -1,161 +1,95 @@
 #include "window_metrics.h"
 
-#include <stdio.h>
 #include <string.h>
 
 #include <X11/Xlib.h>
 #include <Xm/MwmUtil.h>
 
-static Dimension get_desired_width(const AppState *app)
-{
-    if (!app) return 0;
-    int cols = (app->mode == 1) ? 10 : 4;
-    return (Dimension)(cols * 60 + 40);
-}
+#include "history_panel.h"
+#include "keypad_layout.h"
 
-static Dimension get_widget_natural_height(Widget w)
+/* The window is as large as its keys need at their natural size, and may be
+ * made larger: the keypad then grows with it. It cannot be made smaller. */
+
+#define KEY_COLUMN_WIDTH 60
+#define KEY_ROW_GAP 6            /* the 3px above and below each key */
+#define KEYPAD_ROWS 5
+
+static Dimension natural_height(Widget w)
 {
     if (!w) return 0;
     Dimension h = 0, bw = 0;
     XtVaGetValues(w, XmNheight, &h, XmNborderWidth, &bw, NULL);
-
-    XtWidgetGeometry pref;
-    memset(&pref, 0, sizeof(pref));
-    XtGeometryResult res = XtQueryGeometry(w, NULL, &pref);
+    XtWidgetGeometry preferred;
+    memset(&preferred, 0, sizeof(preferred));
+    XtGeometryResult res = XtQueryGeometry(w, NULL, &preferred);
     if ((res == XtGeometryYes || res == XtGeometryAlmost) &&
-        (pref.request_mode & CWHeight) && pref.height > h) {
-        h = pref.height;
+        (preferred.request_mode & CWHeight) && preferred.height > 1) {
+        h = preferred.height;        /* what it wants, not what it happens to have */
     }
     return h > 1 ? (Dimension)(h + 2 * bw) : 0;
 }
 
-static Dimension get_desired_height(const AppState *app)
+static Dimension natural_width(const AppState *app)
 {
-    if (!app) return 0;
+    return (Dimension)(ck_calc_keypad_columns(app) * KEY_COLUMN_WIDTH + 40 +
+                       history_panel_width(app));
+}
 
-    Dimension menu_h = get_widget_natural_height(app->menubar);
+static Dimension natural_window_height(const AppState *app)
+{
+    Dimension menu_h = natural_height(app->menubar);
     if (menu_h == 0) menu_h = 28;
-
-    Dimension disp_h = get_widget_natural_height(app->display_frame);
-    if (disp_h == 0) disp_h = 58;
-
-    Dimension content_margin_h = 8;
+    Dimension display_h = natural_height(app->display_frame);
+    if (display_h == 0) display_h = 58;
+    Dimension margin_h = 8;
     if (app->content_form) {
-        XtVaGetValues(app->content_form, XmNmarginHeight, &content_margin_h, NULL);
+        XtVaGetValues(app->content_form, XmNmarginHeight, &margin_h, NULL);
     }
+    Dimension panel_h = 0;
+    if (app->mode == 2 && app->prog_panel) {
+        panel_h = natural_height(app->prog_panel);
+        if (panel_h == 0) panel_h = 120;
+        panel_h += 6;                /* its offset below the display */
+    }
+    /* a digit key's own wish is the natural row height */
+    Dimension key_h = natural_height(app->btn_digits[7]);
+    if (key_h < 20) key_h = 26;
+    Dimension keypad_h = (Dimension)(KEYPAD_ROWS * (key_h + KEY_ROW_GAP));
 
-    Dimension keypad_top_offset = 8;
-    const Widget row_btns[5] = {
-        app->btn_back,
-        app->btn_digits[7],
-        app->btn_digits[4],
-        app->btn_digits[1],
-        app->btn_sign,
-    };
-    Dimension keypad_h = 0;
-    for (int r = 0; r < 5; ++r) {
-        Dimension bh = get_widget_natural_height(row_btns[r]);
-        if (bh == 0) bh = 26;
-        keypad_h += (Dimension)(6 + bh); /* 6px XmNtopOffset per row in create_key_button() */
-    }
-    keypad_h += 4; /* Match 4px XmNleftOffset / XmNrightOffset around keypad buttons */
-
-    /* main_form: menubar + 6px topOffset + content_form (2*marginHeight + display + keypad) */
-    Dimension desired_h = (Dimension)(menu_h + 6 + 2 * content_margin_h +
-                                      disp_h + keypad_top_offset + keypad_h);
-    if (app->chrome_inited) {
-        desired_h = (Dimension)(desired_h + app->chrome_dy);
-    }
-    return desired_h;
+    /* menu bar, 6px, then the content: margin, display, panel, 8px, keypad, margin */
+    return (Dimension)(menu_h + 6 + 2 * margin_h + display_h + panel_h + 8 + keypad_h);
 }
 
-void ck_calc_log_mode_width(AppState *app, const char *context)
-{
-    if (!app || !context) return;
-    Dimension desired = get_desired_width(app);
-    Dimension current = 0;
-    if (app->shell) {
-        XtVaGetValues(app->shell, XmNwidth, &current, NULL);
-    }
-    fprintf(stderr,
-            "[ck-calc] %s mode=%d desired_width=%u current_width=%u\n",
-            context,
-            app->mode,
-            (unsigned int)desired,
-            (unsigned int)current);
-}
-
-void ck_calc_apply_current_mode_width(AppState *app)
+void ck_calc_window_setup(AppState *app)
 {
     if (!app || !app->shell) return;
-    Dimension desired_w = get_desired_width(app);
     XtVaSetValues(app->shell,
-                  XmNwidth,     desired_w,
-                  XmNminWidth,  desired_w,
-                  XmNmaxWidth,  desired_w,
-                  NULL);
-    ck_calc_log_mode_width(app, "apply_current_mode_width");
-}
-
-void ck_calc_apply_wm_hints(AppState *app)
-{
-    if (!app || !app->shell) return;
-    unsigned int decor = MWM_DECOR_ALL ^ (MWM_DECOR_RESIZEH | MWM_DECOR_MAXIMIZE);
-    unsigned int funcs = MWM_FUNC_ALL ^ (MWM_FUNC_RESIZE | MWM_FUNC_MAXIMIZE);
-    XtVaSetValues(app->shell,
-                  XmNmwmDecorations, decor,
-                  XmNmwmFunctions,   funcs,
+                  XmNmwmDecorations,   (int)MWM_DECOR_ALL,
+                  XmNmwmFunctions,     (int)MWM_FUNC_ALL,
                   XmNallowShellResize, False,
                   NULL);
 }
 
-void ck_calc_lock_shell_dimensions(AppState *app)
+void ck_calc_window_fit(AppState *app, bool keep_larger)
 {
     if (!app || !app->shell || !app->main_form) return;
-
-    Dimension desired_w = get_desired_width(app);
-    Dimension desired_h = get_desired_height(app);
-    if (desired_w == 0 || desired_h == 0) return;
-
-    Dimension cur_w = 0, cur_h = 0;
-    XtVaGetValues(app->shell, XmNwidth, &cur_w, XmNheight, &cur_h, NULL);
-
-    if (cur_w != desired_w || cur_h != desired_h) {
-        XtVaSetValues(app->shell,
-                      XmNallowShellResize, True,
-                      XmNminWidth,         1,
-                      XmNmaxWidth,         32767,
-                      XmNminHeight,        1,
-                      XmNmaxHeight,        32767,
-                      NULL);
-        XtVaSetValues(app->main_form,
-                      XmNwidth,  desired_w,
-                      XmNheight, desired_h,
-                      NULL);
-        XtVaSetValues(app->shell,
-                      XmNwidth,            desired_w,
-                      XmNheight,           desired_h,
-                      XmNminWidth,         desired_w,
-                      XmNmaxWidth,         desired_w,
-                      XmNminHeight,        desired_h,
-                      XmNmaxHeight,        desired_h,
-                      XmNallowShellResize, False,
-                      NULL);
-        if (XtIsRealized(app->shell) && XtWindow(app->shell) != None) {
-            XResizeWindow(XtDisplay(app->shell), XtWindow(app->shell), desired_w, desired_h);
-        }
-    } else {
-        XtVaSetValues(app->shell,
-                      XmNminWidth,         desired_w,
-                      XmNmaxWidth,         desired_w,
-                      XmNminHeight,        desired_h,
-                      XmNmaxHeight,        desired_h,
-                      XmNallowShellResize, False,
-                      NULL);
+    Dimension want_w = natural_width(app);
+    Dimension want_h = natural_window_height(app);
+    Dimension w = want_w, h = want_h;
+    if (keep_larger) {
+        Dimension cur_w = 0, cur_h = 0;
+        XtVaGetValues(app->shell, XmNwidth, &cur_w, XmNheight, &cur_h, NULL);
+        if (cur_w > w) w = cur_w;
+        if (cur_h > h) h = cur_h;
     }
-
-    fprintf(stderr,
-            "[ck-calc] lock_shell_dimensions shell=%ux%u desired=%ux%u\n",
-            (unsigned)cur_w, (unsigned)cur_h,
-            (unsigned)desired_w, (unsigned)desired_h);
+    XtVaSetValues(app->shell,
+                  XmNminWidth,  want_w,
+                  XmNminHeight, want_h,
+                  XmNwidth,     w,
+                  XmNheight,    h,
+                  NULL);
+    if (XtIsRealized(app->shell)) {
+        XResizeWindow(XtDisplay(app->shell), XtWindow(app->shell), w, h);
+    }
 }

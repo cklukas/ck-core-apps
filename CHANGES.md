@@ -1,5 +1,13 @@
 # Changes
 
+## 2026-11-20
+
+- Restore crisp 2 px Classic CDE 3D raised key bevels in **`ck-calc`** when
+  switching from Modern or High Contrast profiles back to Classic CDE, clear
+  inherited shadow-dither pixmaps in Classic mode, and track `active` /
+  `inactive` palette slot changes live (`src/ck-calc/ck-calc.c`,
+  `src/ck-calc/ui/keypad_layout.c`, `docs/tools/ck-calc.md`).
+
 ## 2026-11-19
 
 - Update **`ck-calc`** live CDE color-palette, CK Core Motif appearance-profile,

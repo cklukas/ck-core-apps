@@ -50,8 +50,15 @@ static Widget create_key_button(Widget parent, const char *name, const char *lab
                                 int row, int col, int total_cols,
                                 XtCallbackProc cb, XtPointer data)
 {
-    Arg args[20];
+    Arg args[24];
     int n = 0;
+    XmAppearanceProfile prof = XmAPPEARANCE_CLASSIC;
+    if (parent && XtDisplayOfObject(parent))
+        (void)XmGetAppearanceProfile(XtDisplayOfObject(parent), &prof);
+    Dimension key_shadow =
+        (prof == XmAPPEARANCE_MODERN_LIGHT || prof == XmAPPEARANCE_MODERN_DARK)
+            ? 1
+            : 2;
     XtSetArg(args[n], XmNleftAttachment,   XmATTACH_POSITION); n++;
     XtSetArg(args[n], XmNleftPosition,     col * GRID_BASE / total_cols); n++;
     XtSetArg(args[n], XmNrightAttachment,  XmATTACH_POSITION); n++;
@@ -64,6 +71,11 @@ static Widget create_key_button(Widget parent, const char *name, const char *lab
     XtSetArg(args[n], XmNrightOffset,      4); n++;
     XtSetArg(args[n], XmNtopOffset,        3); n++;
     XtSetArg(args[n], XmNbottomOffset,     3); n++;
+    XtSetArg(args[n], XmNshadowThickness,  key_shadow); n++;
+    if (prof == XmAPPEARANCE_CLASSIC) {
+        XtSetArg(args[n], XmNtopShadowPixmap,    XmUNSPECIFIED_PIXMAP); n++;
+        XtSetArg(args[n], XmNbottomShadowPixmap, XmUNSPECIFIED_PIXMAP); n++;
+    }
     /* The label is given at creation, so that the key works out its natural
      * size from it once; after that the grid decides its size. */
     XmString xms = XmStringCreateLocalized((char *)label);

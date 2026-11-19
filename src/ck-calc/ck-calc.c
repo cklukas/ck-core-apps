@@ -1463,6 +1463,8 @@ static void build_ui(AppState *app)
 static XmAppearanceProfile s_calc_last_prof = XmAPPEARANCE_CLASSIC;
 static XmAppearanceDensity s_calc_last_dens = XmAPPEARANCE_DENSITY_COMFORTABLE;
 static Pixel s_calc_last_bg = 0;
+static Pixel s_calc_last_act_bg = 0;
+static Pixel s_calc_last_ina_bg = 0;
 static Dimension s_calc_last_sp = 0;
 static Boolean s_calc_theme_baseline_set = False;
 static Boolean s_calc_sync_pending = False;
@@ -1502,26 +1504,44 @@ static void ck_calc_live_theme_expose_cb(Widget w, XtPointer client_data, XtPoin
     XmAppearanceDensity dens = XmAPPEARANCE_DENSITY_COMFORTABLE;
     Dimension sp = 0;
     Pixel cur_bg = 0;
+    Pixel act_bg = 0, ina_bg = 0;
 
     (void)XmGetAppearanceProfile(dpy, &prof);
     (void)XmGetAppearanceDensity(dpy, &dens);
     (void)XmGetAppearanceSpacing(dpy, XmAPPEARANCE_SPACING_MEDIUM, &sp);
     XtVaGetValues(app->main_form, XmNbackground, &cur_bg, NULL);
+    {
+        XmPixelSet psets[XmCO_MAX_NUM_COLORS];
+        short a = 0, in = 0, p = 0, s = 0, t = 0;
+        int cu = 0;
+        if (XmeGetColorObjData(XtScreen(app->shell), &cu, psets,
+                               XmCO_MAX_NUM_COLORS, &a, &in, &p, &s, &t)) {
+            if (a >= 0 && a < XmCO_MAX_NUM_COLORS)
+                act_bg = psets[a].bg;
+            if (in >= 0 && in < XmCO_MAX_NUM_COLORS)
+                ina_bg = psets[in].bg;
+        }
+    }
 
     if (!s_calc_theme_baseline_set) {
         s_calc_last_prof = prof;
         s_calc_last_dens = dens;
         s_calc_last_bg = cur_bg;
+        s_calc_last_act_bg = act_bg;
+        s_calc_last_ina_bg = ina_bg;
         s_calc_last_sp = sp;
         s_calc_theme_baseline_set = True;
         return;
     }
 
     if (prof != s_calc_last_prof || dens != s_calc_last_dens ||
-        cur_bg != s_calc_last_bg || sp != s_calc_last_sp) {
+        cur_bg != s_calc_last_bg || act_bg != s_calc_last_act_bg ||
+        ina_bg != s_calc_last_ina_bg || sp != s_calc_last_sp) {
         s_calc_last_prof = prof;
         s_calc_last_dens = dens;
         s_calc_last_bg = cur_bg;
+        s_calc_last_act_bg = act_bg;
+        s_calc_last_ina_bg = ina_bg;
         s_calc_last_sp = sp;
         if (!s_calc_sync_pending) {
             s_calc_sync_pending = True;

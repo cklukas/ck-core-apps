@@ -22,8 +22,14 @@ description: Complete directory of desktop utilities, live companions, browser, 
 | [`ck-view`](tools/ck-view.md) | Lightweight image viewer for PNG, JPEG, WebP, SVG, XPM, TIFF, BMP, and GIF with folder navigation, lossless 90° rotation, crop, clipboard copy, and CDE workspace backdrop setting. | CDE session (`geometry`, `file_path`, `zoom`) |
 | [`ck-pdf`](tools/ck-pdf.md) | Native Motif PDF viewer built on `poppler-glib` and Cairo with collapsible Document Outline, full-document search, glyph-accurate text copy, and CUPS printing. | CDE session (`geometry`, `file_path`, `page`, `zoom`) |
 | [`ck-mixer`](tools/ck-mixer.md) | PipeWire / PulseAudio (`libpulse`) and ALSA mixer covering default output/mic routing, live mic level meter, per-app streams, and Bluetooth audio profiles. | `~/.config/ck-core/ck-mixer.view` + session geometry |
+| [`ck-sound`](tools/ck-sound.md) | Windows 95 *Multimedia Properties*-style Sound & MIDI Control Panel for General MIDI hardware/FluidSynth routing, SoundFont downloads, and virtual synth port management. | `~/.config/ck-core/midi.conf` + CDE session |
+| [`ck-midi`](tools/ck-midi.md) | Single-instance General MIDI player (`.mid`, `.midi`, `.kar`, `.rmi`) with collapsible 16-channel Mute/Solo monitor, dynamic desktop icons, and `--daemon` virtual synth mode. | `~/.config/ck-core/ck-midi.view` + CDE session |
 | [`ck-tasks`](tools/ck-tasks.md) | Actionable multi-tab system monitor with process `SIGTERM`/`SIGKILL`/`renice`, live Cairo CPU/RAM/per-core history plots, `/proc/net/dev` RX/TX throughput meters, `systemd` service Start/Stop/Restart, and AT-SPI2 `CkTable` semantic table access. | CDE session (`geometry`, active tab) |
 | [`ck-magnifier`](tools/ck-magnifier.md) | Full-screen cursor-tracking X11 screen magnifier (`100%`–`400%`) using `XComposite` off-screen window pixmaps and click-through `XFixes` input shapes (`Super+=` / `Super+-` / `Super+0`). | Singleton X11 IPC (`_CK_MAGNIFIER_OWNER`, `_CK_MAGNIFIER_ZOOM`) |
+
+| Sound & MIDI (`ck-sound`) | MIDI Player (`ck-midi`) |
+| --- | --- |
+| ![Sound and MIDI Control Panel](images/ck-sound-1.png) | ![MIDI Player with 16-channel monitor](images/ck-midi-1.png) |
 
 | Calculator (`ck-calc`) | Character Map (`ck-character-map`) |
 | --- | --- |

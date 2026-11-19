@@ -19,7 +19,7 @@ Example desktop screenshot showing running CK-Core apps:
 
 * High-DPI is still a bit problematic. E.g., icons on desktop and start panel at bottom are too small. I can hopefully fix that one day in the project [ck-core-cde](https://github.com/cklukas/ck-core-cde). 
 
-* `ck-clock`, `ck-load`, `ck-eyes`, `ck-browser`, and `ck-coins` support
+* `ck-clock`, `ck-load`, `ck-eyes`, `ck-browser`, `ck-coins`, and `ck-midi` support
   high-resolution dynamic window icons when used with the improved dtwm window
   manager from `ck-core-cde`; the `ck-plasma-1` demo exercises the same live
   icon path. See the [dynamic-icon documentation](docs/dynamic-icons.md).

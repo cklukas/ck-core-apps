@@ -13,3 +13,4 @@ src/ck-clock/log.txt
 screenshots/test*.png
 restore/
 third_party/cef/
+third_party/soundfonts/

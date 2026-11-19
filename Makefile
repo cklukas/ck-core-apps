@@ -61,6 +61,8 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-load \
             $(BIN_DIR)/ck-tasks \
             $(BIN_DIR)/ck-mixer \
+            $(BIN_DIR)/ck-sound \
+            $(BIN_DIR)/ck-midi \
             $(BIN_DIR)/ck-clock \
             $(BIN_DIR)/ck-calc \
             $(BIN_DIR)/ck-character-map \
@@ -79,7 +81,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-mines \
             $(BIN_DIR)/ck-plasma-1
 
-.PHONY: all clean install-toolbar-icons uninstall-toolbar-icons check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-sound ck-midi ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -103,6 +105,24 @@ VIEW_CFLAGS := $(shell pkg-config --cflags gdk-pixbuf-2.0 librsvg-2.0 libwebp ca
 VIEW_LIBS := $(shell pkg-config --libs gdk-pixbuf-2.0 librsvg-2.0 libwebp cairo 2>/dev/null)
 PDF_CFLAGS := $(shell pkg-config --cflags poppler-glib cairo 2>/dev/null)
 PDF_LIBS := $(shell pkg-config --libs poppler-glib cairo 2>/dev/null)
+FLUIDSYNTH_CFLAGS := $(shell pkg-config --cflags fluidsynth 2>/dev/null)
+FLUIDSYNTH_LIBS := $(shell pkg-config --libs fluidsynth 2>/dev/null)
+ifeq ($(FLUIDSYNTH_LIBS),)
+  FLUIDSYNTH_LIBS := -lfluidsynth
+endif
+
+CK_MIDI_SHARED_SRCS := src/shared/midi/sha256.c \
+                       src/shared/midi/midi_config.c \
+                       src/shared/midi/soundfont_catalog.c \
+                       src/shared/midi/smf_parser.c \
+                       src/shared/midi/midi_icon_layout.c \
+                       src/shared/midi/midi_engine.c
+CK_MIDI_SHARED_HDRS := src/shared/midi/sha256.h \
+                       src/shared/midi/midi_config.h \
+                       src/shared/midi/soundfont_catalog.h \
+                       src/shared/midi/smf_parser.h \
+                       src/shared/midi/midi_icon_layout.h \
+                       src/shared/midi/midi_engine.h
 
 # The display-independent part of ck-calc, shared by the program and its tests.
 CK_CALC_LOGIC := src/ck-calc/logic/ddnum.c src/ck-calc/logic/formula_eval.c \
@@ -110,7 +130,7 @@ CK_CALC_LOGIC := src/ck-calc/logic/ddnum.c src/ck-calc/logic/formula_eval.c \
                  src/ck-calc/logic/history.c src/ck-calc/logic/constants.c \
                  src/ck-calc/logic/display_markup.c
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -129,6 +149,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-polkit-agent-test
 	$(BUILD_DIR)/ck-view-test
 	$(BUILD_DIR)/ck-pdf-test
+	$(BUILD_DIR)/ck-midi-test
 
 $(BUILD_DIR)/ck-load-icon-label-state-test: tests/ck_load_icon_label_state_test.c src/ck-load/icon_label_state.c src/ck-load/icon_label_state.h
 	@mkdir -p $(dir $@)
@@ -186,10 +207,18 @@ $(BUILD_DIR)/ck-pdf-test: tests/ck_pdf_test.c src/ck-pdf/ck-pdf-doc.c src/ck-pdf
 	$(CC) $(CFLAGS) $(PDF_CFLAGS) tests/ck_pdf_test.c \
 		src/ck-pdf/ck-pdf-doc.c -o $@ $(PDF_LIBS) -lm
 
+$(BUILD_DIR)/ck-midi-test: tests/ck_midi_test.c $(CK_MIDI_SHARED_SRCS) $(CK_MIDI_SHARED_HDRS) src/shared/config_utils.c src/shared/config_utils.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(FLUIDSYNTH_CFLAGS) tests/ck_midi_test.c \
+		$(CK_MIDI_SHARED_SRCS) src/shared/config_utils.c \
+		-o $@ $(FLUIDSYNTH_LIBS) -lasound -lpthread -lm
+
 ck-about: $(BIN_DIR)/ck-about
 ck-load: $(BIN_DIR)/ck-load
 ck-tasks: $(BIN_DIR)/ck-tasks
 ck-mixer: $(BIN_DIR)/ck-mixer
+ck-sound: $(BIN_DIR)/ck-sound
+ck-midi: $(BIN_DIR)/ck-midi
 ck-clock: $(BIN_DIR)/ck-clock
 ck-calc: $(BIN_DIR)/ck-calc
 ck-character-map: $(BIN_DIR)/ck-character-map
@@ -236,6 +265,31 @@ $(BIN_DIR)/ck-pdf: src/ck-pdf/ck-pdf.c src/ck-pdf/ck-pdf-doc.c src/ck-pdf/ck-pdf
 # ck-mixer
 $(BIN_DIR)/ck-mixer: src/ck-mixer/ck-mixer.c src/ck-mixer/ck-mixer-pulse.c src/ck-mixer/ck-mixer-pulse.h src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(PULSE_CFLAGS) src/ck-mixer/ck-mixer.c src/ck-mixer/ck-mixer-pulse.c src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(PULSE_LIBS),$(PULSE_LIBS),-lpulse) -lasound -lpthread -lm
+
+stage-soundfont:
+	./download_soundfont.sh
+
+$(BUILD_DIR)/share/ck-core/midi/.staged: assets/midi/canyon-horizon.mid assets/midi/bach-prelude-c.mid
+	@mkdir -p $(BUILD_DIR)/share/ck-core/midi
+	@for f in assets/midi/*.mid; do \
+		dst="$(BUILD_DIR)/share/ck-core/midi/$$(basename "$$f")"; \
+		if ! cmp -s "$$f" "$$dst" 2>/dev/null; then cp "$$f" "$$dst"; fi; \
+	done
+	@if test -f third_party/soundfonts/TimGM6mb.sf2; then \
+		mkdir -p $(BUILD_DIR)/share/ck-core/soundfonts; \
+		if ! cmp -s third_party/soundfonts/TimGM6mb.sf2 $(BUILD_DIR)/share/ck-core/soundfonts/TimGM6mb.sf2 2>/dev/null; then \
+			cp third_party/soundfonts/TimGM6mb.sf2 $(BUILD_DIR)/share/ck-core/soundfonts/TimGM6mb.sf2; \
+		fi; \
+	fi
+	@touch $@
+
+# ck-sound
+$(BIN_DIR)/ck-sound: src/ck-sound/ck-sound.c src/ck-sound/icons/ck-sound.l.pm src/ck-sound/icons/ck-sound.m.pm $(CK_MIDI_SHARED_SRCS) $(CK_MIDI_SHARED_HDRS) src/shared/midi/soundfont_download.c src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR) $(BUILD_DIR)/share/ck-core/midi/.staged
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(FLUIDSYNTH_CFLAGS) $(CURL_CFLAGS) src/ck-sound/ck-sound.c $(CK_MIDI_SHARED_SRCS) src/shared/midi/soundfont_download.c src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(FLUIDSYNTH_LIBS) $(if $(CURL_LIBS),$(CURL_LIBS),-lcurl) -lasound -lpthread -lm
+
+# ck-midi
+$(BIN_DIR)/ck-midi: src/ck-midi/ck-midi.c src/ck-midi/icons/ck-midi.l.pm src/ck-midi/icons/ck-midi.m.pm $(CK_MIDI_SHARED_SRCS) $(CK_MIDI_SHARED_HDRS) src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR) $(BUILD_DIR)/share/ck-core/midi/.staged
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(FLUIDSYNTH_CFLAGS) src/ck-midi/ck-midi.c $(CK_MIDI_SHARED_SRCS) src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(FLUIDSYNTH_LIBS) -lasound -lpthread -lm
 
 # ck-clock (does not depend on CDE, only Motif/X11 + cairo)
 $(BIN_DIR)/ck-clock: src/ck-clock/ck-clock.c src/ck-clock/ck-clock-time.c src/ck-clock/ck-clock-calendar.c | $(BIN_DIR)
@@ -445,3 +499,26 @@ uninstall-toolbar-icons:
 			$(RM) "$(TOOLBAR_ICON_DEST)/$$size/$$(basename "$$icon")"; \
 		done; \
 	done
+
+MIDI_ICON_DEST := $(DESTDIR)$(PREFIX)/share/ck-core/icons
+MIDI_DEMO_DEST := $(DESTDIR)$(PREFIX)/share/ck-core/midi
+SOUNDFONT_DEST := $(DESTDIR)$(PREFIX)/share/ck-core/soundfonts
+
+install-midi-assets:
+	install -d "$(MIDI_ICON_DEST)" "$(MIDI_DEMO_DEST)"
+	install -m 644 src/ck-sound/icons/ck-sound.m.pm src/ck-sound/icons/ck-sound.l.pm "$(MIDI_ICON_DEST)/"
+	install -m 644 src/ck-midi/icons/ck-midi.m.pm src/ck-midi/icons/ck-midi.l.pm "$(MIDI_ICON_DEST)/"
+	install -m 644 assets/midi/*.mid "$(MIDI_DEMO_DEST)/"
+	@if test -f third_party/soundfonts/TimGM6mb.sf2; then \
+		install -d "$(SOUNDFONT_DEST)"; \
+		install -m 644 third_party/soundfonts/TimGM6mb.sf2 "$(SOUNDFONT_DEST)/TimGM6mb.sf2"; \
+		if test -f third_party/soundfonts/TimGM6mb.COPYING; then \
+			install -m 644 third_party/soundfonts/TimGM6mb.COPYING "$(SOUNDFONT_DEST)/TimGM6mb.COPYING"; \
+		fi; \
+	fi
+
+uninstall-midi-assets:
+	$(RM) "$(MIDI_ICON_DEST)/ck-sound.m.pm" "$(MIDI_ICON_DEST)/ck-sound.l.pm"
+	$(RM) "$(MIDI_ICON_DEST)/ck-midi.m.pm" "$(MIDI_ICON_DEST)/ck-midi.l.pm"
+	$(RM) "$(MIDI_DEMO_DEST)/canyon-horizon.mid" "$(MIDI_DEMO_DEST)/bach-prelude-c.mid"
+	$(RM) "$(SOUNDFONT_DEST)/TimGM6mb.sf2" "$(SOUNDFONT_DEST)/TimGM6mb.COPYING"

@@ -25,9 +25,10 @@ places and refreshes the icon.
 | [`ck-eyes`](companions/ck-eyes.md) | Shaped eyes and pupils following the pointer | Every `50 ms` while minimized |
 | [`ck-browser`](companions/ck-browser.md) | Scaled favicon of the active browser tab (with 1-bit alpha mask) | Active tab switch or page favicon change, including open-window icons |
 | [`ck-coins`](companions/ck-coins.md) | `Xft`-rendered coin symbol and formatted USD price | Coin selection and 15-minute market-data refresh, including open-window icons |
+| [`ck-midi`](tools/ck-midi.md) | Pixel-digital `MM:SS` playback clock above segmented MIDI channel equalizer bars | Every `50 ms` while playing when minimized or when `dtwm` open-window icons are active |
 | [`ck-plasma-1`](games/ck-plasma.md) | Multi-process animated plasma frame | Up to `30 FPS` while minimized |
 
-`ck-clock`, `ck-load`, `ck-eyes`, `ck-browser` and `ck-coins` are user-facing
+`ck-clock`, `ck-load`, `ck-eyes`, `ck-browser`, `ck-coins` and `ck-midi` are user-facing
 applications. `ck-plasma-1` is a demo of the same update contract.
 
 Eyes and Plasma render their compact path when the client enters the minimized
@@ -78,6 +79,7 @@ keeps the compact form until CDE advertises a different icon geometry.
 | Plasma | ![Plasma dynamic icon at 32 by 32 pixels](images/icon-sizes/plasma-32.png) | ![Plasma dynamic icon at 64 by 64 pixels](images/icon-sizes/plasma-64.png) |
 | Coins | ![Coins dynamic icon at 32 by 32 pixels](images/icon-sizes/coins-32.png) | ![Coins dynamic icon at 64 by 64 pixels](images/icon-sizes/coins-64.png) |
 | Browser | ![Browser active-tab favicon at 32 by 32 pixels](images/icon-sizes/browser-32.png) | ![Browser active-tab favicon at 64 by 64 pixels](images/icon-sizes/browser-64.png) |
+| MIDI Player | ![MIDI Player dynamic icon at 32 by 32 pixels](images/icon-sizes/midi-32.png) | ![MIDI Player dynamic icon at 64 by 64 pixels](images/icon-sizes/midi-64.png) |
 
 ### Higher-resolution CDE pair
 
@@ -89,6 +91,7 @@ keeps the compact form until CDE advertises a different icon geometry.
 | Plasma | ![Plasma dynamic icon at 48 by 48 pixels](images/icon-sizes/plasma-48.png) | ![Plasma dynamic icon at 96 by 96 pixels](images/icon-sizes/plasma-96.png) |
 | Coins | ![Coins dynamic icon at 48 by 48 pixels](images/icon-sizes/coins-48.png) | ![Coins dynamic icon at 96 by 96 pixels](images/icon-sizes/coins-96.png) |
 | Browser | ![Browser active-tab favicon at 48 by 48 pixels](images/icon-sizes/browser-48.png) | ![Browser active-tab favicon at 96 by 96 pixels](images/icon-sizes/browser-96.png) |
+| MIDI Player | ![MIDI Player dynamic icon at 48 by 48 pixels](images/icon-sizes/midi-48.png) | ![MIDI Player dynamic icon at 96 by 96 pixels](images/icon-sizes/midi-96.png) |
 
 These screenshots come from four separate uConsole smoke sessions. Their root
 `WM_ICON_SIZE` properties reported `32×32`, `48×48`, `64×64` and `96×96` respectively,

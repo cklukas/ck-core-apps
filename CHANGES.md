@@ -2,6 +2,36 @@
 
 ## 2026-11-19
 
+- Add General MIDI music support with the **`ck-sound`** Sound & MIDI Control
+  Panel and **`ck-midi`** Windows 95-style General MIDI player
+  (`src/shared/midi/`, `src/ck-sound/`, `src/ck-midi/`, `download_soundfont.sh`,
+  `assets/midi/`, `tests/ck_midi_test.c`, `docs/tools/ck-sound.md`,
+  `docs/tools/ck-midi.md`, `Makefile`, `.ckgit/ci.yml`,
+  `.github/workflows/build.yml`):
+  - **Dual hardware & software MIDI engine (`src/shared/midi/`):** Bounds-checked
+    Standard MIDI File (`SMF` Format 0/1/2) and RIFF `RMID` (`.rmi`) parser,
+    automatic ALSA Sequencer (`snd_seq`) hardware MIDI port detection (`auto`
+    mode streams real MIDI events and `GM System On` SysEx when hardware is
+    attached, falling back to built-in `libfluidsynth` wavetable synthesis when
+    disconnected), live SoundFont/route hot-swapping, and headless PCM render
+    fallback when no audio device is available.
+  - **`ck-sound` Sound & MIDI Control Panel:** Motif `XmNotebook` applet for
+    MIDI output routing, General MIDI SoundFont (`.sf2` / `.sf3`) selection,
+    SHA-256-verified HTTPS catalog downloads (`TimGM6mb.sf2`,
+    `FluidR3Mono_GM.sf3`, `MuseScore_General.sf3`, `FluidR3_GM.sf2`,
+    `OPL-3_FM_128M.sf2`), custom SoundFont import, Reverb/Chorus/Gain controls,
+    built-in **Test MIDI** progression, opt-in `"CK Core Synth"` virtual MIDI
+    port daemon toggle, and master ALSA audio controls.
+  - **`ck-midi` General MIDI Player:** Single-instance (`_CK_MIDI_SINGLETON`)
+    player with seekable timeline scrubber, collapsible 16-channel GM velocity
+    and patch monitor with per-channel Mute/Solo toggles, Track Info & Lyrics
+    viewer, responsive `32×32`–`96×96` dynamic CDE desktop icons (`MM:SS` LED
+    clock + equalizer bars), `--daemon` virtual synth port mode, CDE `-session`
+    restore, and bundled CC0/Public-Domain demo `.mid` tracks.
+  - **Out-of-Git SoundFont staging & install rules:** `./download_soundfont.sh`
+    (`make stage-soundfont`) fetches and SHA-256-verifies `TimGM6mb.sf2` into
+    `third_party/soundfonts/`, and `make install-midi-assets` installs the
+    `ck-sound`/`ck-midi` symbolic icons, demo `.mid` files, and staged SoundFont.
 - Add `ck-magnifier` X11 full-screen magnifier and `CkTable` AT-SPI2 semantic
   table accessibility for **WP-20** (`src/ck-magnifier/ck-magnifier.c`,
   `src/shared/ck-table/ck_table.c`, `src/shared/table/table_widget.{h,c}`,

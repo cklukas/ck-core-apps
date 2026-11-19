@@ -79,6 +79,8 @@ $output/bin/ck-about
 $output/bin/ck-load
 $output/bin/ck-tasks
 $output/bin/ck-mixer
+$output/bin/ck-sound
+$output/bin/ck-midi
 $output/bin/ck-clock
 $output/bin/ck-calc
 $output/bin/ck-character-map

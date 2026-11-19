@@ -1,0 +1,1140 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "midi_engine.h"
+#include "soundfont_catalog.h"
+
+#include <alsa/asoundlib.h>
+#include <errno.h>
+#include <fluidsynth.h>
+#include <limits.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+struct CkMidiEngine {
+    pthread_mutex_t lock;
+    pthread_t worker;
+    bool worker_running;
+    bool quit_requested;
+
+    CkMidiConfig cfg;
+
+    /* Owned deep copy of loaded song */
+    CkSmfSong song;
+    bool has_song;
+    size_t event_cursor;
+
+    /* Active backend */
+    bool using_alsa_seq;
+    bool headless_audio;
+    fluid_settings_t *fl_settings;
+    fluid_synth_t *fl_synth;
+    fluid_audio_driver_t *fl_adriver;
+    int fl_sfont_id;
+
+    snd_seq_t *seq;
+    int seq_src_port;
+    int seq_dst_client;
+    int seq_dst_port;
+
+    /* Live transport & channel state */
+    bool playing;
+    bool paused;
+    bool loop;
+    uint64_t position_us;
+    double current_bpm;
+    uint8_t ch_prog[16];
+    double ch_level[16];
+    bool ch_muted[16];
+    bool ch_solo[16];
+    char backend_label[160];
+    char last_error[160];
+};
+
+static uint64_t monotonic_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000L);
+}
+
+static void quiet_fluid_log(int level, const char *message, void *data)
+{
+    (void)level;
+    (void)message;
+    (void)data;
+}
+
+static void silence_fluidsynth_logs_once(void)
+{
+    static bool done = false;
+    if (!done) {
+        fluid_set_log_function(FLUID_WARN, quiet_fluid_log, NULL);
+        fluid_set_log_function(FLUID_INFO, quiet_fluid_log, NULL);
+        fluid_set_log_function(FLUID_DBG, quiet_fluid_log, NULL);
+        done = true;
+    }
+}
+
+int ck_midi_list_alsa_ports(CkAlsaMidiPort out_ports[], int max_ports)
+{
+    if (!out_ports || max_ports <= 0) return 0;
+    snd_seq_t *seq = NULL;
+    if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_DUPLEX, SND_SEQ_NONBLOCK) < 0 || !seq) {
+        return 0;
+    }
+    int self_client = snd_seq_client_id(seq);
+
+    snd_seq_client_info_t *cinfo = NULL;
+    snd_seq_port_info_t *pinfo = NULL;
+    snd_seq_client_info_alloca(&cinfo);
+    snd_seq_port_info_alloca(&pinfo);
+
+    int count = 0;
+    snd_seq_client_info_set_client(cinfo, -1);
+    while (snd_seq_query_next_client(seq, cinfo) >= 0 && count < max_ports) {
+        int client = snd_seq_client_info_get_client(cinfo);
+        if (client == SND_SEQ_CLIENT_SYSTEM || client == self_client) continue;
+
+        const char *cname = snd_seq_client_info_get_name(cinfo);
+        if (!cname) cname = "";
+        if (strcmp(cname, "CK Core MIDI") == 0) continue;
+
+        snd_seq_port_info_set_client(pinfo, client);
+        snd_seq_port_info_set_port(pinfo, -1);
+        while (snd_seq_query_next_port(seq, pinfo) >= 0 && count < max_ports) {
+            unsigned int cap = snd_seq_port_info_get_capability(pinfo);
+            unsigned int req = SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE;
+            if ((cap & req) != req) continue;
+            if (cap & SND_SEQ_PORT_CAP_NO_EXPORT) continue;
+
+            int port = snd_seq_port_info_get_port(pinfo);
+            const char *pname = snd_seq_port_info_get_name(pinfo);
+            if (!pname) pname = "";
+            unsigned int ptype = snd_seq_port_info_get_type(pinfo);
+
+            CkAlsaMidiPort *dst = &out_ports[count++];
+            memset(dst, 0, sizeof(*dst));
+            dst->client = client;
+            dst->port = port;
+            snprintf(dst->addr, sizeof(dst->addr), "%d:%d", client, port);
+            snprintf(dst->client_name, sizeof(dst->client_name), "%s", cname);
+            snprintf(dst->port_name, sizeof(dst->port_name), "%s", pname);
+            dst->is_midi_through = (strncasecmp(cname, "Midi Through", 12) == 0);
+            dst->is_ck_daemon = (strcmp(cname, "CK Core Synth") == 0);
+            dst->is_hardware = ((ptype & SND_SEQ_PORT_TYPE_HARDWARE) != 0) && !dst->is_midi_through;
+
+            if (strcmp(cname, pname) == 0 || pname[0] == '\0') {
+                snprintf(dst->display_name, sizeof(dst->display_name), "%d:%d %s%s",
+                         client, port, cname, dst->is_hardware ? " [HW]" : "");
+            } else {
+                snprintf(dst->display_name, sizeof(dst->display_name), "%d:%d %s - %s%s",
+                         client, port, cname, pname, dst->is_hardware ? " [HW]" : "");
+            }
+        }
+    }
+
+    snd_seq_close(seq);
+    return count;
+}
+
+static int select_alsa_port_index(const CkMidiConfig *cfg, const CkAlsaMidiPort ports[], int count)
+{
+    if (count <= 0) return -1;
+    if (cfg->output_mode == CK_MIDI_OUT_AUTO) {
+        for (int i = 0; i < count; ++i) {
+            if (ports[i].is_hardware) return i;
+        }
+        return -1;
+    }
+    if (cfg->output_mode == CK_MIDI_OUT_ALSA_SEQ) {
+        if (cfg->alsa_port[0]) {
+            for (int i = 0; i < count; ++i) {
+                if (strcmp(ports[i].addr, cfg->alsa_port) == 0) return i;
+            }
+        }
+        if (cfg->alsa_port_name[0]) {
+            for (int i = 0; i < count; ++i) {
+                if (strcmp(ports[i].port_name, cfg->alsa_port_name) == 0 ||
+                    strcmp(ports[i].client_name, cfg->alsa_port_name) == 0) {
+                    return i;
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+void ck_midi_describe_resolved_output(const CkMidiConfig *cfg, char *buf, size_t len, bool *out_is_hw)
+{
+    if (!buf || len == 0) return;
+    if (out_is_hw) *out_is_hw = false;
+
+    CkAlsaMidiPort ports[CK_MAX_ALSA_MIDI_PORTS];
+    int nports = ck_midi_list_alsa_ports(ports, CK_MAX_ALSA_MIDI_PORTS);
+    int idx = select_alsa_port_index(cfg, ports, nports);
+
+    if (idx >= 0) {
+        if (out_is_hw) *out_is_hw = ports[idx].is_hardware;
+        snprintf(buf, len, "%s %s", ports[idx].is_hardware ? "Hardware MIDI:" : "ALSA MIDI:",
+                 ports[idx].display_name);
+        return;
+    }
+
+    if (cfg->output_mode == CK_MIDI_OUT_ALSA_SEQ) {
+        snprintf(buf, len, "ALSA Port %s (disconnected)",
+                 cfg->alsa_port[0] ? cfg->alsa_port : "none");
+        return;
+    }
+
+    char sf_path[1024];
+    if (ck_soundfont_resolve_active_path(cfg, sf_path, sizeof(sf_path))) {
+        const char *base = strrchr(sf_path, '/');
+        base = base ? (base + 1) : sf_path;
+        snprintf(buf, len, "FluidSynth (%s)", base);
+    } else {
+        snprintf(buf, len, "FluidSynth (No SoundFont installed)");
+    }
+}
+
+static bool channel_is_audible(const CkMidiEngine *eng, int ch)
+{
+    if (ch < 0 || ch >= 16) return false;
+    bool any_solo = false;
+    for (int i = 0; i < 16; ++i) {
+        if (eng->ch_solo[i]) {
+            any_solo = true;
+            break;
+        }
+    }
+    if (any_solo) {
+        return eng->ch_solo[ch] && !eng->ch_muted[ch];
+    }
+    return !eng->ch_muted[ch];
+}
+
+static void backend_all_notes_off_locked(CkMidiEngine *eng)
+{
+    if (eng->using_alsa_seq && eng->seq) {
+        for (int ch = 0; ch < 16; ++ch) {
+            snd_seq_event_t ev;
+            snd_seq_ev_clear(&ev);
+            snd_seq_ev_set_source(&ev, eng->seq_src_port);
+            snd_seq_ev_set_subs(&ev);
+            snd_seq_ev_set_direct(&ev);
+            snd_seq_ev_set_controller(&ev, ch, 123, 0);
+            snd_seq_event_output(eng->seq, &ev);
+            snd_seq_ev_set_controller(&ev, ch, 120, 0);
+            snd_seq_event_output(eng->seq, &ev);
+        }
+        snd_seq_drain_output(eng->seq);
+    } else if (eng->fl_synth) {
+        fluid_synth_all_notes_off(eng->fl_synth, -1);
+        fluid_synth_all_sounds_off(eng->fl_synth, -1);
+    }
+}
+
+static void backend_channel_notes_off_locked(CkMidiEngine *eng, int ch)
+{
+    if (ch < 0 || ch >= 16) return;
+    if (eng->using_alsa_seq && eng->seq) {
+        snd_seq_event_t ev;
+        snd_seq_ev_clear(&ev);
+        snd_seq_ev_set_source(&ev, eng->seq_src_port);
+        snd_seq_ev_set_subs(&ev);
+        snd_seq_ev_set_direct(&ev);
+        snd_seq_ev_set_controller(&ev, ch, 123, 0);
+        snd_seq_event_output_direct(eng->seq, &ev);
+    } else if (eng->fl_synth) {
+        fluid_synth_all_notes_off(eng->fl_synth, ch);
+    }
+}
+
+static void backend_send_gm_reset_locked(CkMidiEngine *eng)
+{
+    static const uint8_t gm_on[] = { 0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7 };
+    if (eng->using_alsa_seq && eng->seq) {
+        snd_seq_event_t ev;
+        snd_seq_ev_clear(&ev);
+        snd_seq_ev_set_source(&ev, eng->seq_src_port);
+        snd_seq_ev_set_subs(&ev);
+        snd_seq_ev_set_direct(&ev);
+        snd_seq_ev_set_sysex(&ev, sizeof(gm_on), (void *)gm_on);
+        snd_seq_event_output_direct(eng->seq, &ev);
+    } else if (eng->fl_synth) {
+        fluid_synth_system_reset(eng->fl_synth);
+    }
+}
+
+static void teardown_backend_locked(CkMidiEngine *eng)
+{
+    backend_all_notes_off_locked(eng);
+
+    if (eng->seq) {
+        if (eng->seq_src_port >= 0 && eng->seq_dst_client >= 0) {
+            snd_seq_disconnect_to(eng->seq, eng->seq_src_port,
+                                  eng->seq_dst_client, eng->seq_dst_port);
+        }
+        snd_seq_close(eng->seq);
+        eng->seq = NULL;
+    }
+    eng->seq_src_port = -1;
+    eng->seq_dst_client = -1;
+    eng->seq_dst_port = -1;
+    eng->using_alsa_seq = false;
+
+    if (eng->fl_adriver) {
+        delete_fluid_audio_driver(eng->fl_adriver);
+        eng->fl_adriver = NULL;
+    }
+    if (eng->fl_synth) {
+        delete_fluid_synth(eng->fl_synth);
+        eng->fl_synth = NULL;
+    }
+    if (eng->fl_settings) {
+        delete_fluid_settings(eng->fl_settings);
+        eng->fl_settings = NULL;
+    }
+    eng->fl_sfont_id = -1;
+    eng->headless_audio = false;
+}
+
+static bool setup_backend_locked(CkMidiEngine *eng)
+{
+    teardown_backend_locked(eng);
+    eng->last_error[0] = '\0';
+
+    CkAlsaMidiPort ports[CK_MAX_ALSA_MIDI_PORTS];
+    int nports = ck_midi_list_alsa_ports(ports, CK_MAX_ALSA_MIDI_PORTS);
+    int idx = select_alsa_port_index(&eng->cfg, ports, nports);
+
+    if (idx >= 0) {
+        snd_seq_t *seq = NULL;
+        if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_OUTPUT, 0) >= 0 && seq) {
+            snd_seq_set_client_name(seq, "CK Core MIDI");
+            int sport = snd_seq_create_simple_port(seq, "Output",
+                                                   SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ,
+                                                   SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION);
+            if (sport >= 0 &&
+                snd_seq_connect_to(seq, sport, ports[idx].client, ports[idx].port) >= 0) {
+                eng->seq = seq;
+                eng->seq_src_port = sport;
+                eng->seq_dst_client = ports[idx].client;
+                eng->seq_dst_port = ports[idx].port;
+                eng->using_alsa_seq = true;
+                snprintf(eng->backend_label, sizeof(eng->backend_label), "%s: %d:%d %s",
+                         ports[idx].is_hardware ? "HW" : "ALSA",
+                         ports[idx].client, ports[idx].port, ports[idx].client_name);
+                backend_send_gm_reset_locked(eng);
+                return true;
+            }
+            snd_seq_close(seq);
+        }
+        if (eng->cfg.output_mode == CK_MIDI_OUT_ALSA_SEQ) {
+            snprintf(eng->last_error, sizeof(eng->last_error),
+                     "Failed to connect to ALSA MIDI port %s", ports[idx].addr);
+            snprintf(eng->backend_label, sizeof(eng->backend_label), "ALSA Error");
+            return false;
+        }
+    } else if (eng->cfg.output_mode == CK_MIDI_OUT_ALSA_SEQ) {
+        snprintf(eng->last_error, sizeof(eng->last_error),
+                 "ALSA MIDI port %s is not connected",
+                 eng->cfg.alsa_port[0] ? eng->cfg.alsa_port : "(none)");
+        snprintf(eng->backend_label, sizeof(eng->backend_label), "Port Disconnected");
+        return false;
+    }
+
+    /* Set up FluidSynth software wavetable backend */
+    silence_fluidsynth_logs_once();
+    char sf_path[1024];
+    if (!ck_soundfont_resolve_active_path(&eng->cfg, sf_path, sizeof(sf_path))) {
+        snprintf(eng->last_error, sizeof(eng->last_error),
+                 "No General MIDI SoundFont (.sf2/.sf3) found - open Sound & MIDI to download one");
+        snprintf(eng->backend_label, sizeof(eng->backend_label), "No SoundFont");
+        return false;
+    }
+
+    fluid_settings_t *settings = new_fluid_settings();
+    if (!settings) {
+        snprintf(eng->last_error, sizeof(eng->last_error), "Failed to allocate FluidSynth settings");
+        return false;
+    }
+
+    double gain = (double)eng->cfg.gain_percent / 100.0;
+    if (gain < 0.1) gain = 0.1;
+    if (gain > 2.0) gain = 2.0;
+
+    fluid_settings_setnum(settings, "synth.gain", gain);
+    fluid_settings_setnum(settings, "synth.sample-rate", 44100.0);
+    fluid_settings_setint(settings, "synth.polyphony", 256);
+    fluid_settings_setint(settings, "synth.reverb.active", eng->cfg.reverb ? 1 : 0);
+    fluid_settings_setint(settings, "synth.chorus.active", eng->cfg.chorus ? 1 : 0);
+
+    fluid_synth_t *synth = new_fluid_synth(settings);
+    if (!synth) {
+        delete_fluid_settings(settings);
+        snprintf(eng->last_error, sizeof(eng->last_error), "Failed to initialize FluidSynth engine");
+        return false;
+    }
+
+    int sf_id = fluid_synth_sfload(synth, sf_path, 1);
+    if (sf_id == FLUID_FAILED) {
+        delete_fluid_synth(synth);
+        delete_fluid_settings(settings);
+        snprintf(eng->last_error, sizeof(eng->last_error), "Failed to load SoundFont: %.120s", sf_path);
+        return false;
+    }
+
+    fluid_audio_driver_t *adriver = NULL;
+    if (getenv("CK_MIDI_FORCE_HEADLESS") == NULL) {
+        adriver = new_fluid_audio_driver(settings, synth);
+        if (!adriver) {
+            static const char *const fallback_drivers[] = { "pipewire", "pulseaudio", "alsa" };
+            for (size_t di = 0; di < sizeof(fallback_drivers) / sizeof(fallback_drivers[0]) && !adriver; ++di) {
+                if (fluid_settings_setstr(settings, "audio.driver", fallback_drivers[di]) == FLUID_OK) {
+                    adriver = new_fluid_audio_driver(settings, synth);
+                }
+            }
+        }
+    }
+
+    eng->fl_settings = settings;
+    eng->fl_synth = synth;
+    eng->fl_adriver = adriver;
+    eng->fl_sfont_id = sf_id;
+    eng->headless_audio = (adriver == NULL);
+
+    const char *base = strrchr(sf_path, '/');
+    base = base ? (base + 1) : sf_path;
+    snprintf(eng->backend_label, sizeof(eng->backend_label), "FluidSynth%s: %.120s",
+             eng->headless_audio ? " (Headless)" : "", base);
+    return true;
+}
+
+static void dispatch_event_locked(CkMidiEngine *eng, const CkMidiEvent *ev, bool skip_notes)
+{
+    uint8_t ch = ev->channel & 0x0Fu;
+
+    if (ev->type == CK_MIDI_EV_TEMPO && ev->aux > 0) {
+        eng->current_bpm = 60000000.0 / (double)ev->aux;
+        return;
+    }
+    if (ev->type == CK_MIDI_EV_PROGRAM_CHANGE) {
+        eng->ch_prog[ch] = ev->data1 & 0x7Fu;
+    }
+
+    if (skip_notes && (ev->type == CK_MIDI_EV_NOTE_ON || ev->type == CK_MIDI_EV_NOTE_OFF ||
+                       ev->type == CK_MIDI_EV_POLY_PRESSURE || ev->type == CK_MIDI_EV_CHANNEL_PRESSURE)) {
+        return;
+    }
+
+    if (ev->type == CK_MIDI_EV_NOTE_ON && ev->data2 > 0) {
+        if (!channel_is_audible(eng, ch)) return;
+        if ((double)ev->data2 > eng->ch_level[ch]) {
+            eng->ch_level[ch] = (double)ev->data2;
+        }
+    }
+
+    if (eng->using_alsa_seq && eng->seq) {
+        snd_seq_event_t sev;
+        snd_seq_ev_clear(&sev);
+        snd_seq_ev_set_source(&sev, eng->seq_src_port);
+        snd_seq_ev_set_subs(&sev);
+        snd_seq_ev_set_direct(&sev);
+
+        switch ((CkMidiEventType)ev->type) {
+            case CK_MIDI_EV_NOTE_OFF:
+                snd_seq_ev_set_noteoff(&sev, ch, ev->data1, ev->data2);
+                break;
+            case CK_MIDI_EV_NOTE_ON:
+                snd_seq_ev_set_noteon(&sev, ch, ev->data1, ev->data2);
+                break;
+            case CK_MIDI_EV_POLY_PRESSURE:
+                snd_seq_ev_set_keypress(&sev, ch, ev->data1, ev->data2);
+                break;
+            case CK_MIDI_EV_CONTROL_CHANGE:
+                snd_seq_ev_set_controller(&sev, ch, ev->data1, ev->data2);
+                break;
+            case CK_MIDI_EV_PROGRAM_CHANGE:
+                snd_seq_ev_set_pgmchange(&sev, ch, ev->data1);
+                break;
+            case CK_MIDI_EV_CHANNEL_PRESSURE:
+                snd_seq_ev_set_chanpress(&sev, ch, ev->data1);
+                break;
+            case CK_MIDI_EV_PITCH_BEND: {
+                int bend = ((int)ev->data2 << 7) | (int)ev->data1;
+                snd_seq_ev_set_pitchbend(&sev, ch, bend - 8192);
+                break;
+            }
+            case CK_MIDI_EV_SYSEX:
+                if (eng->song.sysex_pool && ev->aux + ev->sysex_len <= eng->song.sysex_len) {
+                    snd_seq_ev_set_sysex(&sev, ev->sysex_len, eng->song.sysex_pool + ev->aux);
+                } else {
+                    return;
+                }
+                break;
+            default:
+                return;
+        }
+        snd_seq_event_output_direct(eng->seq, &sev);
+    } else if (eng->fl_synth) {
+        switch ((CkMidiEventType)ev->type) {
+            case CK_MIDI_EV_NOTE_OFF:
+                fluid_synth_noteoff(eng->fl_synth, ch, ev->data1);
+                break;
+            case CK_MIDI_EV_NOTE_ON:
+                fluid_synth_noteon(eng->fl_synth, ch, ev->data1, ev->data2);
+                break;
+            case CK_MIDI_EV_POLY_PRESSURE:
+                fluid_synth_key_pressure(eng->fl_synth, ch, ev->data1, ev->data2);
+                break;
+            case CK_MIDI_EV_CONTROL_CHANGE:
+                fluid_synth_cc(eng->fl_synth, ch, ev->data1, ev->data2);
+                break;
+            case CK_MIDI_EV_PROGRAM_CHANGE:
+                fluid_synth_program_change(eng->fl_synth, ch, ev->data1);
+                break;
+            case CK_MIDI_EV_CHANNEL_PRESSURE:
+                fluid_synth_channel_pressure(eng->fl_synth, ch, ev->data1);
+                break;
+            case CK_MIDI_EV_PITCH_BEND: {
+                int bend = ((int)ev->data2 << 7) | (int)ev->data1;
+                fluid_synth_pitch_bend(eng->fl_synth, ch, bend);
+                break;
+            }
+            case CK_MIDI_EV_SYSEX:
+                if (eng->song.sysex_pool && ev->aux + ev->sysex_len <= eng->song.sysex_len &&
+                    ev->sysex_len >= 2) {
+                    const uint8_t *p = eng->song.sysex_pool + ev->aux;
+                    size_t slen = ev->sysex_len;
+                    if (p[0] == 0xF0u) { p++; slen--; }
+                    if (slen > 0 && p[slen - 1] == 0xF7u) { slen--; }
+                    if (slen > 0) {
+                        fluid_synth_sysex(eng->fl_synth, (const char *)p, (int)slen,
+                                          NULL, NULL, NULL, 0);
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+static void replay_controllers_to_us_locked(CkMidiEngine *eng, uint64_t target_us)
+{
+    backend_all_notes_off_locked(eng);
+    eng->current_bpm = eng->has_song ? eng->song.initial_bpm : 120.0;
+    for (int ch = 0; ch < 16; ++ch) {
+        eng->ch_prog[ch] = eng->has_song ? eng->song.initial_programs[ch] : 0;
+        eng->ch_level[ch] = 0.0;
+    }
+
+    size_t idx = 0;
+    while (idx < eng->song.event_count && eng->song.events[idx].time_us < target_us) {
+        dispatch_event_locked(eng, &eng->song.events[idx], true);
+        idx++;
+    }
+    eng->event_cursor = idx;
+    eng->position_us = target_us;
+}
+
+static void *playback_worker_fn(void *arg)
+{
+    CkMidiEngine *eng = (CkMidiEngine *)arg;
+    uint64_t last_tick_us = monotonic_us();
+    int16_t discard_pcm[512 * 2];
+
+    for (;;) {
+        struct timespec req = { .tv_sec = 0, .tv_nsec = 2000000L }; /* 2 ms */
+        nanosleep(&req, NULL);
+
+        uint64_t now_us = monotonic_us();
+        uint64_t dt_us = (now_us >= last_tick_us) ? (now_us - last_tick_us) : 0;
+        if (dt_us > 100000ULL) dt_us = 100000ULL;
+        last_tick_us = now_us;
+
+        pthread_mutex_lock(&eng->lock);
+        if (eng->quit_requested) {
+            pthread_mutex_unlock(&eng->lock);
+            break;
+        }
+
+        /* Decay channel meter peaks smoothly (~240 velocity units/sec) */
+        double decay = (double)dt_us * 0.00024;
+        for (int ch = 0; ch < 16; ++ch) {
+            if (eng->ch_level[ch] > decay) {
+                eng->ch_level[ch] -= decay;
+            } else {
+                eng->ch_level[ch] = 0.0;
+            }
+        }
+
+        if (eng->playing && !eng->paused && eng->has_song) {
+            eng->position_us += dt_us;
+            while (eng->event_cursor < eng->song.event_count &&
+                   eng->song.events[eng->event_cursor].time_us <= eng->position_us) {
+                dispatch_event_locked(eng, &eng->song.events[eng->event_cursor], false);
+                eng->event_cursor++;
+            }
+
+            if (eng->headless_audio && eng->fl_synth) {
+                int frames = (int)((dt_us * 44100ULL) / 1000000ULL);
+                while (frames > 0) {
+                    int chunk = frames > 512 ? 512 : frames;
+                    fluid_synth_write_s16(eng->fl_synth, chunk,
+                                          discard_pcm, 0, 2, discard_pcm, 1, 2);
+                    frames -= chunk;
+                }
+            }
+
+            if (eng->position_us >= eng->song.duration_us &&
+                eng->event_cursor >= eng->song.event_count) {
+                if (eng->loop && eng->song.duration_us > 0) {
+                    backend_send_gm_reset_locked(eng);
+                    replay_controllers_to_us_locked(eng, 0);
+                } else {
+                    backend_all_notes_off_locked(eng);
+                    eng->playing = false;
+                    eng->paused = false;
+                    eng->position_us = 0;
+                    eng->event_cursor = 0;
+                    for (int ch = 0; ch < 16; ++ch) eng->ch_level[ch] = 0.0;
+                }
+            }
+        }
+        pthread_mutex_unlock(&eng->lock);
+    }
+    return NULL;
+}
+
+CkMidiEngine *ck_midi_engine_create(const CkMidiConfig *cfg)
+{
+    CkMidiEngine *eng = calloc(1, sizeof(*eng));
+    if (!eng) return NULL;
+    pthread_mutex_init(&eng->lock, NULL);
+    eng->seq_src_port = -1;
+    eng->seq_dst_client = -1;
+    eng->seq_dst_port = -1;
+    eng->fl_sfont_id = -1;
+    eng->current_bpm = 120.0;
+
+    if (cfg) {
+        eng->cfg = *cfg;
+    } else {
+        ck_midi_config_load(&eng->cfg);
+    }
+
+    /* Pre-populate initial backend label without opening audio device until play */
+    bool is_hw = false;
+    ck_midi_describe_resolved_output(&eng->cfg, eng->backend_label, sizeof(eng->backend_label), &is_hw);
+
+    if (pthread_create(&eng->worker, NULL, playback_worker_fn, eng) == 0) {
+        eng->worker_running = true;
+    }
+    return eng;
+}
+
+void ck_midi_engine_destroy(CkMidiEngine *eng)
+{
+    if (!eng) return;
+    if (eng->worker_running) {
+        pthread_mutex_lock(&eng->lock);
+        eng->quit_requested = true;
+        pthread_mutex_unlock(&eng->lock);
+        pthread_join(eng->worker, NULL);
+        eng->worker_running = false;
+    }
+    pthread_mutex_lock(&eng->lock);
+    teardown_backend_locked(eng);
+    ck_smf_free(&eng->song);
+    pthread_mutex_unlock(&eng->lock);
+    pthread_mutex_destroy(&eng->lock);
+    free(eng);
+}
+
+static bool clone_song(const CkSmfSong *src, CkSmfSong *dst)
+{
+    memset(dst, 0, sizeof(*dst));
+    if (!src) return false;
+    *dst = *src;
+    dst->events = NULL;
+    dst->sysex_pool = NULL;
+    dst->texts = NULL;
+    dst->event_cap = src->event_count;
+    dst->sysex_cap = src->sysex_len;
+    dst->text_cap = src->text_count;
+
+    if (src->event_count > 0) {
+        dst->events = malloc(src->event_count * sizeof(CkMidiEvent));
+        if (!dst->events) return false;
+        memcpy(dst->events, src->events, src->event_count * sizeof(CkMidiEvent));
+    }
+    if (src->sysex_len > 0) {
+        dst->sysex_pool = malloc(src->sysex_len);
+        if (!dst->sysex_pool) {
+            ck_smf_free(dst);
+            return false;
+        }
+        memcpy(dst->sysex_pool, src->sysex_pool, src->sysex_len);
+    }
+    if (src->text_count > 0) {
+        dst->texts = malloc(src->text_count * sizeof(CkMidiTextEvent));
+        if (!dst->texts) {
+            ck_smf_free(dst);
+            return false;
+        }
+        memcpy(dst->texts, src->texts, src->text_count * sizeof(CkMidiTextEvent));
+    }
+    return true;
+}
+
+bool ck_midi_engine_load_song(CkMidiEngine *eng, const CkSmfSong *song)
+{
+    if (!eng || !song) return false;
+    CkSmfSong copy;
+    if (!clone_song(song, &copy)) return false;
+
+    pthread_mutex_lock(&eng->lock);
+    backend_all_notes_off_locked(eng);
+    ck_smf_free(&eng->song);
+    eng->song = copy;
+    eng->has_song = true;
+    eng->playing = false;
+    eng->paused = false;
+    eng->position_us = 0;
+    eng->event_cursor = 0;
+    eng->current_bpm = copy.initial_bpm > 0.0 ? copy.initial_bpm : 120.0;
+    for (int ch = 0; ch < 16; ++ch) {
+        eng->ch_prog[ch] = copy.initial_programs[ch];
+        eng->ch_level[ch] = 0.0;
+    }
+    pthread_mutex_unlock(&eng->lock);
+    return true;
+}
+
+bool ck_midi_engine_reload_config(CkMidiEngine *eng, const CkMidiConfig *cfg)
+{
+    if (!eng) return false;
+    pthread_mutex_lock(&eng->lock);
+    if (cfg) {
+        eng->cfg = *cfg;
+    } else {
+        ck_midi_config_load(&eng->cfg);
+    }
+    bool was_active = (eng->fl_synth != NULL || eng->seq != NULL || eng->playing);
+    bool ok = true;
+    if (was_active) {
+        uint64_t saved_pos = eng->position_us;
+        ok = setup_backend_locked(eng);
+        if (ok && eng->has_song) {
+            backend_send_gm_reset_locked(eng);
+            replay_controllers_to_us_locked(eng, saved_pos);
+        }
+    } else {
+        bool is_hw = false;
+        ck_midi_describe_resolved_output(&eng->cfg, eng->backend_label,
+                                         sizeof(eng->backend_label), &is_hw);
+    }
+    pthread_mutex_unlock(&eng->lock);
+    return ok;
+}
+
+bool ck_midi_engine_play(CkMidiEngine *eng)
+{
+    if (!eng) return false;
+    pthread_mutex_lock(&eng->lock);
+    if (!eng->has_song) {
+        pthread_mutex_unlock(&eng->lock);
+        return false;
+    }
+    if (eng->fl_synth == NULL && eng->seq == NULL) {
+        if (!setup_backend_locked(eng)) {
+            pthread_mutex_unlock(&eng->lock);
+            return false;
+        }
+    }
+    if (eng->paused) {
+        eng->paused = false;
+        eng->playing = true;
+    } else if (!eng->playing) {
+        backend_send_gm_reset_locked(eng);
+        replay_controllers_to_us_locked(eng, eng->position_us);
+        eng->playing = true;
+    }
+    pthread_mutex_unlock(&eng->lock);
+    return true;
+}
+
+void ck_midi_engine_pause(CkMidiEngine *eng, bool pause_on)
+{
+    if (!eng) return;
+    pthread_mutex_lock(&eng->lock);
+    if (eng->playing) {
+        eng->paused = pause_on;
+        if (pause_on) {
+            backend_all_notes_off_locked(eng);
+            for (int ch = 0; ch < 16; ++ch) eng->ch_level[ch] = 0.0;
+        }
+    }
+    pthread_mutex_unlock(&eng->lock);
+}
+
+void ck_midi_engine_stop(CkMidiEngine *eng)
+{
+    if (!eng) return;
+    pthread_mutex_lock(&eng->lock);
+    backend_all_notes_off_locked(eng);
+    eng->playing = false;
+    eng->paused = false;
+    eng->position_us = 0;
+    eng->event_cursor = 0;
+    if (eng->has_song) {
+        eng->current_bpm = eng->song.initial_bpm;
+        for (int ch = 0; ch < 16; ++ch) {
+            eng->ch_prog[ch] = eng->song.initial_programs[ch];
+            eng->ch_level[ch] = 0.0;
+        }
+    }
+    pthread_mutex_unlock(&eng->lock);
+}
+
+void ck_midi_engine_seek_us(CkMidiEngine *eng, uint64_t target_us)
+{
+    if (!eng) return;
+    pthread_mutex_lock(&eng->lock);
+    if (eng->has_song) {
+        if (target_us > eng->song.duration_us) {
+            target_us = eng->song.duration_us;
+        }
+        replay_controllers_to_us_locked(eng, target_us);
+    }
+    pthread_mutex_unlock(&eng->lock);
+}
+
+void ck_midi_engine_set_loop(CkMidiEngine *eng, bool loop_on)
+{
+    if (!eng) return;
+    pthread_mutex_lock(&eng->lock);
+    eng->loop = loop_on;
+    pthread_mutex_unlock(&eng->lock);
+}
+
+void ck_midi_engine_set_channel_mute(CkMidiEngine *eng, int ch, bool muted)
+{
+    if (!eng || ch < 0 || ch >= 16) return;
+    pthread_mutex_lock(&eng->lock);
+    eng->ch_muted[ch] = muted;
+    if (!channel_is_audible(eng, ch)) {
+        backend_channel_notes_off_locked(eng, ch);
+        eng->ch_level[ch] = 0.0;
+    }
+    pthread_mutex_unlock(&eng->lock);
+}
+
+void ck_midi_engine_set_channel_solo(CkMidiEngine *eng, int ch, bool solo)
+{
+    if (!eng || ch < 0 || ch >= 16) return;
+    pthread_mutex_lock(&eng->lock);
+    eng->ch_solo[ch] = solo;
+    for (int i = 0; i < 16; ++i) {
+        if (!channel_is_audible(eng, i)) {
+            backend_channel_notes_off_locked(eng, i);
+            eng->ch_level[i] = 0.0;
+        }
+    }
+    pthread_mutex_unlock(&eng->lock);
+}
+
+void ck_midi_engine_get_state(CkMidiEngine *eng, CkMidiLiveState *out_state)
+{
+    if (!out_state) return;
+    memset(out_state, 0, sizeof(*out_state));
+    if (!eng) return;
+
+    pthread_mutex_lock(&eng->lock);
+    out_state->playing = eng->playing;
+    out_state->paused = eng->paused;
+    out_state->loop = eng->loop;
+    out_state->position_us = eng->position_us;
+    out_state->duration_us = eng->has_song ? eng->song.duration_us : 0;
+    out_state->current_bpm = eng->current_bpm;
+    out_state->using_hardware = eng->using_alsa_seq;
+    out_state->headless_audio = eng->headless_audio;
+    snprintf(out_state->backend_label, sizeof(out_state->backend_label), "%s", eng->backend_label);
+    snprintf(out_state->last_error, sizeof(out_state->last_error), "%s", eng->last_error);
+
+    for (int ch = 0; ch < 16; ++ch) {
+        out_state->channel_program[ch] = eng->ch_prog[ch];
+        int lvl = (int)(eng->ch_level[ch] + 0.5);
+        if (lvl < 0) lvl = 0;
+        if (lvl > 127) lvl = 127;
+        out_state->channel_level[ch] = (uint8_t)lvl;
+        out_state->channel_muted[ch] = eng->ch_muted[ch];
+        out_state->channel_solo[ch] = eng->ch_solo[ch];
+    }
+    pthread_mutex_unlock(&eng->lock);
+}
+
+/* ---------- Virtual MIDI Synth Daemon ("CK Core Synth") ---------- */
+
+static volatile sig_atomic_t g_daemon_stop = 0;
+static volatile sig_atomic_t g_daemon_reload = 0;
+
+static void daemon_sig_handler(int sig)
+{
+    if (sig == SIGHUP) {
+        g_daemon_reload = 1;
+    } else {
+        g_daemon_stop = 1;
+    }
+}
+
+static void get_daemon_pidfile(char *buf, size_t len)
+{
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    if (xdg && xdg[0]) {
+        snprintf(buf, len, "%s/ck-midi-daemon.pid", xdg);
+        return;
+    }
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) home = ".";
+    char dir[960];
+    snprintf(dir, sizeof(dir), "%.900s/.cache", home);
+    mkdir(dir, 0700);
+    snprintf(dir, sizeof(dir), "%.900s/.cache/ck-core", home);
+    mkdir(dir, 0700);
+    snprintf(buf, len, "%.*s/ck-midi-daemon.pid", (int)(len > 24 ? len - 24 : 0), dir);
+}
+
+bool ck_midi_daemon_is_running(int *out_pid)
+{
+    if (out_pid) *out_pid = 0;
+    char pidfile[1024];
+    get_daemon_pidfile(pidfile, sizeof(pidfile));
+    FILE *fp = fopen(pidfile, "r");
+    if (!fp) return false;
+    int pid = 0;
+    int scanned = fscanf(fp, "%d", &pid);
+    fclose(fp);
+    if (scanned != 1 || pid <= 1) return false;
+    if (kill((pid_t)pid, 0) != 0) {
+        unlink(pidfile);
+        return false;
+    }
+    if (out_pid) *out_pid = pid;
+    return true;
+}
+
+void ck_midi_daemon_signal_reload(void)
+{
+    int pid = 0;
+    if (ck_midi_daemon_is_running(&pid) && pid > 1) {
+        kill((pid_t)pid, SIGHUP);
+    }
+}
+
+bool ck_midi_daemon_set_enabled(bool enable, const char *ck_midi_bin_hint)
+{
+    int pid = 0;
+    bool running = ck_midi_daemon_is_running(&pid);
+    if (!enable) {
+        if (running && pid > 1) {
+            kill((pid_t)pid, SIGTERM);
+        }
+        return true;
+    }
+    if (running) {
+        kill((pid_t)pid, SIGHUP);
+        return true;
+    }
+
+    char bin_path[PATH_MAX];
+    if (ck_midi_bin_hint && ck_midi_bin_hint[0] && access(ck_midi_bin_hint, X_OK) == 0) {
+        snprintf(bin_path, sizeof(bin_path), "%s", ck_midi_bin_hint);
+    } else {
+        char self_exe[PATH_MAX];
+        ssize_t n = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+        if (n > 0) {
+            self_exe[n] = '\0';
+            char *slash = strrchr(self_exe, '/');
+            if (slash) {
+                *slash = '\0';
+                snprintf(bin_path, sizeof(bin_path), "%.*s/ck-midi",
+                         (int)(sizeof(bin_path) - 10), self_exe);
+                if (access(bin_path, X_OK) != 0) {
+                    snprintf(bin_path, sizeof(bin_path), "ck-midi");
+                }
+            } else {
+                snprintf(bin_path, sizeof(bin_path), "ck-midi");
+            }
+        } else {
+            snprintf(bin_path, sizeof(bin_path), "ck-midi");
+        }
+    }
+
+    pid_t child = fork();
+    if (child < 0) return false;
+    if (child == 0) {
+        setsid();
+        char *argv[] = { bin_path, "--daemon", NULL };
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    return true;
+}
+
+int ck_midi_run_virtual_daemon(void)
+{
+    int existing = 0;
+    if (ck_midi_daemon_is_running(&existing)) {
+        return 0; /* Already running */
+    }
+
+    silence_fluidsynth_logs_once();
+
+    snd_seq_t *seq = NULL;
+    if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_INPUT, SND_SEQ_NONBLOCK) < 0 || !seq) {
+        fprintf(stderr, "ck-midi --daemon: unable to open ALSA Sequencer\n");
+        return 1;
+    }
+    snd_seq_set_client_name(seq, "CK Core Synth");
+    int in_port = snd_seq_create_simple_port(
+        seq, "General MIDI Synth",
+        SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
+        SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_MIDI_GM | SND_SEQ_PORT_TYPE_SYNTHESIZER);
+    if (in_port < 0) {
+        snd_seq_close(seq);
+        return 1;
+    }
+
+    CkMidiConfig cfg;
+    ck_midi_config_load(&cfg);
+    char sf_path[1024];
+    if (!ck_soundfont_resolve_active_path(&cfg, sf_path, sizeof(sf_path))) {
+        fprintf(stderr, "ck-midi --daemon: no SoundFont installed\n");
+        snd_seq_close(seq);
+        return 1;
+    }
+
+    fluid_settings_t *settings = new_fluid_settings();
+    fluid_settings_setnum(settings, "synth.gain", (double)cfg.gain_percent / 100.0);
+    fluid_settings_setnum(settings, "synth.sample-rate", 44100.0);
+    fluid_settings_setint(settings, "synth.polyphony", 256);
+    fluid_settings_setint(settings, "synth.reverb.active", cfg.reverb ? 1 : 0);
+    fluid_settings_setint(settings, "synth.chorus.active", cfg.chorus ? 1 : 0);
+
+    fluid_synth_t *synth = new_fluid_synth(settings);
+    int sf_id = fluid_synth_sfload(synth, sf_path, 1);
+    if (sf_id == FLUID_FAILED) {
+        delete_fluid_synth(synth);
+        delete_fluid_settings(settings);
+        snd_seq_close(seq);
+        return 1;
+    }
+    fluid_audio_driver_t *adriver = new_fluid_audio_driver(settings, synth);
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = daemon_sig_handler;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
+
+    char pidfile[1024];
+    get_daemon_pidfile(pidfile, sizeof(pidfile));
+    FILE *pf = fopen(pidfile, "w");
+    if (pf) {
+        fprintf(pf, "%d\n", (int)getpid());
+        fclose(pf);
+    }
+
+    int npfds = snd_seq_poll_descriptors_count(seq, POLLIN);
+    struct pollfd *pfds = calloc((size_t)(npfds > 0 ? npfds : 1), sizeof(struct pollfd));
+    snd_seq_poll_descriptors(seq, pfds, (unsigned int)npfds, POLLIN);
+
+    while (!g_daemon_stop) {
+        if (g_daemon_reload) {
+            g_daemon_reload = 0;
+            ck_midi_config_load(&cfg);
+            if (!cfg.virtual_port) break;
+            fluid_settings_setnum(settings, "synth.gain", (double)cfg.gain_percent / 100.0);
+            fluid_synth_reverb_on(synth, -1, cfg.reverb ? 1 : 0);
+            fluid_synth_chorus_on(synth, -1, cfg.chorus ? 1 : 0);
+            char new_sf[1024];
+            if (ck_soundfont_resolve_active_path(&cfg, new_sf, sizeof(new_sf)) &&
+                strcmp(new_sf, sf_path) != 0) {
+                int new_id = fluid_synth_sfload(synth, new_sf, 1);
+                if (new_id != FLUID_FAILED) {
+                    fluid_synth_sfunload(synth, sf_id, 1);
+                    sf_id = new_id;
+                    snprintf(sf_path, sizeof(sf_path), "%s", new_sf);
+                }
+            }
+        }
+
+        int pr = poll(pfds, (nfds_t)npfds, 250);
+        if (pr <= 0) continue;
+
+        snd_seq_event_t *ev = NULL;
+        while (snd_seq_event_input(seq, &ev) >= 0 && ev != NULL) {
+            switch (ev->type) {
+                case SND_SEQ_EVENT_NOTEON:
+                    if (ev->data.note.velocity == 0)
+                        fluid_synth_noteoff(synth, ev->data.note.channel, ev->data.note.note);
+                    else
+                        fluid_synth_noteon(synth, ev->data.note.channel, ev->data.note.note, ev->data.note.velocity);
+                    break;
+                case SND_SEQ_EVENT_NOTEOFF:
+                    fluid_synth_noteoff(synth, ev->data.note.channel, ev->data.note.note);
+                    break;
+                case SND_SEQ_EVENT_CONTROLLER:
+                    fluid_synth_cc(synth, ev->data.control.channel, ev->data.control.param, ev->data.control.value);
+                    break;
+                case SND_SEQ_EVENT_PGMCHANGE:
+                    fluid_synth_program_change(synth, ev->data.control.channel, ev->data.control.value);
+                    break;
+                case SND_SEQ_EVENT_PITCHBEND:
+                    fluid_synth_pitch_bend(synth, ev->data.control.channel, ev->data.control.value + 8192);
+                    break;
+                case SND_SEQ_EVENT_CHANPRESS:
+                    fluid_synth_channel_pressure(synth, ev->data.control.channel, ev->data.control.value);
+                    break;
+                case SND_SEQ_EVENT_KEYPRESS:
+                    fluid_synth_key_pressure(synth, ev->data.note.channel, ev->data.note.note, ev->data.note.velocity);
+                    break;
+                case SND_SEQ_EVENT_SYSEX:
+                    if (ev->data.ext.ptr && ev->data.ext.len >= 2) {
+                        const uint8_t *p = (const uint8_t *)ev->data.ext.ptr;
+                        size_t slen = ev->data.ext.len;
+                        if (p[0] == 0xF0u) { p++; slen--; }
+                        if (slen > 0 && p[slen - 1] == 0xF7u) { slen--; }
+                        if (slen > 0)
+                            fluid_synth_sysex(synth, (const char *)p, (int)slen, NULL, NULL, NULL, 0);
+                    }
+                    break;
+                case SND_SEQ_EVENT_RESET:
+                    fluid_synth_system_reset(synth);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    free(pfds);
+    unlink(pidfile);
+    if (adriver) delete_fluid_audio_driver(adriver);
+    delete_fluid_synth(synth);
+    delete_fluid_settings(settings);
+    snd_seq_close(seq);
+    return 0;
+}

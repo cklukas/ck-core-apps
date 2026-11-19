@@ -10,7 +10,7 @@ Every program in `ck-core-apps` builds directly against the matched native deskt
 
 ```mermaid
 flowchart TD
-    Apps["CK Core Apps (14 native binaries)"] --> Shared["src/shared/ (session, config, about, palette, table, grid)"]
+    Apps["CK Core Apps (21 native binaries)"] --> Shared["src/shared/ (session, config, about, palette, midi, table, grid)"]
     Apps --> Motif["CK Core Motif ABI 9 (libXm.so.9)"]
     Apps --> CDE["CK Core CDE (libDtSvc, libDtWidget, dtwm WM_HINTS / _DT_WM_SETTINGS_V1)"]
     Shared --> Motif
@@ -29,6 +29,7 @@ For toolkit-level appearance/density resources and widget internals, see the [CK
 | **CDE palette reader** | `cde_palette.c`, `cde_palette.h` | Queries active CDE/Motif `ColorObj` pixel sets (`XmeGetColorObjData` and `XQueryColors`) so custom controls such as `ck-calc` buttons match the active desktop theme. |
 | **Grid layout** | `gridlayout/gridlayout.c`, `gridlayout.h` | Percentage-positioned multi-row `XmForm` grid builder (`fractionBase = columns * 10`) with column-span support. |
 | **Sortable & virtual tables** | `table/table_widget.c`, `ck-table/ck_table.c` | Provides both widget-per-row sortable tables (`CK_TABLE_MODE_STANDARD`) and viewport-virtualized tables (`CK_TABLE_MODE_VIRTUAL`) used by `ck-tasks` for large `/proc` process lists. |
+| **MIDI & SoundFont core** | `midi/smf_parser.c`, `midi/midi_engine.c`, `midi/soundfont_catalog.c`, `midi/midi_config.c`, `midi/midi_icon_layout.c` | Bounds-checked SMF Format 0/1 & RIFF `RMID` parser, dual `libfluidsynth` + ALSA Sequencer (`snd_seq`) playback and virtual-port engine, SoundFont catalog scanner/verifier, and dynamic icon geometry calculator shared by [`ck-sound`](tools/ck-sound.md) and [`ck-midi`](tools/ck-midi.md). |
 
 ## CDE session integration
 
@@ -47,6 +48,10 @@ Outside CDE session checkpoints, persistent user settings and caches live under 
 | `~/.config/ck-core/ck-grab.view` | `ck-grab` | `target`, `delay`, `include_frame`, `include_cursor`, `hide_window`, `format` |
 | `~/.config/ck-core/ck-grab.paths` | `ck-grab` | `last_dir` for screenshot save dialogs |
 | `~/.config/ck-core/ck-mixer.view` | `ck-mixer` | `show_device_combo` and per-channel column visibility flags |
+| `~/.config/ck-core/midi.conf` | `ck-sound`, `ck-midi` | `output_mode` (`auto`/`fluidsynth`/`alsa_seq`), `alsa_port`, `alsa_port_name`, `soundfont`, `gain`, `reverb`, `chorus`, `virtual_port` |
+| `~/.config/ck-core/soundfonts.list` | `ck-sound` | Custom user-imported `.sf2` / `.sf3` SoundFont file paths |
+| `~/.config/ck-core/ck-midi.view` | `ck-midi` | `show_channels` and `loop` preferences |
+| `~/.local/share/ck-core/soundfonts/` | `ck-sound`, `ck-midi` | User-downloaded General MIDI `.sf2` and `.sf3` SoundFont banks |
 | `~/.config/ck-core/ck-mines.conf` | `ck-mines` | Difficulty preset, board size/scale, question-mark toggle, and fastest times |
 | `~/.config/ck-core/bookmarks.html` | `ck-browser` | Netscape-format bookmarks with inline base64 PNG favicons |
 | `~/.config/ck-core/ck-browser.homepage` | `ck-browser` | Custom browser homepage URL |

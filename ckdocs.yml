@@ -47,6 +47,8 @@ nav:
       - docs/tools/ck-view.md
       - docs/tools/ck-pdf.md
       - docs/tools/ck-mixer.md
+      - docs/tools/ck-sound.md
+      - docs/tools/ck-midi.md
       - docs/tools/ck-tasks.md
       - docs/tools/ck-magnifier.md
   - title: Companions

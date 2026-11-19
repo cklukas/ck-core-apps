@@ -52,6 +52,7 @@
 #include "icons/ck-sound.m.pm"
 
 #define CK_MIDI_SINGLETON_ATOM "_CK_MIDI_SINGLETON"
+#define CK_MIDI_CLIENT_ATOM    "_CK_MIDI_CLIENT"
 #define CK_MIDI_RELOAD_ATOM    "_CK_MIDI_RELOAD_CONFIG"
 
 typedef struct {
@@ -179,26 +180,122 @@ static void spawn_detached(const char *prog, const char *arg1)
     }
 }
 
+static int ignore_x_err_cb(Display *dpy, XErrorEvent *ev)
+{
+    (void)dpy;
+    (void)ev;
+    return 0;
+}
+
+static void send_reload_event_to_win(Display *dpy, Window win, Atom reload_atom)
+{
+    if (win == None) return;
+    XClientMessageEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = ClientMessage;
+    ev.window = win;
+    ev.message_type = reload_atom;
+    ev.format = 32;
+    ev.data.l[0] = 1;
+    XSendEvent(dpy, win, False, NoEventMask, (XEvent *)&ev);
+}
+
+static void broadcast_reload_tree(Display *dpy, Window w, Atom client_atom,
+                                  Atom reload_atom, int depth, Window *sent_list,
+                                  int *sent_count, int max_sent)
+{
+    if (w == None || depth > 4 || *sent_count >= max_sent) return;
+
+    Atom actual_type = None;
+    int actual_fmt = 0;
+    unsigned long nitems = 0, bytes_after = 0;
+    unsigned char *prop = NULL;
+    if (XGetWindowProperty(dpy, w, client_atom, 0, 1, False, AnyPropertyType,
+                           &actual_type, &actual_fmt, &nitems, &bytes_after, &prop) == Success) {
+        if (prop) XFree(prop);
+        if (actual_type != None && nitems > 0) {
+            bool already = false;
+            for (int i = 0; i < *sent_count; ++i) {
+                if (sent_list[i] == w) {
+                    already = true;
+                    break;
+                }
+            }
+            if (!already) {
+                send_reload_event_to_win(dpy, w, reload_atom);
+                sent_list[(*sent_count)++] = w;
+            }
+            return;
+        }
+    }
+
+    if (depth == 4) return;
+
+    Window root_ret = None, parent_ret = None;
+    Window *children = NULL;
+    unsigned int nchildren = 0;
+    if (XQueryTree(dpy, w, &root_ret, &parent_ret, &children, &nchildren) && children) {
+        for (unsigned int i = 0; i < nchildren && *sent_count < max_sent; ++i) {
+            broadcast_reload_tree(dpy, children[i], client_atom, reload_atom,
+                                  depth + 1, sent_list, sent_count, max_sent);
+        }
+        XFree(children);
+    }
+}
+
 static void notify_running_ck_midi_reload(void)
 {
     Display *dpy = XtDisplay(g_app.toplevel);
     if (!dpy) return;
-    Atom sel_atom = XInternAtom(dpy, CK_MIDI_SINGLETON_ATOM, True);
     Atom reload_atom = XInternAtom(dpy, CK_MIDI_RELOAD_ATOM, False);
-    if (sel_atom == None || reload_atom == None) return;
+    if (reload_atom == None) return;
 
-    Window owner = XGetSelectionOwner(dpy, sel_atom);
-    if (owner != None) {
-        XClientMessageEvent ev;
-        memset(&ev, 0, sizeof(ev));
-        ev.type = ClientMessage;
-        ev.window = owner;
-        ev.message_type = reload_atom;
-        ev.format = 32;
-        ev.data.l[0] = 1;
-        XSendEvent(dpy, owner, False, NoEventMask, (XEvent *)&ev);
-        XFlush(dpy);
+    Window sent_list[64];
+    int sent_count = 0;
+
+    int (*old_err)(Display *, XErrorEvent *) = XSetErrorHandler(ignore_x_err_cb);
+
+    Atom sel_atom = XInternAtom(dpy, CK_MIDI_SINGLETON_ATOM, True);
+    if (sel_atom != None) {
+        Window owner = XGetSelectionOwner(dpy, sel_atom);
+        if (owner != None) {
+            send_reload_event_to_win(dpy, owner, reload_atom);
+            sent_list[sent_count++] = owner;
+        }
     }
+
+    Atom client_atom = XInternAtom(dpy, CK_MIDI_CLIENT_ATOM, True);
+    if (client_atom != None) {
+        broadcast_reload_tree(dpy, DefaultRootWindow(dpy), client_atom, reload_atom,
+                              0, sent_list, &sent_count, 64);
+    }
+
+    XSync(dpy, False);
+    XSetErrorHandler(old_err);
+}
+
+static void sync_cfg_from_widgets(void);
+static void rebuild_port_menu(void);
+
+static bool commit_live_midi_config(const char *status_msg, bool refresh_ports)
+{
+    sync_cfg_from_widgets();
+    if (!ck_midi_config_save(&g_app.cfg)) {
+        set_status("Error saving ~/.config/ck-core/midi.conf");
+        return false;
+    }
+    ck_midi_daemon_set_enabled(g_app.cfg.virtual_port, NULL);
+    notify_running_ck_midi_reload();
+    if (g_app.test_engine && g_app.test_playing) {
+        ck_midi_engine_reload_config(g_app.test_engine, &g_app.cfg);
+    }
+    if (refresh_ports) {
+        rebuild_port_menu();
+    }
+    if (status_msg && status_msg[0]) {
+        set_status(status_msg);
+    }
+    return true;
 }
 
 /* ---------- Live Routing Summary ---------- */
@@ -231,6 +328,9 @@ static void on_port_item_cb(Widget w, XtPointer client_data, XtPointer call_data
         snprintf(g_app.cfg.alsa_port_name, sizeof(g_app.cfg.alsa_port_name), "%s",
                  g_app.ports[idx].port_name[0] ? g_app.ports[idx].port_name : g_app.ports[idx].client_name);
         update_resolved_routing_ui();
+        char msg[240];
+        snprintf(msg, sizeof(msg), "Activated MIDI destination port: %s", g_app.ports[idx].display_name);
+        commit_live_midi_config(msg, false);
     }
 }
 
@@ -409,14 +509,14 @@ static void on_sf_use_cb(Widget w, XtPointer client_data, XtPointer call_data)
     const CkSoundFontEntry *e = &g_app.sf_catalog.items[idx];
     if (e->status == CK_SF_AVAILABLE_ONLINE || !e->path[0]) return;
 
+    char chosen_name[160];
+    snprintf(chosen_name, sizeof(chosen_name), "%s", e->display_name);
     snprintf(g_app.cfg.soundfont, sizeof(g_app.cfg.soundfont), "%s", e->path);
     refresh_soundfont_list();
-    if (g_app.test_engine && g_app.test_playing) {
-        ck_midi_engine_reload_config(g_app.test_engine, &g_app.cfg);
-    }
+
     char msg[256];
-    snprintf(msg, sizeof(msg), "Selected SoundFont: %s (click Apply or OK to save)", e->display_name);
-    set_status(msg);
+    snprintf(msg, sizeof(msg), "Activated SoundFont: %s", chosen_name);
+    commit_live_midi_config(msg, false);
 }
 
 /* ---------- SoundFont Download Progress Dialog ---------- */
@@ -724,8 +824,8 @@ static void on_sf_download_cb(Widget w, XtPointer client_data, XtPointer call_da
         snprintf(g_app.cfg.soundfont, sizeof(g_app.cfg.soundfont), "%s", installed_path);
         refresh_soundfont_list();
         char msg[300];
-        snprintf(msg, sizeof(msg), "Installed and selected %s", entry.filename);
-        set_status(msg);
+        snprintf(msg, sizeof(msg), "Installed and activated %s", entry.filename);
+        commit_live_midi_config(msg, false);
     } else {
         set_status(err_msg[0] ? err_msg : "SoundFont download failed");
     }
@@ -742,7 +842,7 @@ static void on_custom_file_ok_cb(Widget w, XtPointer client_data, XtPointer call
         if (ck_soundfont_add_custom_path(path)) {
             snprintf(g_app.cfg.soundfont, sizeof(g_app.cfg.soundfont), "%s", path);
             refresh_soundfont_list();
-            set_status("Added custom SoundFont bank.");
+            commit_live_midi_config("Added and activated custom SoundFont bank.", false);
         } else {
             set_status("Selected file is not a valid RIFF sfbk (.sf2 / .sf3) SoundFont.");
         }
@@ -799,7 +899,7 @@ static void on_sf_remove_cb(Widget w, XtPointer client_data, XtPointer call_data
             g_app.cfg.soundfont[0] = '\0';
         }
         refresh_soundfont_list();
-        set_status("Removed SoundFont entry.");
+        commit_live_midi_config("Removed SoundFont entry.", false);
     } else {
         set_status("Could not remove SoundFont entry.");
     }
@@ -902,22 +1002,31 @@ static void on_mode_select_cb(Widget w, XtPointer client_data, XtPointer call_da
     (void)call_data;
     g_app.cfg.output_mode = (CkMidiOutputMode)(intptr_t)client_data;
     update_resolved_routing_ui();
+
+    char resolved[256];
+    bool is_hw = false;
+    ck_midi_describe_resolved_output(&g_app.cfg, resolved, sizeof(resolved), &is_hw);
+    char msg[300];
+    snprintf(msg, sizeof(msg), "Activated MIDI output route: %s", resolved);
+    commit_live_midi_config(msg, false);
+}
+
+static void on_synth_param_cb(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)call_data;
+    bool refresh_ports = (client_data != NULL);
+    const char *msg = "Updated synthesizer settings.";
+    if (w == g_app.toggle_daemon) {
+        msg = XmToggleButtonGetState(w)
+              ? "Enabled Virtual MIDI Port ('CK Core Synth')."
+              : "Disabled Virtual MIDI Port ('CK Core Synth').";
+    }
+    commit_live_midi_config(msg, refresh_ports);
 }
 
 static void apply_configuration(void)
 {
-    sync_cfg_from_widgets();
-    if (!ck_midi_config_save(&g_app.cfg)) {
-        set_status("Error saving ~/.config/ck-core/midi.conf");
-        return;
-    }
-    ck_midi_daemon_set_enabled(g_app.cfg.virtual_port, NULL);
-    notify_running_ck_midi_reload();
-    if (g_app.test_engine && g_app.test_playing) {
-        ck_midi_engine_reload_config(g_app.test_engine, &g_app.cfg);
-    }
-    rebuild_port_menu();
-    set_status("Saved Sound & MIDI configuration.");
+    commit_live_midi_config("Saved Sound & MIDI configuration.", true);
 }
 
 static void on_apply_cb(Widget w, XtPointer client_data, XtPointer call_data)
@@ -1252,6 +1361,7 @@ static void build_midi_page(Widget notebook)
                                                   XmNset, g_app.cfg.reverb ? True : False,
                                                   NULL);
     XmStringFree(rev_xs);
+    XtAddCallback(g_app.toggle_reverb, XmNvalueChangedCallback, on_synth_param_cb, NULL);
 
     XmString cho_xs = XmStringCreateLocalized("Chorus");
     g_app.toggle_chorus = XtVaCreateManagedWidget("toggleChorus", xmToggleButtonWidgetClass, toggles_rc,
@@ -1259,6 +1369,7 @@ static void build_midi_page(Widget notebook)
                                                   XmNset, g_app.cfg.chorus ? True : False,
                                                   NULL);
     XmStringFree(cho_xs);
+    XtAddCallback(g_app.toggle_chorus, XmNvalueChangedCallback, on_synth_param_cb, NULL);
 
     XmString test_xs = XmStringCreateLocalized("Test MIDI");
     g_app.btn_test_midi = XtVaCreateManagedWidget("btnTestMidi", xmPushButtonWidgetClass, syn_form,
@@ -1281,11 +1392,12 @@ static void build_midi_page(Widget notebook)
                                                XmNvalue, g_app.cfg.gain_percent,
                                                XmNtopAttachment, XmATTACH_WIDGET,
                                                XmNtopWidget, toggles_rc,
-                                               XmNtopOffset, 6,
+                                               XmNtopOffset, 4,
                                                XmNleftAttachment, XmATTACH_FORM,
                                                XmNrightAttachment, XmATTACH_FORM,
                                                NULL);
     XmStringFree(gain_xs);
+    XtAddCallback(g_app.scale_gain, XmNvalueChangedCallback, on_synth_param_cb, NULL);
 
     XmString dm_xs = XmStringCreateLocalized("Enable Virtual MIDI Port ('CK Core Synth') for external apps");
     g_app.toggle_daemon = XtVaCreateManagedWidget("toggleDaemon", xmToggleButtonWidgetClass, syn_form,
@@ -1293,11 +1405,12 @@ static void build_midi_page(Widget notebook)
                                                   XmNset, g_app.cfg.virtual_port ? True : False,
                                                   XmNtopAttachment, XmATTACH_WIDGET,
                                                   XmNtopWidget, g_app.scale_gain,
-                                                  XmNtopOffset, 6,
+                                                  XmNtopOffset, 4,
                                                   XmNleftAttachment, XmATTACH_FORM,
                                                   XmNbottomAttachment, XmATTACH_FORM,
                                                   NULL);
     XmStringFree(dm_xs);
+    XtAddCallback(g_app.toggle_daemon, XmNvalueChangedCallback, on_synth_param_cb, (XtPointer)1);
 
     /* 2. SoundFont Bank Frame (fills flexible middle area) */
     Widget sf_form = NULL;
@@ -1305,10 +1418,10 @@ static void build_midi_page(Widget notebook)
     XtVaSetValues(sf_frame,
                   XmNtopAttachment, XmATTACH_WIDGET,
                   XmNtopWidget, out_frame,
-                  XmNtopOffset, 10,
+                  XmNtopOffset, 6,
                   XmNbottomAttachment, XmATTACH_WIDGET,
                   XmNbottomWidget, syn_frame,
-                  XmNbottomOffset, 10,
+                  XmNbottomOffset, 6,
                   XmNleftAttachment, XmATTACH_FORM,
                   XmNrightAttachment, XmATTACH_FORM,
                   NULL);
@@ -1702,10 +1815,12 @@ int main(int argc, char **argv)
                                        &argc, argv, NULL,
                                        XmNtitle, "Sound & MIDI",
                                        XmNiconName, "Sound & MIDI",
+                                       XmNbaseWidth, 0,
+                                       XmNbaseHeight, 0,
                                        XmNwidth, 740,
-                                       XmNheight, 700,
+                                       XmNheight, 780,
                                        XmNminWidth, 680,
-                                       XmNminHeight, 650,
+                                       XmNminHeight, 740,
                                        NULL);
 
     if (session_load(g_app.toplevel, g_app.session_data)) {

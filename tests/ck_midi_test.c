@@ -14,6 +14,7 @@
 #include "../src/shared/midi/soundfont_catalog.h"
 
 #include <assert.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -250,8 +251,9 @@ static void test_soundfont_catalog_and_icon_layout(const char *work_dir)
     }
     assert(energy > 1000000LL);
 
-    /* Headless engine lifecycle check */
+    /* Headless engine lifecycle + realtime SoundFont hot-swap check */
     setenv("CK_MIDI_FORCE_HEADLESS", "1", 1);
+    ck_midi_config_init_defaults(&cfg);
     CkMidiEngine *eng = ck_midi_engine_create(&cfg);
     assert(eng != NULL);
     CkSmfSong tsong;
@@ -265,6 +267,55 @@ static void test_soundfont_catalog_and_icon_layout(const char *work_dir)
     assert(st.position_us == 500000ULL);
     assert(st.channel_muted[2] == true);
     assert(st.channel_solo[0] == true);
+
+    char bundled_real[PATH_MAX];
+    if (realpath("third_party/soundfonts/TimGM6mb.sf2", bundled_real) != NULL) {
+        char alt_sf[600];
+        snprintf(alt_sf, sizeof(alt_sf), "%s/AltBank.sf2", work_dir);
+        assert(symlink(bundled_real, alt_sf) == 0);
+
+        /* 1. Stopped reload updates resolved output immediately */
+        CkMidiConfig alt_cfg = cfg;
+        snprintf(alt_cfg.soundfont, sizeof(alt_cfg.soundfont), "%s", alt_sf);
+        assert(ck_midi_engine_reload_config(eng, &alt_cfg));
+        ck_midi_engine_get_state(eng, &st);
+        assert(strcmp(st.backend_label, "FluidSynth (AltBank.sf2)") == 0);
+
+        /* Reset to default TimGM6mb.sf2, start loop playback, and hot-swap mid-playback */
+        assert(ck_midi_engine_reload_config(eng, &cfg));
+        ck_midi_engine_set_channel_solo(eng, 0, false);
+        ck_midi_engine_set_loop(eng, true);
+        assert(ck_midi_engine_play(eng));
+        ck_midi_engine_get_state(eng, &st);
+        assert(st.playing == true);
+        assert(strstr(st.backend_label, "TimGM6mb.sf2") != NULL);
+
+        /* Fast-path synth parameter update (gain/reverb/chorus) */
+        CkMidiConfig gain_cfg = cfg;
+        gain_cfg.gain_percent = 95;
+        gain_cfg.reverb = false;
+        assert(ck_midi_engine_reload_config(eng, &gain_cfg));
+        ck_midi_engine_get_state(eng, &st);
+        assert(st.playing == true);
+        assert(strstr(st.backend_label, "TimGM6mb.sf2") != NULL);
+
+        /* Full SoundFont hot-swap during active loop playback */
+        assert(ck_midi_engine_reload_config(eng, &alt_cfg));
+        bool swapped = false;
+        for (int attempt = 0; attempt < 150; ++attempt) {
+            usleep(10000); /* 10 ms */
+            ck_midi_engine_get_state(eng, &st);
+            assert(st.playing == true);
+            if (strcmp(st.backend_label, "FluidSynth (Headless, AltBank.sf2)") == 0) {
+                swapped = true;
+                break;
+            }
+        }
+        assert(swapped);
+        assert(st.position_us > 500000ULL);
+        unlink(alt_sf);
+    }
+
     ck_midi_engine_stop(eng);
     ck_midi_engine_destroy(eng);
     ck_smf_free(&tsong);

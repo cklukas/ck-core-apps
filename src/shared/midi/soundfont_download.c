@@ -170,6 +170,7 @@ bool ck_soundfont_download_remote(int remote_index,
         ok = curl_fetch_to_file(spec->fallback_url, dl_path, &pctx, err_buf, err_len);
     }
     if (!ok) {
+        unlink(dl_path);
         rmdir(tmp_dir);
         return false;
     }

@@ -32,15 +32,21 @@
 #include <Xm/Text.h>
 #include <Xm/ToggleB.h>
 
+#include <errno.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/inotify.h>
+#endif
 
 #include "../shared/about_dialog.h"
 #include "../shared/cde_palette.h"
@@ -49,12 +55,14 @@
 #include "../shared/midi/midi_engine.h"
 #include "../shared/midi/midi_icon_layout.h"
 #include "../shared/midi/smf_parser.h"
+#include "../shared/midi/soundfont_catalog.h"
 #include "../shared/session_utils.h"
 #include "icons/ck-midi.l.pm"
 #include "icons/ck-midi.m.pm"
 
 #define CK_MIDI_VIEW_CONF      "ck-midi.view"
 #define CK_MIDI_SINGLETON_ATOM "_CK_MIDI_SINGLETON"
+#define CK_MIDI_CLIENT_ATOM    "_CK_MIDI_CLIENT"
 #define CK_MIDI_OPEN_ATOM      "_CK_MIDI_OPEN_FILE"
 #define CK_MIDI_PATH_ATOM      "_CK_MIDI_OPEN_PATH"
 #define CK_MIDI_RELOAD_ATOM    "_CK_MIDI_RELOAD_CONFIG"
@@ -152,6 +160,8 @@ typedef struct {
 
     /* Playback state */
     CkMidiConfig cfg;
+    char last_resolved_route[256];
+    char last_resolved_sf[1024];
     CkMidiEngine *engine;
     CkSmfSong song;
     bool has_song;
@@ -161,10 +171,22 @@ typedef struct {
     CkMidiLiveState last_state;
     XtIntervalId ui_timer;
 
+    /* Live config-change listener */
+    char cfg_file_path[1024];
+    int cfg_inotify_fd;
+    XtInputId cfg_input_id;
+    bool cfg_stat_exists;
+    time_t cfg_stat_mtime;
+    long cfg_stat_nsec;
+    off_t cfg_stat_size;
+    ino_t cfg_stat_ino;
+    unsigned int cfg_poll_tick;
+
     /* Session & IPC */
     SessionData *session_data;
     char exec_path[PATH_MAX];
     Atom atom_singleton;
+    Atom atom_client;
     Atom atom_open_file;
     Atom atom_open_path;
     Atom atom_reload_cfg;
@@ -952,10 +974,189 @@ static void update_transport_ui(void)
     render_dynamic_icon(st);
 }
 
+static void ensure_dir_chain(const char *dir_path)
+{
+    if (!dir_path || !dir_path[0]) return;
+    char partial[1024];
+    size_t len = strlen(dir_path);
+    if (len >= sizeof(partial)) return;
+    for (size_t i = 1; i <= len; ++i) {
+        if (dir_path[i] == '/' || dir_path[i] == '\0') {
+            memcpy(partial, dir_path, i);
+            partial[i] = '\0';
+            if (partial[0] != '\0') {
+                (void)mkdir(partial, 0700);
+            }
+        }
+    }
+}
+
+static void snapshot_config_signature(const CkMidiConfig *cfg)
+{
+    bool is_hw = false;
+    ck_midi_describe_resolved_output(cfg, g_app.last_resolved_route,
+                                     sizeof(g_app.last_resolved_route), &is_hw);
+    g_app.last_resolved_sf[0] = '\0';
+    ck_soundfont_resolve_active_path(cfg, g_app.last_resolved_sf,
+                                     sizeof(g_app.last_resolved_sf));
+}
+
+static void record_cfg_file_stat(void)
+{
+    if (!g_app.cfg_file_path[0]) return;
+    struct stat st;
+    if (stat(g_app.cfg_file_path, &st) == 0) {
+        g_app.cfg_stat_exists = true;
+        g_app.cfg_stat_mtime = st.st_mtime;
+#if defined(__linux__) || defined(_POSIX_C_SOURCE)
+        g_app.cfg_stat_nsec = st.st_mtim.tv_nsec;
+#else
+        g_app.cfg_stat_nsec = 0;
+#endif
+        g_app.cfg_stat_size = st.st_size;
+        g_app.cfg_stat_ino = st.st_ino;
+    } else {
+        g_app.cfg_stat_exists = false;
+        g_app.cfg_stat_mtime = 0;
+        g_app.cfg_stat_nsec = 0;
+        g_app.cfg_stat_size = 0;
+        g_app.cfg_stat_ino = 0;
+    }
+}
+
+static void reload_config_if_changed(void)
+{
+    record_cfg_file_stat();
+
+    CkMidiConfig next_cfg;
+    ck_midi_config_load(&next_cfg);
+
+    char next_route[256] = {0};
+    bool is_hw = false;
+    ck_midi_describe_resolved_output(&next_cfg, next_route, sizeof(next_route), &is_hw);
+
+    char next_sf[1024] = {0};
+    ck_soundfont_resolve_active_path(&next_cfg, next_sf, sizeof(next_sf));
+
+    if (memcmp(&next_cfg, &g_app.cfg, sizeof(CkMidiConfig)) == 0 &&
+        strcmp(next_route, g_app.last_resolved_route) == 0 &&
+        strcmp(next_sf, g_app.last_resolved_sf) == 0) {
+        return;
+    }
+
+    g_app.cfg = next_cfg;
+    snprintf(g_app.last_resolved_route, sizeof(g_app.last_resolved_route), "%s", next_route);
+    snprintf(g_app.last_resolved_sf, sizeof(g_app.last_resolved_sf), "%s", next_sf);
+
+    ck_midi_engine_reload_config(g_app.engine, &g_app.cfg);
+    update_transport_ui();
+}
+
+#ifdef __linux__
+static void on_config_inotify_cb(XtPointer client_data, int *source_fd, XtInputId *id)
+{
+    (void)client_data;
+    (void)id;
+    if (!source_fd || *source_fd < 0) return;
+
+    char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+    bool relevant = false;
+
+    for (;;) {
+        ssize_t n = read(*source_fd, buf, sizeof(buf));
+        if (n <= 0) break;
+        ssize_t off = 0;
+        while (off < n) {
+            const struct inotify_event *ev = (const struct inotify_event *)(buf + off);
+            if ((ev->mask & IN_Q_OVERFLOW) != 0) {
+                relevant = true;
+            } else if (ev->len > 0 && ev->name[0] != '\0') {
+                const char *dot = strrchr(ev->name, '.');
+                if (strcmp(ev->name, CK_MIDI_CONF_FILENAME) == 0 ||
+                    strcmp(ev->name, "soundfonts.list") == 0 ||
+                    (dot && (strcasecmp(dot, ".sf2") == 0 || strcasecmp(dot, ".sf3") == 0))) {
+                    relevant = true;
+                }
+            }
+            off += (ssize_t)sizeof(struct inotify_event) + (ssize_t)ev->len;
+        }
+    }
+
+    if (relevant) {
+        reload_config_if_changed();
+    }
+}
+#endif
+
+static void init_config_change_listener(void)
+{
+    g_app.cfg_inotify_fd = -1;
+    config_build_path(g_app.cfg_file_path, sizeof(g_app.cfg_file_path), CK_MIDI_CONF_FILENAME);
+    record_cfg_file_stat();
+
+#ifdef __linux__
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd >= 0) {
+        const uint32_t mask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_ATTRIB;
+        int watches = 0;
+
+        char cfg_dir[1024];
+        snprintf(cfg_dir, sizeof(cfg_dir), "%s", g_app.cfg_file_path);
+        char *slash = strrchr(cfg_dir, '/');
+        if (slash && slash != cfg_dir) {
+            *slash = '\0';
+            ensure_dir_chain(cfg_dir);
+            if (inotify_add_watch(fd, cfg_dir, mask) >= 0) {
+                watches++;
+            }
+        }
+
+        char sf_dir[1024];
+        ck_soundfont_get_user_dir(sf_dir, sizeof(sf_dir));
+        if (sf_dir[0]) {
+            ensure_dir_chain(sf_dir);
+            if (inotify_add_watch(fd, sf_dir, mask) >= 0) {
+                watches++;
+            }
+        }
+
+        if (watches > 0) {
+            g_app.cfg_inotify_fd = fd;
+            g_app.cfg_input_id = XtAppAddInput(g_app.app_ctx, g_app.cfg_inotify_fd,
+                                               (XtPointer)XtInputReadMask,
+                                               on_config_inotify_cb, NULL);
+        } else {
+            close(fd);
+        }
+    }
+#endif
+}
+
+static void poll_cfg_stat_fallback(void)
+{
+    if (g_app.cfg_inotify_fd >= 0 || !g_app.cfg_file_path[0]) return;
+    if ((++g_app.cfg_poll_tick % 20u) != 0u) return;
+
+    struct stat st;
+    bool exists = (stat(g_app.cfg_file_path, &st) == 0);
+    long nsec = 0;
+#if defined(__linux__) || defined(_POSIX_C_SOURCE)
+    if (exists) nsec = st.st_mtim.tv_nsec;
+#endif
+    if (exists != g_app.cfg_stat_exists ||
+        (exists && (st.st_mtime != g_app.cfg_stat_mtime ||
+                    nsec != g_app.cfg_stat_nsec ||
+                    st.st_size != g_app.cfg_stat_size ||
+                    st.st_ino != g_app.cfg_stat_ino))) {
+        reload_config_if_changed();
+    }
+}
+
 static void ui_timer_cb(XtPointer client_data, XtIntervalId *id)
 {
     (void)client_data;
     (void)id;
+    poll_cfg_stat_fallback();
     update_transport_ui();
     g_app.ui_timer = XtAppAddTimeOut(g_app.app_ctx, UI_TICK_MS, ui_timer_cb, NULL);
 }
@@ -1436,9 +1637,7 @@ static void toplevel_event_handler(Widget w, XtPointer client_data, XEvent *even
         Display *dpy = XtDisplay(g_app.toplevel);
         Window win = XtWindow(g_app.toplevel);
         if (event->xclient.message_type == g_app.atom_reload_cfg) {
-            ck_midi_config_load(&g_app.cfg);
-            ck_midi_engine_reload_config(g_app.engine, &g_app.cfg);
-            update_transport_ui();
+            reload_config_if_changed();
         } else if (event->xclient.message_type == g_app.atom_open_file) {
             XMapRaised(dpy, win);
             if (event->xclient.data.l[0] != 0) {
@@ -1489,6 +1688,14 @@ static void on_quit_cb(Widget w, XtPointer client_data, XtPointer call_data)
     if (g_app.resize_snap_timer != 0) {
         XtRemoveTimeOut(g_app.resize_snap_timer);
         g_app.resize_snap_timer = 0;
+    }
+    if (g_app.cfg_input_id != 0) {
+        XtRemoveInput(g_app.cfg_input_id);
+        g_app.cfg_input_id = 0;
+    }
+    if (g_app.cfg_inotify_fd >= 0) {
+        close(g_app.cfg_inotify_fd);
+        g_app.cfg_inotify_fd = -1;
     }
     if (g_app.engine) {
         ck_midi_engine_destroy(g_app.engine);
@@ -1557,7 +1764,9 @@ int main(int argc, char **argv)
     g_app.session_data = session_data_create(session_id);
     free(session_id);
 
+    g_app.cfg_inotify_fd = -1;
     ck_midi_config_load(&g_app.cfg);
+    snapshot_config_signature(&g_app.cfg);
     g_app.engine = ck_midi_engine_create(&g_app.cfg);
     g_app.show_channels = config_read_int(CK_MIDI_VIEW_CONF, "show_channels", 0) != 0;
     bool init_loop = config_read_int(CK_MIDI_VIEW_CONF, "loop", 0) != 0;
@@ -1967,16 +2176,24 @@ int main(int argc, char **argv)
         about_set_window_icon_from_xpm(g_app.toplevel, idle_w <= 32 ? ck_midi_m_pm : ck_midi_l_pm);
     }
 
-    /* Register singleton selection + event listener */
+    /* Register singleton selection, multi-window client tag, and live config listener */
     g_app.atom_singleton  = XInternAtom(dpy, CK_MIDI_SINGLETON_ATOM, False);
+    g_app.atom_client     = XInternAtom(dpy, CK_MIDI_CLIENT_ATOM, False);
     g_app.atom_open_file  = XInternAtom(dpy, CK_MIDI_OPEN_ATOM, False);
     g_app.atom_open_path  = XInternAtom(dpy, CK_MIDI_PATH_ATOM, False);
     g_app.atom_reload_cfg = XInternAtom(dpy, CK_MIDI_RELOAD_ATOM, False);
+    {
+        unsigned long marker = 1UL;
+        XChangeProperty(dpy, XtWindow(g_app.toplevel), g_app.atom_client,
+                        XA_CARDINAL, 32, PropModeReplace,
+                        (const unsigned char *)&marker, 1);
+    }
     if (!force_new_window) {
         XSetSelectionOwner(dpy, g_app.atom_singleton, XtWindow(g_app.toplevel), CurrentTime);
     }
     XtAddEventHandler(g_app.toplevel, StructureNotifyMask | NoEventMask, True,
                       toplevel_event_handler, NULL);
+    init_config_change_listener();
 
     Atom wm_delete = XmInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XmAddWMProtocolCallback(g_app.toplevel, wm_delete, on_quit_cb, NULL);

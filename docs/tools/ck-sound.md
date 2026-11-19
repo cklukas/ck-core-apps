@@ -25,7 +25,7 @@ Unlike standard desktop GStreamer players that decode `.mid` files exclusively t
 2. **Built-in Wavetable Synth (`output_mode=fluidsynth`):** Always synthesizes through `libfluidsynth` using the active `.sf2` or Ogg-compressed `.sf3` SoundFont bank.
 3. **Specific ALSA / PipeWire MIDI Port (`output_mode=alsa_seq`):** Streams MIDI events to a user-chosen `client:port` destination (recording both port address and port name so USB re-enumeration preserves the selection).
 
-Clicking **Apply** or **OK** writes `midi.conf`, starts/stops or reloads `ck-midi --daemon` when **Enable Virtual MIDI Port** is toggled, and sends a live `_CK_MIDI_RELOAD_CONFIG` X11 message to any running [`ck-midi`](ck-midi.md) player window so SoundFont or routing changes take effect immediately.
+Activating a SoundFont (**Set Active** or double-clicking a row), completing a catalog **Download...**, importing or removing a custom bank, switching **Output Mode** or **MIDI Port**, or adjusting **Reverb**, **Chorus**, **Synth Gain**, or **Enable Virtual MIDI Port** immediately saves `midi.conf`, updates or reloads `ck-midi --daemon`, and broadcasts `_CK_MIDI_RELOAD_CONFIG` to every open [`ck-midi`](ck-midi.md) window (`_CK_MIDI_CLIENT`) so SoundFont and backend changes are heard in realtime—even while a MIDI track is playing in a loop. **Apply** and **OK** also persist the full configuration on demand.
 
 ## SoundFont catalog and verified downloads
 

@@ -32,29 +32,33 @@
     automatic ALSA Sequencer (`snd_seq`) hardware MIDI port detection (`auto`
     mode streams real MIDI events and `GM System On` SysEx when hardware is
     attached, falling back to built-in `libfluidsynth` wavetable synthesis when
-    disconnected), live SoundFont/route hot-swapping, and headless PCM render
-    fallback when no audio device is available.
+    disconnected), non-blocking background SoundFont/route hot-swapping that
+    preserves active loop playback, controller/patch state, and held notes, and
+    headless PCM render fallback when no audio device is available.
   - **`ck-sound` Sound & MIDI Control Panel:** Motif `XmNotebook` applet for
-    MIDI output routing, General MIDI SoundFont (`.sf2` / `.sf3`) selection,
-    SHA-256-verified HTTPS catalog downloads (`TimGM6mb.sf2`,
-    `FluidR3Mono_GM.sf3`, `MuseScore_General.sf3`, `FluidR3_GM.sf2`,
-    `OPL-3_FM_128M.sf2`) with a widened, flicker-free double-buffered
-    `XmStringDraw` + sunken 3D progress dialog, custom SoundFont import,
-    Reverb/Chorus/Gain controls, built-in **Test MIDI** progression, opt-in
-    `"CK Core Synth"` virtual MIDI port daemon toggle, and master ALSA audio
-    controls.
+    MIDI output routing, General MIDI SoundFont (`.sf2` / `.sf3`) selection with
+    immediate persistence and live multi-window broadcast (`_CK_MIDI_CLIENT` /
+    `_CK_MIDI_RELOAD_CONFIG`) when activating, downloading, importing, or
+    removing SoundFonts or changing output modes, ports, Reverb, Chorus, Gain,
+    or the `"CK Core Synth"` virtual MIDI port daemon, SHA-256-verified HTTPS
+    catalog downloads (`TimGM6mb.sf2`, `FluidR3Mono_GM.sf3`,
+    `MuseScore_General.sf3`, `FluidR3_GM.sf2`, `OPL-3_FM_128M.sf2`) with a
+    widened, flicker-free double-buffered `XmStringDraw` + sunken 3D progress
+    dialog, built-in **Test MIDI** progression, and master ALSA audio controls.
   - **`ck-midi` General MIDI Player:** Single-instance (`_CK_MIDI_SINGLETON`)
-    player with compact default layout enforced as the `WM_NORMAL_HINTS` minimum
-    window height, **Show Channels** / **Hide Channels** transport toggle
-    (`Ctrl+M`, automatic channel reveal on vertical window expansion, and
-    automatic channel hide + snap back to compact default height whenever
-    resized too small to render all 16 channels), flicker-free double-buffered
-    `XmStringDraw` + `XCopyArea` 4-line status readout and two-layer 16-channel
-    GM velocity/patch monitor with per-channel Mute/Solo toggles and idle
-    dirty-state gating on both X11 and Wayland, Track Info & Lyrics viewer,
-    responsive `32×32`–`96×96` dynamic CDE desktop icons (`MM:SS` LED clock +
-    equalizer bars), `--daemon` virtual synth port mode, CDE `-session`
-    restore, and bundled CC0/Public-Domain demo `.mid` tracks.
+    player with realtime `inotify` (`XtAppAddInput`) + `_CK_MIDI_RELOAD_CONFIG`
+    configuration listener across all open player windows, compact default
+    layout enforced as the `WM_NORMAL_HINTS` minimum window height,
+    **Show Channels** / **Hide Channels** transport toggle (`Ctrl+M`, automatic
+    channel reveal on vertical window expansion, and automatic channel hide +
+    snap back to compact default height whenever resized too small to render all
+    16 channels), flicker-free double-buffered `XmStringDraw` + `XCopyArea`
+    4-line status readout and two-layer 16-channel GM velocity/patch monitor
+    with per-channel Mute/Solo toggles and idle dirty-state gating on both X11
+    and Wayland, Track Info & Lyrics viewer, responsive `32×32`–`96×96` dynamic
+    CDE desktop icons (`MM:SS` LED clock + equalizer bars), `--daemon` virtual
+    synth port mode, CDE `-session` restore, and bundled CC0/Public-Domain demo
+    `.mid` tracks.
   - **Out-of-Git SoundFont staging & install rules:** `./download_soundfont.sh`
     (`make stage-soundfont`) fetches and SHA-256-verifies `TimGM6mb.sf2` into
     `third_party/soundfonts/`, and `make install-midi-assets` installs the

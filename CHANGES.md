@@ -64,9 +64,11 @@
   `docs/tools/ck-tasks.md`):
   - Deliver `ck-magnifier` (`--daemon`, `--zoom <100..400>`, `--in`, `--out`,
     `--reset`, `--quit`, plus Motif control dialog), compositing redirected X11
-    client pixmaps via `XComposite` without self-recursion, applying an empty
-    `XFixes` `ShapeInput` region for click-through interaction, and syncing
-    `_CK_MAGNIFIER_ZOOM` and `_DT_ACCESSIBILITY_STATE` with `dtwm`.
+    client pixmaps via `XComposite` without self-recursion, using proportional
+    anchor-matched viewport panning (`src_x = rx * (sw - src_w) / sw`) with an
+    empty `XFixes` `ShapeInput` region so click-through pointer coordinates
+    align 1:1 with the hardware cursor, and syncing `_CK_MAGNIFIER_ZOOM` and
+    `_DT_ACCESSIBILITY_STATE` with `dtwm`.
   - Register `XmAccessibleProvider` (`XmACCESSIBLE_TABLE`, row
     `XmACCESSIBLE_LIST_ITEM` children, and cell `XmACCESSIBLE_TABLE_CELL`
     children with `Table`, `Text`, `Selection`, and `Action` interfaces) in

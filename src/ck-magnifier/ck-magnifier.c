@@ -254,8 +254,15 @@ static void render_magnified_frame(MagApp *m)
     if (src_w > m->sw) src_w = m->sw;
     if (src_h > m->sh) src_h = m->sh;
 
-    int src_x = rx - src_w / 2;
-    int src_y = ry - src_h / 2;
+    int clamped_rx = rx < 0 ? 0 : (rx > m->sw ? m->sw : rx);
+    int clamped_ry = ry < 0 ? 0 : (ry > m->sh ? m->sh : ry);
+    /* Proportional anchor-matched panning so dst pixel (rx, ry) samples root
+     * pixel (rx, ry), keeping XFixes click-through aligned 1:1 with the X11
+     * hardware cursor across the entire screen at every zoom level. */
+    int src_x = (int)(((int64_t)clamped_rx * (int64_t)(m->sw - src_w) + m->sw / 2) /
+                      (m->sw > 0 ? m->sw : 1));
+    int src_y = (int)(((int64_t)clamped_ry * (int64_t)(m->sh - src_h) + m->sh / 2) /
+                      (m->sh > 0 ? m->sh : 1));
     if (src_x < 0) src_x = 0;
     if (src_y < 0) src_y = 0;
     if (src_x + src_w > m->sw) src_x = m->sw - src_w;

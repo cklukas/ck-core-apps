@@ -10,7 +10,7 @@ description: Full-screen cursor-tracking X11 screen magnifier using XComposite a
 
 ## Architecture and non-recursive capture
 
-When zoom exceeds `100%`, `ck-magnifier` redirects top-level X11 windows into off-screen backing pixmaps (`XCompositeRedirectSubwindows(..., CompositeRedirectAutomatic)`) and composites mapped windows bottom-to-top via `XCompositeNameWindowPixmap` while explicitly skipping its own top-most `override_redirect` overlay window. An empty `XFixes` input shape (`XFixesSetWindowShapeRegion(..., ShapeInput, 0, 0, empty_region)`) makes the magnified overlay completely click-through so pointer clicks, drags, and Motif menus continue to reach underlying applications directly.
+When zoom exceeds `100%`, `ck-magnifier` redirects top-level X11 windows into off-screen backing pixmaps (`XCompositeRedirectSubwindows(..., CompositeRedirectAutomatic)`) and composites mapped windows bottom-to-top via `XCompositeNameWindowPixmap` while explicitly skipping its own top-most `override_redirect` overlay window. Using proportional anchor-matched viewport panning (`src_x = rx * (sw - src_w) / sw`, `src_y = ry * (sh - src_h) / sh`) together with an empty `XFixes` input shape (`XFixesSetWindowShapeRegion(..., ShapeInput, 0, 0, empty_region)`), the magnified pixel under the X11 hardware cursor coincides 1:1 with the underlying root coordinate so click-through pointer clicks, drags, and Motif menus hit magnified controls accurately across the entire screen.
 
 ## Keyboard shortcuts and `dtwm` integration
 

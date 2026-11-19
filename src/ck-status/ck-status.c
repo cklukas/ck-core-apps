@@ -3547,7 +3547,8 @@ static void build_console_ui(void) {
     for (int i = 0; i < 4; ++i) {
         XmString xs = XmStringCreateLocalized((char *)ac_opts[i].lbl);
         g_app.pwr_ac_items[i] = XtVaCreateManagedWidget(
-            "pwrAcItem", xmPushButtonGadgetClass, ac_pd, XmNlabelString, xs, NULL
+            "pwrAcItem", xmPushButtonWidgetClass, ac_pd,
+            XmNlabelString, xs, XmNmarginHeight, 3, NULL
         );
         XmStringFree(xs);
         XtAddCallback(g_app.pwr_ac_items[i], XmNactivateCallback,
@@ -3559,6 +3560,8 @@ static void build_console_ui(void) {
         XtSetArg(oa[on], XmNlabelString, xl); on++;
         XtSetArg(oa[on], XmNsubMenuId, ac_pd); on++;
         g_app.pwr_ac_opt = XmCreateOptionMenu(idle_row, "pwrAcOpt", oa, on);
+        Widget ob = XmOptionButtonGadget(g_app.pwr_ac_opt);
+        if (ob) XtVaSetValues(ob, XmNmarginHeight, 3, XmNmarginTop, 2, XmNmarginBottom, 2, NULL);
         XtManageChild(g_app.pwr_ac_opt);
         XmStringFree(xl);
     }
@@ -3570,7 +3573,8 @@ static void build_console_ui(void) {
     for (int i = 0; i < 5; ++i) {
         XmString xs = XmStringCreateLocalized((char *)bat_opts[i].lbl);
         g_app.pwr_bat_items[i] = XtVaCreateManagedWidget(
-            "pwrBatItem", xmPushButtonGadgetClass, bat_pd, XmNlabelString, xs, NULL
+            "pwrBatItem", xmPushButtonWidgetClass, bat_pd,
+            XmNlabelString, xs, XmNmarginHeight, 3, NULL
         );
         XmStringFree(xs);
         XtAddCallback(g_app.pwr_bat_items[i], XmNactivateCallback,
@@ -3582,6 +3586,8 @@ static void build_console_ui(void) {
         XtSetArg(oa[on], XmNlabelString, xl); on++;
         XtSetArg(oa[on], XmNsubMenuId, bat_pd); on++;
         g_app.pwr_bat_opt = XmCreateOptionMenu(idle_row, "pwrBatOpt", oa, on);
+        Widget ob = XmOptionButtonGadget(g_app.pwr_bat_opt);
+        if (ob) XtVaSetValues(ob, XmNmarginHeight, 3, XmNmarginTop, 2, XmNmarginBottom, 2, NULL);
         XtManageChild(g_app.pwr_bat_opt);
         XmStringFree(xl);
     }
@@ -3601,7 +3607,8 @@ static void build_console_ui(void) {
     for (int i = 0; i < 4; ++i) {
         XmString xs = XmStringCreateLocalized((char *)lid_opts[i].lbl);
         g_app.pwr_lid_items[i] = XtVaCreateManagedWidget(
-            "pwrLidItem", xmPushButtonGadgetClass, lid_pd, XmNlabelString, xs, NULL
+            "pwrLidItem", xmPushButtonWidgetClass, lid_pd,
+            XmNlabelString, xs, XmNmarginHeight, 3, NULL
         );
         XmStringFree(xs);
         XtAddCallback(g_app.pwr_lid_items[i], XmNactivateCallback,
@@ -3613,10 +3620,16 @@ static void build_console_ui(void) {
         XtSetArg(oa[on], XmNlabelString, xl); on++;
         XtSetArg(oa[on], XmNsubMenuId, lid_pd); on++;
         g_app.pwr_lid_opt = XmCreateOptionMenu(lid_row, "pwrLidOpt", oa, on);
+        Widget ob = XmOptionButtonGadget(g_app.pwr_lid_opt);
+        if (ob) XtVaSetValues(ob, XmNmarginHeight, 3, XmNmarginTop, 2, XmNmarginBottom, 2, NULL);
         XtManageChild(g_app.pwr_lid_opt);
         XmStringFree(xl);
     }
-    make_push_btn(lid_row, "pwrAdminBtn", "System Admin (ck-admin)...",
+    Widget admin_row = XtVaCreateManagedWidget(
+        "pwrAdminRow", xmRowColumnWidgetClass, pwr_pol_rc,
+        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 8, NULL
+    );
+    make_push_btn(admin_row, "pwrAdminBtn", "System Admin (ck-admin)...",
                   spawn_cmd_cb, (XtPointer)"ck-admin --tab firmware");
 
     /* --- Page 3: Network, Wi-Fi Onboarding & VPN --- */

@@ -228,8 +228,10 @@ static void rebuild_default_apps_menus(void) {
             g_def_refs[c][i].cat = c;
             g_def_refs[c][i].idx = i;
             Widget item = XtVaCreateManagedWidget(
-                "defOptItem", xmPushButtonGadgetClass, pd,
-                XmNlabelString, xs, NULL
+                "defOptItem", xmPushButtonWidgetClass, pd,
+                XmNlabelString, xs,
+                XmNmarginHeight, 3,
+                NULL
             );
             XmStringFree(xs);
             XtAddCallback(item, XmNactivateCallback, def_item_activate_cb, &g_def_refs[c][i]);
@@ -239,6 +241,10 @@ static void rebuild_default_apps_menus(void) {
             if (strcmp(ch->candidates[i].desktop_id, ch->current_desktop) == 0) {
                 sel_idx = i;
             }
+        }
+        Widget ob = XmOptionButtonGadget(om);
+        if (ob) {
+            XtVaSetValues(ob, XmNmarginHeight, 3, XmNmarginTop, 2, XmNmarginBottom, 2, NULL);
         }
         if (g_adm.def_item_counts[c] > 0 && g_adm.def_items[c][sel_idx]) {
             XtVaSetValues(om, XmNmenuHistory, g_adm.def_items[c][sel_idx], NULL);
@@ -610,7 +616,7 @@ static void build_admin_ui(void) {
 
     Widget work = XtVaCreateManagedWidget(
         "adminWorkForm", xmFormWidgetClass, g_adm.main_win,
-        XmNwidth, 680, XmNheight, 460, NULL
+        XmNwidth, 700, NULL
     );
     XtVaSetValues(g_adm.main_win, XmNmenuBar, mbar, XmNworkWindow, work, NULL);
 
@@ -645,53 +651,88 @@ static void build_admin_ui(void) {
     Widget p0 = create_tab_page("defaultAppsPage", "Default Applications");
     g_adm.tab_pages[CK_ADMIN_TAB_DEFAULT_APPS] = p0;
 
-    Widget p0_rc = XtVaCreateManagedWidget(
-        "defRC", xmRowColumnWidgetClass, p0,
-        XmNorientation, XmVERTICAL, XmNspacing, 8,
+    g_adm.def_path_lbl = XtVaCreateManagedWidget(
+        "defPathLbl", xmLabelWidgetClass, p0,
+        XmNalignment, XmALIGNMENT_BEGINNING,
         XmNtopAttachment, XmATTACH_FORM,
         XmNleftAttachment, XmATTACH_FORM,
-        XmNrightAttachment, XmATTACH_FORM, NULL
+        XmNrightAttachment, XmATTACH_FORM,
+        NULL
     );
-    g_adm.def_path_lbl = XtVaCreateManagedWidget(
-        "defPathLbl", xmLabelWidgetClass, p0_rc,
-        XmNalignment, XmALIGNMENT_BEGINNING, NULL
+    Widget def_sep1 = XtVaCreateManagedWidget(
+        "defSep1", xmSeparatorGadgetClass, p0,
+        XmNtopAttachment, XmATTACH_WIDGET,
+        XmNtopWidget, g_adm.def_path_lbl,
+        XmNtopOffset, 8,
+        XmNleftAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_FORM,
+        NULL
     );
-    XtVaCreateManagedWidget("defSep1", xmSeparatorGadgetClass, p0_rc, NULL);
 
+    Widget prev_anchor = def_sep1;
     for (int c = 0; c < CK_DEFAULT_COUNT; ++c) {
-        Widget row = XtVaCreateManagedWidget(
-            "defRow", xmFormWidgetClass, p0_rc, NULL
-        );
+        g_adm.def_pulldowns[c] = XmCreatePulldownMenu(p0, "defPD", NULL, 0);
+        Arg oa[10];
+        int on = 0;
+        XtSetArg(oa[on], XmNsubMenuId, g_adm.def_pulldowns[c]); on++;
+        XtSetArg(oa[on], XmNtopAttachment, XmATTACH_WIDGET); on++;
+        XtSetArg(oa[on], XmNtopWidget, prev_anchor); on++;
+        XtSetArg(oa[on], XmNtopOffset, (c == 0) ? 10 : 6); on++;
+        XtSetArg(oa[on], XmNleftAttachment, XmATTACH_FORM); on++;
+        XtSetArg(oa[on], XmNleftOffset, 156); on++;
+        XtSetArg(oa[on], XmNmarginHeight, 2); on++;
+        g_adm.def_opt_menus[c] = XmCreateOptionMenu(p0, "defOpt", oa, on);
+        XtManageChild(g_adm.def_opt_menus[c]);
+
         char lbl_txt[64];
         snprintf(lbl_txt, sizeof(lbl_txt), "%s:", ck_admin_category_label((CkDefaultAppCategory)c));
-        Widget lbl = XtVaCreateManagedWidget(
-            "defCatLbl", xmLabelWidgetClass, row,
-            XmNlabelString, XmStringCreateLocalized(lbl_txt),
+        XmString lxs = XmStringCreateLocalized(lbl_txt);
+        XtVaCreateManagedWidget(
+            "defCatLbl", xmLabelWidgetClass, p0,
+            XmNlabelString, lxs,
             XmNalignment, XmALIGNMENT_BEGINNING,
             XmNleftAttachment, XmATTACH_FORM,
-            XmNtopAttachment, XmATTACH_FORM,
-            XmNbottomAttachment, XmATTACH_FORM,
-            XmNwidth, 140, NULL
+            XmNrightAttachment, XmATTACH_WIDGET,
+            XmNrightWidget, g_adm.def_opt_menus[c],
+            XmNrightOffset, 8,
+            XmNtopAttachment, XmATTACH_OPPOSITE_WIDGET,
+            XmNtopWidget, g_adm.def_opt_menus[c],
+            XmNbottomAttachment, XmATTACH_OPPOSITE_WIDGET,
+            XmNbottomWidget, g_adm.def_opt_menus[c],
+            NULL
         );
-        g_adm.def_pulldowns[c] = XmCreatePulldownMenu(row, "defPD", NULL, 0);
-        Arg oa[6]; int on = 0;
-        XtSetArg(oa[on], XmNsubMenuId, g_adm.def_pulldowns[c]); on++;
-        XtSetArg(oa[on], XmNleftAttachment, XmATTACH_WIDGET); on++;
-        XtSetArg(oa[on], XmNleftWidget, lbl); on++;
-        XtSetArg(oa[on], XmNleftOffset, 8); on++;
-        g_adm.def_opt_menus[c] = XmCreateOptionMenu(row, "defOpt", oa, on);
-        XtManageChild(g_adm.def_opt_menus[c]);
+        XmStringFree(lxs);
+        prev_anchor = g_adm.def_opt_menus[c];
     }
 
-    XtVaCreateManagedWidget("defSep2", xmSeparatorGadgetClass, p0_rc, NULL);
-    Widget def_btn_row = XtVaCreateManagedWidget(
-        "defBtnRow", xmRowColumnWidgetClass, p0_rc,
-        XmNorientation, XmHORIZONTAL, XmNspacing, 8, NULL
+    Widget def_sep2 = XtVaCreateManagedWidget(
+        "defSep2", xmSeparatorGadgetClass, p0,
+        XmNtopAttachment, XmATTACH_WIDGET,
+        XmNtopWidget, prev_anchor,
+        XmNtopOffset, 10,
+        XmNleftAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_FORM,
+        NULL
     );
+    Widget def_btn_row = XtVaCreateManagedWidget(
+        "defBtnRow", xmRowColumnWidgetClass, p0,
+        XmNorientation, XmHORIZONTAL, XmNspacing, 8,
+        XmNtopAttachment, XmATTACH_WIDGET,
+        XmNtopWidget, def_sep2,
+        XmNtopOffset, 8,
+        XmNbottomAttachment, XmATTACH_FORM,
+        XmNbottomOffset, 4,
+        XmNleftAttachment, XmATTACH_FORM,
+        NULL
+    );
+    XmString apply_xs = XmStringCreateLocalized("Apply Default Applications");
     Widget b_save_def = XtVaCreateManagedWidget(
         "defApplyBtn", xmPushButtonWidgetClass, def_btn_row,
-        XmNlabelString, XmStringCreateLocalized("Apply Default Applications"), NULL
+        XmNlabelString, apply_xs,
+        XmNmarginWidth, 10, XmNmarginHeight, 4,
+        NULL
     );
+    XmStringFree(apply_xs);
     XtAddCallback(b_save_def, XmNactivateCallback, def_apply_cb, NULL);
 
     /* --- Tab 1: Date, Time & NTP --- */
@@ -741,6 +782,7 @@ static void build_admin_ui(void) {
     XtAddCallback(b_apply_tz, XmNactivateCallback, dt_apply_tz_cb, NULL);
 
     g_adm.dt_tz_list = XmCreateScrolledList(p1, "dtTzList", NULL, 0);
+    XtVaSetValues(g_adm.dt_tz_list, XmNvisibleItemCount, 8, NULL);
     XtVaSetValues(XtParent(g_adm.dt_tz_list),
                   XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, flt_row, XmNtopOffset, 6,
                   XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, dt_btn_row, XmNbottomOffset, 6,
@@ -783,6 +825,7 @@ static void build_admin_ui(void) {
     );
 
     g_adm.fw_dev_list = XmCreateScrolledList(p2, "fwDevList", NULL, 0);
+    XtVaSetValues(g_adm.fw_dev_list, XmNvisibleItemCount, 6, NULL);
     XtVaSetValues(XtParent(g_adm.fw_dev_list),
                   XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_adm.fw_hdr_lbl, XmNtopOffset, 6,
                   XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, g_adm.fw_detail_lbl, XmNbottomOffset, 8,
@@ -791,6 +834,7 @@ static void build_admin_ui(void) {
     XtAddCallback(g_adm.fw_dev_list, XmNbrowseSelectionCallback, fw_dev_select_cb, NULL);
     XtManageChild(g_adm.fw_dev_list);
 
+    refresh_ui_all();
     select_admin_tab(g_adm.current_tab);
 }
 

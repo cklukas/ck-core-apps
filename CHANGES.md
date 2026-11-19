@@ -2,6 +2,17 @@
 
 ## 2026-11-20
 
+- Host **`ck-calc`** inside an `XmMainWindow` with a zero-shadow `XmForm` work
+  area, profile-aware single-row `menubar` width/height and two-line
+  `displayFrame` metrics, and `aboutForm` dialog margins so neither the 6 px
+  strip below `menubar`, the area beside `displayFrame`, nor the History panel
+  exhibits a partial 1 px `XmBulletinBoard` inner-bevel discontinuity or
+  wrapped menubar overflow across Classic CDE, Modern Light/Dark, and High
+  Contrast profiles (`src/ck-calc/app_state.h`, `src/ck-calc/ck-calc.c`,
+  `src/ck-calc/ui/display_canvas.c`, `src/ck-calc/ui/display_canvas.h`,
+  `src/ck-calc/ui/history_panel.c`, `src/ck-calc/ui/history_panel.h`,
+  `src/ck-calc/ui/menu_handlers.c`, `src/ck-calc/ui/window_metrics.c`,
+  `docs/tools/ck-calc.md`).
 - Restore crisp 2 px Classic CDE 3D raised key bevels in **`ck-calc`** when
   switching from Modern or High Contrast profiles back to Classic CDE, clear
   inherited shadow-dither pixmaps in Classic mode, and track `active` /

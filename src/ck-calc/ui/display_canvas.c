@@ -311,14 +311,31 @@ static void input(Widget w, XtPointer client_data, XtPointer call_data)
     ck_calc_display_clicked(app, best);
 }
 
+Dimension display_canvas_natural_height(AppState *app)
+{
+    if (!app) return (Dimension)(2 * 16 + 2 + 2 * CANVAS_MARGIN_Y);
+    CanvasFonts f = canvas_fonts(app);
+    int line = (f.plain || f.use_rt) ? line_height(&f) : 16;
+    return (Dimension)(2 * line + 2 + 2 * CANVAS_MARGIN_Y);
+}
+
 void display_canvas_sync_metrics(AppState *app)
 {
     if (!app || !app->display_label) return;
-    CanvasFonts f = canvas_fonts(app);
-    int line = (f.plain || f.use_rt) ? line_height(&f) : 16;
+    Dimension label_h = display_canvas_natural_height(app);
     XtVaSetValues(app->display_label,
-                  XmNheight, (Dimension)(2 * line + 2 + 2 * CANVAS_MARGIN_Y),
+                  XmNheight, label_h,
                   NULL);
+    if (app->display_frame) {
+        Dimension shadow = 0, margin = 0;
+        XtVaGetValues(app->display_frame,
+                      XmNshadowThickness, &shadow,
+                      XmNmarginHeight,    &margin,
+                      NULL);
+        XtVaSetValues(app->display_frame,
+                      XmNheight, (Dimension)(label_h + 2 * (shadow + margin)),
+                      NULL);
+    }
 }
 
 Widget display_canvas_create(AppState *app, Widget parent, Widget font_reference)

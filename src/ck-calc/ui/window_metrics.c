@@ -5,6 +5,7 @@
 #include <X11/Xlib.h>
 #include <Xm/MwmUtil.h>
 
+#include "display_canvas.h"
 #include "history_panel.h"
 #include "keypad_layout.h"
 
@@ -30,22 +31,60 @@ static Dimension natural_height(Widget w)
     return h > 1 ? (Dimension)(h + 2 * bw) : 0;
 }
 
-static Dimension natural_width(const AppState *app)
+static Dimension menubar_natural_width(Widget menubar)
 {
-    return (Dimension)(ck_calc_keypad_columns(app) * KEY_COLUMN_WIDTH + 40 +
-                       history_panel_width(app));
+    if (!menubar) return 0;
+    Dimension bw = 0;
+    XtVaGetValues(menubar, XmNborderWidth, &bw, NULL);
+    XtWidgetGeometry preferred;
+    memset(&preferred, 0, sizeof(preferred));
+    XtGeometryResult res = XtQueryGeometry(menubar, NULL, &preferred);
+    if ((res == XtGeometryYes || res == XtGeometryAlmost) &&
+        (preferred.request_mode & CWWidth) && preferred.width > 1) {
+        /* Leave small breathing room before the right-aligned Help cascade. */
+        return (Dimension)(preferred.width + 2 * bw + 12);
+    }
+    return 0;
 }
 
-static Dimension natural_window_height(const AppState *app)
+static Dimension menubar_height_for_width(Widget menubar, Dimension width)
 {
-    Dimension menu_h = natural_height(app->menubar);
+    if (!menubar) return 0;
+    if (width > 1) {
+        Dimension bw = 0;
+        XtVaGetValues(menubar, XmNborderWidth, &bw, NULL);
+        XtWidgetGeometry intended, preferred;
+        memset(&intended, 0, sizeof(intended));
+        memset(&preferred, 0, sizeof(preferred));
+        intended.request_mode = CWWidth;
+        intended.width = (width > 2 * bw) ? (Dimension)(width - 2 * bw) : width;
+        XtGeometryResult res = XtQueryGeometry(menubar, &intended, &preferred);
+        if ((res == XtGeometryYes || res == XtGeometryAlmost) &&
+            (preferred.request_mode & CWHeight) && preferred.height > 1) {
+            return (Dimension)(preferred.height + 2 * bw);
+        }
+    }
+    return natural_height(menubar);
+}
+
+static Dimension natural_width(const AppState *app)
+{
+    Dimension want = (Dimension)(ck_calc_keypad_columns(app) * KEY_COLUMN_WIDTH + 40 +
+                                 history_panel_width(app));
+    Dimension menu_w = menubar_natural_width(app ? app->menubar : NULL);
+    return (menu_w > want) ? menu_w : want;
+}
+
+static Dimension natural_window_height(const AppState *app, Dimension for_width)
+{
+    Dimension menu_h = menubar_height_for_width(app->menubar, for_width);
     if (menu_h == 0) menu_h = 28;
-    /* The display has the height it was created with; the frame around it,
-     * asked for its wish, would answer for an empty frame. */
+    /* Compute the two-line display height directly from font metrics rather
+     * than reading a mutable widget height that transient layout could alter. */
     Dimension display_h = 58;
     if (app->display_label && app->display_frame) {
-        Dimension lines = 0, shadow = 0, margin = 0;
-        XtVaGetValues(app->display_label, XmNheight, &lines, NULL);
+        Dimension lines = display_canvas_natural_height((AppState *)app);
+        Dimension shadow = 0, margin = 0;
         XtVaGetValues(app->display_frame, XmNshadowThickness, &shadow, XmNmarginHeight, &margin, NULL);
         if (lines > 1) display_h = (Dimension)(lines + 2 * (shadow + margin));
     }
@@ -87,9 +126,9 @@ void ck_calc_window_setup(AppState *app)
 
 void ck_calc_window_fit(AppState *app, bool keep_larger)
 {
-    if (!app || !app->shell || !app->main_form) return;
+    if (!app || !app->shell || !app->main_window || !app->main_form) return;
     Dimension want_w = natural_width(app);
-    Dimension want_h = natural_window_height(app);
+    Dimension want_h = natural_window_height(app, want_w);
     Dimension w = want_w, h = want_h;
     if (keep_larger) {
         Dimension cur_w = 0, cur_h = 0;
@@ -97,9 +136,14 @@ void ck_calc_window_fit(AppState *app, bool keep_larger)
         if (cur_w > w) w = cur_w;
         if (cur_h > h) h = cur_h;
     }
-    Dimension cur_w = 0, cur_h = 0;
+    Dimension menu_h = menubar_height_for_width(app->menubar, w);
+    if (menu_h == 0) menu_h = 28;
+    Dimension work_h = (h > menu_h) ? (Dimension)(h - menu_h) : 1;
+
+    Dimension cur_w = 0, cur_h = 0, form_w = 0, form_h = 0;
     XtVaGetValues(app->shell, XmNwidth, &cur_w, XmNheight, &cur_h, NULL);
-    if (cur_w != w || cur_h != h) {
+    XtVaGetValues(app->main_form, XmNwidth, &form_w, XmNheight, &form_h, NULL);
+    if (cur_w != w || cur_h != h || form_w != w || form_h != work_h) {
         /* The content asks for its size first, with the old limits out of
          * the way; a window manager grants a shell only what its size hints
          * allow at the moment of asking. */
@@ -108,9 +152,11 @@ void ck_calc_window_fit(AppState *app, bool keep_larger)
                       XmNminWidth,  1,
                       XmNminHeight, 1,
                       NULL);
-        XtVaSetValues(app->main_form, XmNwidth, w, XmNheight, h, NULL);
+        XtVaSetValues(app->main_form, XmNwidth, w, XmNheight, work_h, NULL);
+        XtVaSetValues(app->main_window, XmNwidth, w, XmNheight, h, NULL);
         XtVaSetValues(app->shell, XmNwidth, w, XmNheight, h, NULL);
     }
+    display_canvas_sync_metrics(app);
     XtVaSetValues(app->shell,
                   XmNminWidth,         want_w,
                   XmNminHeight,        want_h,

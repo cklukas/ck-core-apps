@@ -45,14 +45,14 @@ static void cb_select(Widget w, XtPointer client_data, XtPointer call_data)
     ck_calc_ensure_keyboard_focus(app);
 }
 
-void history_panel_create(AppState *app, Widget main_form, Widget menubar)
+void history_panel_create(AppState *app, Widget main_form)
 {
     if (!app || !main_form) return;
     Widget panel = XtVaCreateWidget(
         "historyPanel", xmFormWidgetClass, main_form,
+        XmNshadowThickness,  0,
         XmNwidth,            HISTORY_PANEL_WIDTH,
-        XmNtopAttachment,    XmATTACH_WIDGET,
-        XmNtopWidget,        menubar,
+        XmNtopAttachment,    XmATTACH_FORM,
         XmNtopOffset,        6,
         XmNrightAttachment,  XmATTACH_FORM,
         XmNrightOffset,      8,

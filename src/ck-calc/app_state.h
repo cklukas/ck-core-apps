@@ -26,6 +26,7 @@
 typedef struct AppState {
     XtAppContext app_context;
     Widget       shell;
+    Widget       main_window;
     Widget       main_form;
     Widget       menubar;
     Widget       content_form;

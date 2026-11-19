@@ -13,9 +13,9 @@
 extern "C" {
 #endif
 
-/* Create the panel as a child of the main form, below the menu bar. It is
+/* Create the panel as a child of the work-area form. It is
  * shown or hidden with history_panel_set_visible(). */
-void history_panel_create(AppState *app, Widget main_form, Widget menubar);
+void history_panel_create(AppState *app, Widget main_form);
 
 /* Show or hide the tape; the content area gives it room or takes it back. */
 void history_panel_set_visible(AppState *app, bool visible);

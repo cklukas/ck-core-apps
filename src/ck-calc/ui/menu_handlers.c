@@ -85,6 +85,10 @@ static void show_about_dialog(AppState *app)
     XtAddCallback(g_about_shell, XmNdestroyCallback, about_destroy_cb, NULL);
 
     Widget form = XmCreateForm(g_about_shell, "aboutForm", NULL, 0);
+    XtVaSetValues(form,
+                  XmNmarginWidth,  10,
+                  XmNmarginHeight, 10,
+                  NULL);
     XtManageChild(form);
 
     Arg args[8];
@@ -183,7 +187,12 @@ void menu_handlers_cb_toggle_history(Widget w, XtPointer client_data, XtPointer 
     (void)call_data;
     AppState *app = (AppState *)client_data;
     if (!app) return;
-    history_panel_set_visible(app, XmToggleButtonGetState(w) != False);
+    bool visible = XmToggleButtonGetState(w) != False;
+    if (visible) {
+        app->show_history = true;
+        ck_calc_window_fit(app, false);
+    }
+    history_panel_set_visible(app, visible);
     ck_calc_save_view_state(app);
     ck_calc_window_fit(app, false);
     ck_calc_ensure_keyboard_focus(app);

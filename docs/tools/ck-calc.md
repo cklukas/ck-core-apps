@@ -20,7 +20,7 @@ Switch modes from **View → Basic**, **View → Scientific** or **View → Prog
 | **Scientific** | 10 × 5 | A formula with parentheses, memory, powers, roots, logarithms, factorials, constants and trigonometry, evaluated by `=` |
 | **Programmer** | 10 × 5 | A formula of whole numbers of a chosen word size, in base 16, 10, 8 or 2, with logic operations, shifts and rotates |
 
-The window takes the size its keys need and can be made larger; the keypad grows with it.
+The window uses a standard Motif `XmMainWindow` (`menubar` above a flat `XmForm` work area inside `dtwm`'s recessed client frame), takes the size its keys and single-row menu bar need across Classic and Modern Xft typography, and can be made larger so the keypad grows with it.
 
 - **Palette integration:** Operator buttons (`/`, `*`, `-`, `+`, `=`), top utility keys (`<`, `AC`, `%`), and digit keys track the active CDE `ColorObj` palette (`src/shared/cde_palette.c`, including `primary`, `active`, and `inactive` slot updates) and CK Core Motif appearance profile (`classic`, `modern_light`, `modern_dark`, `high_contrast`) live via `RESOURCE_MANAGER` and `SDT Pixel Set` updates without restarting `ck-calc`, restoring crisp 2 px raised 3D bevels in Classic CDE mode and 1 px elevated cards in Modern profiles.
 - **Thousands separators:** Toggle **View → Show thousands separators** to group integer digits according to the active locale.

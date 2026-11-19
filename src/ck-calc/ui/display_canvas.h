@@ -25,6 +25,9 @@ void display_canvas_redraw(AppState *app);
 /* Recompute display height when font/theme/DPI changes. */
 void display_canvas_sync_metrics(AppState *app);
 
+/* Natural pixel height of the two-line display canvas for the active font. */
+Dimension display_canvas_natural_height(AppState *app);
+
 /* Implemented by the application: the user clicked into the text; `index`
  * is the character position nearest to the click. */
 void ck_calc_display_clicked(AppState *app, int index);

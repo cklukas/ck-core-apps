@@ -31,6 +31,7 @@
 #include <X11/Intrinsic.h>
 #include <X11/StringDefs.h>
 #include <Xm/Xm.h>
+#include <Xm/MainW.h>
 #include <Xm/Form.h>
 #include <Xm/Frame.h>
 #include <Xm/Label.h>
@@ -836,9 +837,12 @@ static void set_mode(AppState *app, int mode, Boolean from_menu)
             ck_calc_reset_state(app);
         }
     }
-    if (app->prog_panel) {
-        if (mode == 2) XtManageChild(app->prog_panel);
-        else XtUnmanageChild(app->prog_panel);
+    if (app->prog_panel && mode != 2) {
+        XtUnmanageChild(app->prog_panel);
+    }
+    ck_calc_window_fit(app, true);
+    if (app->prog_panel && mode == 2) {
+        XtManageChild(app->prog_panel);
     }
 
     Boolean basic_set = (mode == 0) ? True : False;
@@ -1133,12 +1137,27 @@ static void build_ui(AppState *app)
 {
     if (!app) return;
 
-    Widget main_form = XmCreateForm(app->shell, "mainForm", NULL, 0);
+    Widget main_window = XtVaCreateWidget(
+        "mainWindow",
+        xmMainWindowWidgetClass, app->shell,
+        XmNshadowThickness, 0,
+        XmNwidth,           280,
+        XmNheight,          320,
+        NULL);
+    app->main_window = main_window;
+
+    /* Menubar (flush to edges) */
+    Widget menubar = XmCreateMenuBar(main_window, "menubar", NULL, 0);
+    app->menubar = menubar;
+
+    Widget main_form = XmCreateForm(main_window, "mainForm", NULL, 0);
     XtVaSetValues(main_form,
-                  XmNmarginWidth,  0,
-                  XmNmarginHeight, 0,
+                  XmNshadowThickness, 0,
+                  XmNmarginWidth,     0,
+                  XmNmarginHeight,    0,
+                  XmNwidth,           280,
+                  XmNheight,          280,
                   NULL);
-    XtManageChild(main_form);
     app->main_form = main_form;
 
     /* Hidden focus proxy to capture keyboard events */
@@ -1159,29 +1178,18 @@ static void build_ui(AppState *app)
     XtAddEventHandler(app->key_focus_proxy, FocusChangeMask, False, focus_handler, NULL);
     XtVaSetValues(app->key_focus_proxy, XmNtraversalOn, True, NULL);
 
-    /* Menubar (flush to edges) */
-    Widget menubar = XmCreateMenuBar(main_form, "menubar", NULL, 0);
-    XtManageChild(menubar);
-    XtVaSetValues(menubar,
-                  XmNtopAttachment,   XmATTACH_FORM,
-                  XmNleftAttachment,  XmATTACH_FORM,
-                  XmNrightAttachment, XmATTACH_FORM,
-                  NULL);
-    app->menubar = menubar;
-
     /* Content area with padding for display + keypad */
     Widget content_form = XmCreateForm(main_form, "contentForm", NULL, 0);
     XtVaSetValues(content_form,
-                  XmNmarginWidth,  8,
-                  XmNmarginHeight, 8,
-                  XmNtopAttachment,    XmATTACH_WIDGET,
-                  XmNtopWidget,        menubar,
+                  XmNshadowThickness,  0,
+                  XmNmarginWidth,      8,
+                  XmNmarginHeight,     8,
+                  XmNtopAttachment,    XmATTACH_FORM,
                   XmNtopOffset,        6,
                   XmNleftAttachment,   XmATTACH_FORM,
                   XmNrightAttachment,  XmATTACH_FORM,
                   XmNbottomAttachment, XmATTACH_FORM,
                   NULL);
-    XtManageChild(content_form);
     app->content_form = content_form;
 
     /* File menu */
@@ -1419,6 +1427,7 @@ static void build_ui(AppState *app)
         XmNshadowThickness, 2,
         XmNmarginWidth,     0,
         XmNmarginHeight,    0,
+        XmNresizable,       False,
         XmNtopAttachment,   XmATTACH_FORM,
         XmNleftAttachment,  XmATTACH_FORM,
         XmNleftOffset,      12,   /* content margin plus the keys' own 4px inset */
@@ -1432,7 +1441,7 @@ static void build_ui(AppState *app)
     XtAddEventHandler(display_label, ButtonPressMask, True, display_button_handler, (XtPointer)app);
 
     prog_mode_create_panel(app, content_form, display_frame);
-    history_panel_create(app, main_form, menubar);
+    history_panel_create(app, main_form);
 
     /* Context menu for display (Copy/Paste) */
     Widget menu = XmCreatePopupMenu(display_label, "displayPopup", NULL, 0);
@@ -1454,6 +1463,13 @@ static void build_ui(AppState *app)
 
     /* Keypad */
     ck_calc_rebuild_keypad(app);
+
+    XtManageChild(menubar);
+    XmMainWindowSetAreas(main_window, menubar, NULL, NULL, NULL, main_form);
+    ck_calc_window_fit(app, false);
+    XtManageChild(content_form);
+    XtManageChild(main_form);
+    XtManageChild(main_window);
 }
 
 /* -------------------------------------------------------------------------
@@ -1486,7 +1502,12 @@ static void ck_calc_live_theme_sync_timeout(XtPointer client_data, XtIntervalId 
     app->second_shadow_cached = False;
     app->second_color_cached = False;
 
+    if (app->keypad) {
+        XtDestroyWidget(app->keypad);
+        app->keypad = NULL;
+    }
     display_canvas_sync_metrics(app);
+    ck_calc_window_fit(app, true);
     ck_calc_rebuild_keypad(app);
     ck_calc_window_fit(app, true);
     display_canvas_redraw(app);

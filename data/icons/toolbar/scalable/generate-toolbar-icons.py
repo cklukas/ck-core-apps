@@ -3,9 +3,16 @@
 
 The 16 grid renders 16x16 and 32x32, the 24 grid renders 24x24 and 48x48,
 so every stem sits on whole pixels at all four sizes.
-Needs rsvg-convert and Pillow.\nUsage: generate-toolbar-icons.py <outdir>
+
+Each icon is a list of elements painted in order. An outlined element is
+rasterized as a hard-edged silhouette; its keyline is then the silhouette's
+own border, exactly one pixel wide (two at the doubled sizes) all the way
+round, and the rest takes the fill. Nothing is antialiased.
+
+Needs rsvg-convert and Pillow.
+Usage: generate-toolbar-icons.py <outdir>
 """
-import math, os, subprocess, sys
+import io, math, os, subprocess, sys
 
 # The CDE icon palette (the 16 static colors of the stock .pm icons and of
 # dticon): iconColor1-8 and iconGray1-8. Every opaque pixel of every icon is
@@ -15,8 +22,7 @@ BLACK = "#000000"; WHITE = "#ffffff"; RED = "#ff0000"; GREEN = "#00ff00"
 BLUE = "#0000ff"; YELLOW = "#ffff00"; CYAN = "#00ffff"; MAGENTA = "#ff00ff"
 GRAY1 = "#dedede"; GRAY2 = "#bdbdbd"; GRAY3 = "#adadad"; GRAY4 = "#949494"
 GRAY5 = "#737373"; GRAY6 = "#636363"; GRAY7 = "#424242"; GRAY8 = "#212121"
-PALETTE = [BLACK, WHITE, RED, GREEN, BLUE, YELLOW, CYAN, MAGENTA,
-           GRAY1, GRAY2, GRAY3, GRAY4, GRAY5, GRAY6, GRAY7, GRAY8]
+
 
 def _rgb(h):
     return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
@@ -41,26 +47,31 @@ G_G = _mix(GREEN, GRAY1)    # soft green
 G_D = _mix(GREEN, GRAY5)    # shaded green
 C_W = _mix(CYAN, WHITE)     # pale cyan
 
-O = BLACK           # keyline
-TEAL = B_C; TEAL_L = WHITE; SKY = C_W; GLASS = GRAY1
-PARCH = WHITE; PAPER_SH = GRAY3
-AMBER = Y_W; AMBER_L = Y_W; AMBER_D = Y_G
-CORAL = R_G; STOP = R_G; CORAL_L = WHITE
-SLATE = GRAY6; SLATE_L = GRAY4; STEEL = GRAY2
-GREEN_D = GREEN; CASE = GRAY1
+O = BLACK  # keyline
 
 
 def f(v):
     return ("%.3f" % v).rstrip("0").rstrip(".")
 
 
-def P(pts, fill, close=True, sw=1, stroke=O, join="miter"):
-    """Polygon through cell centres, 1px keyline."""
+class El:
+    """One painted element. `svg` is its display form for the SVG source,
+    `mask` the same geometry as a solid silhouette."""
+
+    def __init__(self, svg, mask, color, outlined):
+        self.svg, self.mask, self.color, self.outlined, self.tf = svg, mask, color, outlined, None
+
+
+def _d(pts, close):
     d = "M" + " L".join("%s %s" % (f(x + .5), f(y + .5)) for x, y in pts)
-    if close:
-        d += " Z"
-    return '<path d="%s" fill="%s" stroke="%s" stroke-width="%s" stroke-linejoin="%s"/>' % (
-        d, fill, stroke, f(sw), join)
+    return d + (" Z" if close else "")
+
+
+def P(pts, fill):
+    """Outlined polygon through cell centres."""
+    d = _d(pts, True)
+    t = '<path d="%s" fill="%s" stroke="%s" stroke-width="1" stroke-linejoin="round"/>'
+    return El(t % (d, fill, O), t % (d, O, O), fill, True)
 
 
 def R(x0, y0, x1, y1, fill):
@@ -70,117 +81,122 @@ def R(x0, y0, x1, y1, fill):
 
 def B(x, y, w, h, fill):
     """Borderless pixel block, pixel coordinates."""
-    return '<rect x="%s" y="%s" width="%s" height="%s" fill="%s"/>' % (f(x), f(y), f(w), f(h), fill)
+    t = '<rect x="%s" y="%s" width="%s" height="%s" fill="%%s"/>' % (f(x), f(y), f(w), f(h))
+    return El(t % fill, t % O, fill, False)
 
 
-def C(cx, cy, r, fill, stroke=O, sw=1):
-    return '<circle cx="%s" cy="%s" r="%s" fill="%s" stroke="%s" stroke-width="%s"/>' % (
-        f(cx), f(cy), f(r), fill, stroke, f(sw))
+def F(frag, color):
+    """Borderless free-form element; `frag` has one %s for its color."""
+    return El(frag % color, frag % O, color, False)
 
 
-def cased(d, w, fill, cap="round"):
-    """Stroke with a 1px keyline on both sides (pixel coordinates)."""
-    t = '<path d="%s" fill="none" stroke="%s" stroke-width="%s" stroke-linecap="%s" stroke-linejoin="round"/>'
-    return [t % (d, O, f(w + 2), cap), t % (d, fill, f(w), cap)]
-
-
-def cased_many(ds, w, fill):
-    a = [cased(d, w, fill) for d in ds]
-    return [x[0] for x in a] + [x[1] for x in a]
+def C(cx, cy, r, fill):
+    """Outlined disc; r is the keyline's centre radius."""
+    return El('<circle cx="%s" cy="%s" r="%s" fill="%s" stroke="%s" stroke-width="1"/>' % (f(cx), f(cy), f(r), fill, O),
+              '<circle cx="%s" cy="%s" r="%s" fill="%s"/>' % (f(cx), f(cy), f(r + .5), O), fill, True)
 
 
 def line(x0, y0, x1, y1):
     return "M%s %s L%s %s" % (f(x0), f(y0), f(x1), f(y1))
 
 
-def arc_arrow(cx, cy, r, a0, a1, w, hw, hl, fill):
-    """Cased arc from angle a0 to a1 (degrees, screen clockwise positive when
-    a1 > a0) with an arrowhead at a1. Pixel coordinates."""
-    cw = a1 > a0
-    pt = lambda a, rr=r: (cx + rr * math.cos(math.radians(a)), cy + rr * math.sin(math.radians(a)))
-    x0, y0 = pt(a0); x1, y1 = pt(a1)
-    large = 1 if abs(a1 - a0) > 180 else 0
-    d = "M%s %s A%s %s 0 %d %d %s %s" % (f(x0), f(y0), f(r), f(r), large, 1 if cw else 0, f(x1), f(y1))
-    t = '<path d="%s" fill="none" stroke="%s" stroke-width="%s" stroke-linecap="butt"/>'
-    # start cap: small keyline across the band
-    sx0, sy0 = pt(a0, r - w / 2 - .5); sx1, sy1 = pt(a0, r + w / 2 + .5)
-    out = [t % (d, O, f(w + 2)), t % (d, fill, f(w)),
-           '<path d="%s" stroke="%s" stroke-width="1" stroke-linecap="butt"/>' % (line(sx0, sy0, sx1, sy1), O)]
-    # head: base radial at a1, tip along the tangent
-    tx, ty = (-math.sin(math.radians(a1)), math.cos(math.radians(a1)))
-    if not cw:
-        tx, ty = -tx, -ty
-    bx0, by0 = pt(a1, r - hw); bx1, by1 = pt(a1, r + hw)
-    tipx, tipy = x1 + tx * hl, y1 + ty * hl
-    out.append('<path d="M%s %s L%s %s L%s %s Z" fill="%s" stroke="%s" stroke-width="1" stroke-linejoin="round"/>' % (
-        f(bx0), f(by0), f(bx1), f(by1), f(tipx), f(tipy), fill, O))
-    return out
+def cased(ds, w, fill):
+    """Round-capped strokes of inner width w sharing one keyline."""
+    t = '<path d="%s" fill="none" stroke="%s" stroke-width="%s" stroke-linecap="round" stroke-linejoin="round"/>'
+    d = " ".join(ds)
+    return El(t % (d, O, f(w + 2)) + t % (d, fill, f(w)), t % (d, O, f(w + 2)), fill, True)
 
 
-def mirror_x(G, els):
-    return ['<g transform="translate(%d 0) scale(-1 1)">' % G] + els + ["</g>"]
-
-
-def mirror_y(G, els):
-    return ['<g transform="translate(0 %d) scale(1 -1)">' % G] + els + ["</g>"]
+def bent_arrow(pts, w, hw, hl, fill, r):
+    """Arrow along a polyline with rounded corners (radius r), band of inner
+    width w, ending in a triangular head (half-width hw, length hl). Band and
+    head form one silhouette, so the keyline runs unbroken round both.
+    Pixel coordinates; the last segment gives the head direction."""
+    d = "M%s %s" % (f(pts[0][0]), f(pts[0][1]))
+    for i in range(1, len(pts) - 1):
+        (ax, ay), (bx, by), (cx, cy) = pts[i - 1], pts[i], pts[i + 1]
+        la = math.hypot(bx - ax, by - ay); lc = math.hypot(cx - bx, cy - by)
+        p1 = (bx - (bx - ax) / la * r, by - (by - ay) / la * r)
+        p2 = (bx + (cx - bx) / lc * r, by + (cy - by) / lc * r)
+        d += " L%s %s Q%s %s %s %s" % (f(p1[0]), f(p1[1]), f(bx), f(by), f(p2[0]), f(p2[1]))
+    (ax, ay), (bx, by) = pts[-2], pts[-1]
+    ln = math.hypot(bx - ax, by - ay)
+    ux, uy = (bx - ax) / ln, (by - ay) / ln
+    ex, ey = bx - ux * hl, by - uy * hl          # head base centre
+    d += " L%s %s" % (f(ex), f(ey))
+    head = "M%s %s L%s %s L%s %s Z" % (f(ex - uy * hw), f(ey + ux * hw), f(bx), f(by), f(ex + uy * hw), f(ey - ux * hw))
+    band = '<path d="%s" fill="none" stroke="%s" stroke-width="%s" stroke-linecap="butt" stroke-linejoin="round"/>'
+    tip = '<path d="%s" fill="%s" stroke="%s" stroke-width="1" stroke-linejoin="round"/>'
+    svg = band % (d, O, f(w + 2)) + tip % (head, fill, O) + band % (d, fill, f(w))
+    return El(svg, band % (d, O, f(w + 2)) + tip % (head, O, O), fill, True)
 
 
 def hl(pts, color):
-    """Unclosed 1px highlight polyline through cell centres."""
-    d = "M" + " L".join("%s %s" % (f(x + .5), f(y + .5)) for x, y in pts)
-    return '<path d="%s" fill="none" stroke="%s" stroke-width="1" stroke-linecap="square"/>' % (d, color)
+    """Unclosed 1px line through cell centres."""
+    t = '<path d="%s" fill="none" stroke="%%s" stroke-width="1" stroke-linecap="square"/>' % _d(pts, False)
+    return El(t % color, t % O, color, False)
+
+
+def mirror_x(G, els):
+    for e in els:
+        e.tf = "translate(%d 0) scale(-1 1)" % G
+    return els
+
+
+def mirror_y(G, els):
+    for e in els:
+        e.tf = "translate(0 %d) scale(1 -1)" % G
+    return els
 
 
 # ---------------------------------------------------------------- icons
+# Slanted edges run at exactly 45 degrees (or 1:2, 1:3) through cell centres, so
+# their keyline is a regular staircase.
 
 def document_open(G):
     if G == 24:
-        return [P([(2, 19), (2, 6), (3, 5), (8, 5), (9, 7), (18, 7), (18, 19)], AMBER_D),
+        return [P([(2, 19), (2, 6), (3, 5), (8, 5), (9, 7), (18, 7), (18, 19)], Y_G),
                 R(5, 3, 15, 14, WHITE),
-                B(7, 5, 7, 1, SLATE_L), B(7, 7, 7, 1, SLATE_L),
-                P([(2, 19), (5, 10), (21, 10), (18, 19)], AMBER_L, join="round"),
-                hl([(6, 11), (19, 11)], WHITE)]
-    return [P([(1, 13), (1, 4), (2, 3), (5, 3), (6, 4), (12, 4), (12, 13)], AMBER_D),
+                B(7, 5, 7, 1, GRAY4), B(7, 7, 7, 1, GRAY4),
+                P([(2, 19), (5, 10), (21, 10), (18, 19)], Y_W)]
+    return [P([(1, 13), (1, 4), (2, 3), (5, 3), (6, 4), (12, 4), (12, 13)], Y_G),
             R(3, 2, 10, 9, WHITE),
-            B(5, 4, 4, 1, SLATE_L),
-            P([(1, 13), (3, 7), (14, 7), (12, 13)], AMBER_L, join="round")]
+            B(5, 4, 4, 1, GRAY4),
+            P([(1, 13), (3, 7), (14, 7), (12, 13)], Y_W)]
 
 
 def document_save(G):
     if G == 24:
         return [P([(2, 2), (19, 2), (21, 4), (21, 21), (2, 21)], B_G),
-                hl([(3, 20), (3, 3), (6, 3)], GRAY2),
-                R(7, 2, 16, 8, STEEL), B(13, 4, 2, 3, SLATE),
+                R(7, 2, 16, 8, GRAY2), B(13, 4, 2, 3, GRAY6),
                 R(5, 12, 18, 21, WHITE),
-                B(7, 14, 10, 1, SLATE_L), B(7, 16, 10, 1, SLATE_L), B(7, 18, 6, 1, SLATE_L)]
+                B(7, 14, 10, 1, GRAY4), B(7, 16, 10, 1, GRAY4), B(7, 18, 6, 1, GRAY4)]
     return [P([(1, 1), (12, 1), (14, 3), (14, 14), (1, 14)], B_G),
-            R(4, 1, 10, 5, STEEL), B(8, 2, 1, 3, SLATE),
+            R(4, 1, 10, 5, GRAY2), B(8, 2, 1, 3, GRAY6),
             R(3, 8, 12, 14, WHITE),
-            B(5, 10, 6, 1, SLATE_L), B(5, 12, 4, 1, SLATE_L)]
+            B(5, 10, 6, 1, GRAY4), B(5, 12, 4, 1, GRAY4)]
 
 
 def document_print(G):
     if G == 24:
         return [R(7, 2, 16, 10, WHITE),
-                B(9, 4, 6, 1, SLATE_L), B(9, 6, 6, 1, SLATE_L),
-                R(4, 16, 19, 20, SLATE_L),
-                R(2, 9, 21, 17, CASE),
+                B(9, 4, 6, 1, GRAY4), B(9, 6, 6, 1, GRAY4),
+                R(4, 16, 19, 20, GRAY4),
+                R(2, 9, 21, 17, GRAY1),
                 hl([(3, 16), (3, 10), (20, 10)], WHITE),
                 B(5, 12, 11, 1, O), B(5, 13, 11, 1, GRAY5),
-                B(18, 12, 2, 2, GREEN_D)]
+                B(18, 12, 2, 2, GREEN)]
     return [R(4, 1, 11, 7, WHITE),
-            B(6, 3, 4, 1, SLATE_L),
-            R(3, 11, 12, 14, SLATE_L),
-            R(1, 6, 14, 11, CASE),
-            B(3, 8, 7, 1, O), B(12, 8, 1, 1, GREEN_D)]
+            B(6, 3, 4, 1, GRAY4),
+            R(3, 11, 12, 14, GRAY4),
+            R(1, 6, 14, 11, GRAY1),
+            B(3, 8, 7, 1, O), B(12, 8, 1, 1, GREEN)]
 
 
 def go_previous(G):
     if G == 24:
-        return [P([(2, 11.5), (11, 2), (11, 7), (21, 7), (21, 16), (11, 16), (11, 21)], TEAL, join="round"),
-                hl([(4, 11), (10, 4.6)], TEAL_L), hl([(12, 8), (20, 8)], TEAL_L)]
-    return [P([(1, 7.5), (7, 1), (7, 5), (14, 5), (14, 10), (7, 10), (7, 14)], TEAL, join="round"),
-            hl([(8, 6), (13, 6)], TEAL_L)]
+        return [P([(2, 11), (11, 2), (11, 7), (21, 7), (21, 15), (11, 15), (11, 20)], B_C)]
+    return [P([(1, 7), (7, 1), (7, 5), (14, 5), (14, 9), (7, 9), (7, 13)], B_C)]
 
 
 def go_next(G):
@@ -189,51 +205,51 @@ def go_next(G):
 
 def go_home(G):
     if G == 24:
-        return [R(15, 3, 17, 9, CORAL),
-                R(4, 11, 19, 21, PARCH),
-                P([(2, 11), (11.5, 2), (21, 11)], CORAL, join="round"),
-                                R(10, 14, 13, 21, B_G),
-                R(15, 14, 17, 16, SKY)]
-    return [R(10, 2, 12, 5, CORAL),
-            R(3, 7, 12, 14, PARCH),
-            P([(1, 7), (7.5, 1), (14, 7)], CORAL, join="round"),
-            R(6, 10, 9, 14, B_G)]
+        return [R(15, 3, 17, 9, R_G),
+                R(4, 11, 18, 20, WHITE),
+                P([(2, 11), (11, 2), (20, 11)], R_G),
+                R(10, 14, 12, 20, B_G),
+                R(14, 14, 16, 16, C_W)]
+    return [R(9, 2, 11, 5, R_G),
+            R(3, 7, 11, 13, WHITE),
+            P([(1, 7), (7, 1), (13, 7)], R_G),
+            R(6, 10, 8, 13, B_G)]
 
 
 def view_refresh(G):
+    # A square loop with rounded corners, open at the top right, where the
+    # arrowhead points back into the gap.
     if G == 24:
-        return arc_arrow(12, 12, 6.5, 35, 300, 3, 4, 5.5, TEAL)
-    return arc_arrow(8, 8, 4.5, 40, 300, 2, 3, 3.8, TEAL)
+        return [bent_arrow([(19, 13.5), (19, 19), (5, 19), (5, 6.5), (20, 6.5)], 3, 3.5, 5, B_C, 4)]
+    return [bent_arrow([(13, 9), (13, 12.5), (3.5, 12.5), (3.5, 4.5), (13, 4.5)], 2, 3, 3.5, B_C, 2.5)]
 
 
 def process_stop(G):
-    x = '<path d="%s %s" fill="none" stroke="%s" stroke-width="%s" stroke-linecap="round"/>'
+    x = '<path d="%s %s" fill="none" stroke="%%s" stroke-width="%s" stroke-linecap="round"/>'
     if G == 24:
-        return [P([(8, 2), (15, 2), (21, 8), (21, 15), (15, 21), (8, 21), (2, 15), (2, 8)], STOP),
-                                x % (line(8.5, 8.5, 15.5, 15.5), line(15.5, 8.5, 8.5, 15.5), PARCH, "2.6")]
-    return [P([(5, 1), (10, 1), (14, 5), (14, 10), (10, 14), (5, 14), (1, 10), (1, 5)], STOP),
-            x % (line(5.5, 5.5, 10.5, 10.5), line(10.5, 5.5, 5.5, 10.5), PARCH, "2")]
+        return [P([(8, 2), (15, 2), (21, 8), (21, 15), (15, 21), (8, 21), (2, 15), (2, 8)], R_G),
+                F(x % (line(8.5, 8.5, 15.5, 15.5), line(15.5, 8.5, 8.5, 15.5), "2.6"), WHITE)]
+    return [P([(5, 1), (10, 1), (14, 5), (14, 10), (10, 14), (5, 14), (1, 10), (1, 5)], R_G),
+            F(x % (line(5.5, 5.5, 10.5, 10.5), line(10.5, 5.5, 5.5, 10.5), "2"), WHITE)]
 
 
 def _lens(G, inner):
     if G == 24:
-        els = cased(line(15.5, 15.5, 19.5, 19.5), 2.5, AMBER)
-        els += [C(10, 10, 7.5, SLATE_L), C(10, 10, 5.5, GLASS)]
+        els = [cased([line(15.5, 15.5, 19.5, 19.5)], 2.5, Y_W), C(10, 10, 7.5, GRAY4), C(10, 10, 5.5, GRAY1)]
         if inner == "+":
             els += [B(7, 9, 6, 2, O), B(9, 7, 2, 6, O)]
         elif inner == "-":
             els += [B(7, 9, 6, 2, O)]
         else:
-            els += ['<path d="M6.8 9.6 A3.4 3.4 0 0 1 9.6 6.8" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round"/>']
+            els += [B(7, 8, 1, 2, WHITE), B(8, 7, 2, 1, WHITE)]
         return els
-    els = cased(line(10.5, 10.5, 13, 13), 2, AMBER)
-    els += [C(6.5, 6.5, 5, GLASS)]
+    els = [cased([line(10.5, 10.5, 13, 13)], 2, Y_W), C(6.5, 6.5, 5, GRAY1)]
     if inner == "+":
         els += [B(4, 6, 5, 1, O), B(6, 4, 1, 5, O)]
     elif inner == "-":
         els += [B(4, 6, 5, 1, O)]
     else:
-        els += ['<path d="M4.2 6.6 A2.4 2.4 0 0 1 6.6 4.2" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round"/>']
+        els += [B(4, 5, 1, 2, WHITE), B(5, 4, 2, 1, WHITE)]
     return els
 
 
@@ -245,29 +261,24 @@ def edit_find(G): return _lens(G, "")
 def zoom_fit_best(G):
     if G == 24:
         a, b = 2, 21
-        els = cased_many([line(5.5, 5.5, 8.5, 8.5), line(18.5, 5.5, 15.5, 8.5),
-                          line(5.5, 18.5, 8.5, 15.5), line(18.5, 18.5, 15.5, 15.5)], 1.5, TEAL)
-        els += [P([(a, a), (a + 5, a), (a, a + 5)], TEAL, join="round"),
-                P([(b, a), (b - 5, a), (b, a + 5)], TEAL, join="round"),
-                P([(a, b), (a + 5, b), (a, b - 5)], TEAL, join="round"),
-                P([(b, b), (b - 5, b), (b, b - 5)], TEAL, join="round"),
-                R(8, 8, 15, 15, PARCH), B(10, 10, 4, 4, SKY)]
-        return els
+        return [cased([line(5.5, 5.5, 8.5, 8.5), line(18.5, 5.5, 15.5, 8.5),
+                       line(5.5, 18.5, 8.5, 15.5), line(18.5, 18.5, 15.5, 15.5)], 1.5, B_C),
+                P([(a, a), (a + 5, a), (a, a + 5)], B_C), P([(b, a), (b - 5, a), (b, a + 5)], B_C),
+                P([(a, b), (a + 5, b), (a, b - 5)], B_C), P([(b, b), (b - 5, b), (b, b - 5)], B_C),
+                R(8, 8, 15, 15, WHITE), B(10, 10, 4, 4, C_W)]
     a, b = 1, 14
-    return [P([(a, a), (a + 3, a), (a, a + 3)], TEAL, join="round"),
-            P([(b, a), (b - 3, a), (b, a + 3)], TEAL, join="round"),
-            P([(a, b), (a + 3, b), (a, b - 3)], TEAL, join="round"),
-            P([(b, b), (b - 3, b), (b, b - 3)], TEAL, join="round"),
-            R(5, 5, 10, 10, PARCH)]
+    return [P([(a, a), (a + 3, a), (a, a + 3)], B_C), P([(b, a), (b - 3, a), (b, a + 3)], B_C),
+            P([(a, b), (a + 3, b), (a, b - 3)], B_C), P([(b, b), (b - 3, b), (b, b - 3)], B_C),
+            R(5, 5, 10, 10, WHITE)]
 
 
 def zoom_original(G):
     if G == 24:
-        return [R(2, 5, 21, 18, PARCH),
+        return [R(2, 5, 21, 18, WHITE),
                 B(6, 8, 2, 8, O), B(5, 9, 1, 1, O), B(4, 10, 1, 1, O),
                 B(11, 10, 2, 2, O), B(11, 13, 2, 2, O),
                 B(17, 8, 2, 8, O), B(16, 9, 1, 1, O), B(15, 10, 1, 1, O)]
-    return [R(1, 3, 14, 12, PARCH),
+    return [R(1, 3, 14, 12, WHITE),
             B(4, 5, 1, 6, O), B(3, 6, 1, 1, O),
             B(7, 7, 2, 1, O), B(7, 9, 2, 1, O),
             B(12, 5, 1, 6, O), B(11, 6, 1, 1, O)]
@@ -275,14 +286,13 @@ def zoom_original(G):
 
 def zoom_fit_width(G):
     if G == 24:
-        return [R(6, 2, 17, 21, WHITE),
-                B(8, 4, 8, 1, SLATE_L), B(8, 19, 8, 1, SLATE_L),
-                P([(2, 11.5), (7, 7), (7, 10), (16, 10), (16, 7), (21, 11.5), (16, 16), (16, 13), (7, 13), (7, 16)],
-                  TEAL, join="round"),
-                hl([(8, 11), (15, 11)], TEAL_L)]
-    return [R(4, 1, 11, 14, WHITE),
-            P([(1, 7.5), (5, 4), (5, 6), (10, 6), (10, 4), (14, 7.5), (10, 11), (10, 9), (5, 9), (5, 11)],
-              TEAL, join="round")]
+        return [P([(2, 11), (7, 6), (7, 16)], B_C), P([(20, 11), (15, 6), (15, 16)], B_C),
+                R(7, 2, 15, 20, WHITE),
+                B(9, 5, 5, 1, GRAY4), B(9, 8, 5, 1, GRAY4), B(9, 11, 5, 1, GRAY4), B(9, 14, 5, 1, GRAY4),
+                B(9, 17, 3, 1, GRAY4)]
+    return [P([(1, 7), (4, 4), (4, 10)], B_C), P([(13, 7), (10, 4), (10, 10)], B_C),
+            R(4, 1, 10, 13, WHITE),
+            B(6, 4, 3, 1, GRAY4), B(6, 7, 3, 1, GRAY4), B(6, 10, 2, 1, GRAY4)]
 
 
 def zoom_fit_page(G):
@@ -290,26 +300,27 @@ def zoom_fit_page(G):
         nw = [(2, 2), (7, 2), (7, 4), (4, 4), (4, 7), (2, 7)]
         mx = lambda p: [(23 - x, y) for x, y in p]
         my = lambda p: [(x, 23 - y) for x, y in p]
-        return [P(nw, TEAL), P(mx(nw), TEAL), P(my(nw), TEAL), P(mx(my(nw)), TEAL),
+        return [P(nw, B_C), P(mx(nw), B_C), P(my(nw), B_C), P(mx(my(nw)), B_C),
                 P([(7, 6), (13, 6), (16, 9), (16, 17), (7, 17)], WHITE),
-                P([(13, 6), (13, 9), (16, 9)], GRAY2, join="round"),
-                B(9, 11, 6, 1, SLATE_L), B(9, 13, 6, 1, SLATE_L), B(9, 15, 4, 1, SLATE_L)]
+                P([(13, 6), (13, 9), (16, 9)], GRAY2),
+                B(9, 11, 6, 1, GRAY4), B(9, 13, 6, 1, GRAY4), B(9, 15, 4, 1, GRAY4)]
     els = []
-    for sx in (0, 1):
-        for sy in (0, 1):
-            x = 1 if not sx else 11
-            y = 1 if not sy else 11
-            els += [B(x, 1 if not sy else 13, 4, 2, TEAL), B(1 if not sx else 13, y, 2, 4, TEAL)]
+    for x in (1, 11):
+        for y in (1, 11):
+            els += [B(x, 1 if y == 1 else 13, 4, 2, B_C), B(1 if x == 1 else 13, y, 2, 4, B_C)]
     els += [P([(5, 3), (8, 3), (10, 5), (10, 12), (5, 12)], WHITE),
-            B(7, 7, 2, 1, SLATE_L), B(7, 9, 2, 1, SLATE_L)]
+            B(7, 7, 2, 1, GRAY4), B(7, 9, 2, 1, GRAY4)]
     return els
 
 
 def object_rotate_left(G):
+    # A picture with an arrow that leaves its top edge, turns a quarter and
+    # points down beside it.
     if G == 24:
-        return [R(12, 12, 21, 21, PARCH), B(14, 14, 6, 6, SKY)] + \
-            arc_arrow(14.5, 13, 8, 300, 180, 3, 3.5, 5, AMBER)
-    return [R(9, 9, 14, 14, PARCH)] + arc_arrow(9.5, 8.5, 5.5, 300, 180, 2, 2.5, 3.6, AMBER)
+        return [R(11, 11, 21, 21, WHITE), B(13, 13, 8, 8, C_W),
+                bent_arrow([(18, 5.5), (6, 5.5), (6, 19)], 3, 3.5, 5, Y_W, 6)]
+    return [R(8, 8, 14, 14, WHITE), B(10, 10, 4, 4, C_W),
+            bent_arrow([(12, 3.5), (4, 3.5), (4, 13.5)], 2, 2.5, 3.5, Y_W, 4)]
 
 
 def object_rotate_right(G):
@@ -318,56 +329,50 @@ def object_rotate_right(G):
 
 def transform_crop(G):
     if G == 24:
-        return [B(8, 8, 8, 8, SKY),
-                P([(5, 2), (7, 2), (7, 16), (21, 16), (21, 18), (5, 18)], AMBER_L),
-                P([(2, 5), (18, 5), (18, 21), (16, 21), (16, 7), (2, 7)], PARCH)]
-    return [B(6, 6, 4, 4, SKY),
-            P([(3, 1), (5, 1), (5, 10), (14, 10), (14, 12), (3, 12)], AMBER_L),
-            P([(1, 3), (12, 3), (12, 14), (10, 14), (10, 5), (1, 5)], PARCH)]
+        return [B(8, 8, 8, 8, C_W),
+                P([(5, 2), (7, 2), (7, 16), (21, 16), (21, 18), (5, 18)], Y_W),
+                P([(2, 5), (18, 5), (18, 21), (16, 21), (16, 7), (2, 7)], WHITE)]
+    return [B(6, 6, 4, 4, C_W),
+            P([(3, 1), (5, 1), (5, 10), (14, 10), (14, 12), (3, 12)], Y_W),
+            P([(1, 3), (12, 3), (12, 14), (10, 14), (10, 5), (1, 5)], WHITE)]
 
 
 def preferences_desktop_wallpaper(G):
+    poly = '<path d="%s" fill="%%s"/>'
     if G == 24:
         return [R(9, 17, 14, 19, GRAY4), R(6, 19, 17, 21, GRAY2),
-                R(2, 3, 21, 17, CASE), hl([(3, 16), (3, 4), (20, 4)], WHITE),
-                R(4, 5, 19, 15, SKY),
-                '<clipPath id="scr"><rect x="5" y="6" width="14" height="9"/></clipPath>',
-                '<g clip-path="url(#scr)">',
-                '<circle cx="15.5" cy="8.5" r="1.6" fill="%s"/>' % YELLOW,
-                '<path d="M5 15 L9.5 9 L12.5 13 L14.5 10.5 L19 15 Z" fill="%s"/>' % G_D,
-                '<path d="M9.5 9 L8 11 L9.5 10.4 L10.6 11.2 L11 11 Z" fill="#ffffff"/>',
-                "</g>"]
+                R(2, 3, 21, 17, GRAY1), hl([(3, 16), (3, 4), (20, 4)], WHITE),
+                R(4, 5, 19, 15, C_W),
+                B(15, 7, 2, 2, YELLOW),
+                F(poly % "M5 15 L5 14 L9 10 L10 10 L12 12 L14 10 L15 10 L19 14 L19 15 Z", G_D),
+                B(9, 10, 1, 1, WHITE)]
     return [R(5, 11, 10, 12, GRAY4), R(4, 12, 11, 14, GRAY2),
-            R(1, 1, 14, 11, CASE),
-            B(3, 3, 10, 7, SKY),
-            '<clipPath id="scr"><rect x="3" y="3" width="10" height="7"/></clipPath>',
-            '<g clip-path="url(#scr)">',
-            '<circle cx="10.5" cy="5" r="1.2" fill="%s"/>' % YELLOW,
-            '<path d="M3 10 L6 5.5 L8.5 8.5 L10 7 L13 10 Z" fill="%s"/>' % G_D,
-            "</g>"]
+            R(1, 1, 14, 11, GRAY1),
+            B(3, 3, 10, 7, C_W),
+            B(10, 4, 2, 2, YELLOW),
+            F(poly % "M3 10 L3 9 L6 6 L7 6 L9 8 L10 7 L11 7 L13 9 L13 10 Z", G_D)]
 
 
 def sidebar_outline(G):
     if G == 24:
-        els = [R(2, 3, 21, 20, PARCH), B(3, 4, 7, 16, GRAY2), B(10, 4, 1, 16, O)]
+        els = [R(2, 3, 21, 20, WHITE), B(3, 4, 7, 16, GRAY2), B(10, 4, 1, 16, O)]
         for y in (6, 10, 14):
             els += [B(4, y, 2, 2, O), B(7, y, 2, 2, BLUE)]
         for y in (6, 9, 12, 15):
-            els += [B(13, y, 7 if y != 15 else 4, 1, SLATE_L)]
+            els += [B(13, y, 7 if y != 15 else 4, 1, GRAY4)]
         return els
-    els = [R(1, 2, 14, 13, PARCH), B(2, 3, 4, 10, GRAY2), B(6, 3, 1, 10, O)]
+    els = [R(1, 2, 14, 13, WHITE), B(2, 3, 4, 10, GRAY2), B(6, 3, 1, 10, O)]
     for y in (4, 7, 10):
         els += [B(3, y, 1, 1, O), B(4, y, 2, 1, BLUE)]
     for y in (4, 6, 8, 10):
-        els += [B(8, y, 5 if y != 10 else 3, 1, SLATE_L)]
+        els += [B(8, y, 5 if y != 10 else 3, 1, GRAY4)]
     return els
 
 
 def find_previous(G):
     if G == 24:
-        return [P([(11.5, 5), (20, 17), (3, 17)], AMBER, join="round"),
-                hl([(5.4, 16), (11.5, 7)], AMBER_L)]
-    return [P([(7.5, 3), (13, 11), (2, 11)], AMBER, join="round")]
+        return [P([(11, 5), (17, 17), (5, 17)], Y_W)]
+    return [P([(7, 3), (11, 11), (3, 11)], Y_W)]
 
 
 def find_next(G):
@@ -384,15 +389,15 @@ def tab_new(G):
 
 
 def _cross(lo, hi, w, fill):
-    return cased_many([line(lo, lo, hi, hi), line(hi, lo, lo, hi)], w, fill)
+    return [cased([line(lo, lo, hi, hi), line(hi, lo, lo, hi)], w, fill)]
 
 
 def tab_close(G):
-    return _cross(7.5, 16.5, 2.4, PARCH) if G == 24 else _cross(5, 11, 1.6, PARCH)
+    return _cross(7.5, 16.5, 2.4, WHITE) if G == 24 else _cross(5, 11, 1.6, WHITE)
 
 
 def window_close(G):
-    return _cross(6, 18, 3.2, CORAL) if G == 24 else _cross(4.2, 11.8, 2.2, CORAL)
+    return _cross(6, 18, 3.2, R_G) if G == 24 else _cross(4.2, 11.8, 2.2, R_G)
 
 
 ICONS = {
@@ -407,71 +412,73 @@ ICONS = {
     "edit-find": edit_find, "tab-new": tab_new, "tab-close": tab_close, "window-close": window_close,
 }
 
+HEAD = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">\n')
+
+
+def _wrap(e, frag):
+    return '<g transform="%s">%s</g>' % (e.tf, frag) if e.tf else frag
+
 
 def svg(name, G):
-    body = "\n  ".join(ICONS[name](G))
-    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">\n'
-            '  <title>%s</title>\n  %s\n</svg>\n' % (G, G, G, G, name, body))
+    body = "\n  ".join(_wrap(e, e.svg) for e in ICONS[name](G))
+    return HEAD % (G, G, G, G) + "  <title>%s</title>\n  %s\n</svg>\n" % (name, body)
 
 
-SS = 8  # supersampling factor
+SS = 8  # supersampling factor for silhouettes
 
 
-def render(svg_path, px, png_path):
-    """Render without antialiasing: each output pixel becomes transparent or
-    exactly one palette color, with the keyline winning along slanted edges
-    and blended fills resolved to their two-color checkerboard."""
+def _silhouette(e, G, px):
+    """The element as a px*px grid of booleans: pixels it covers by half or more."""
     from PIL import Image
-    import io
-    raw = subprocess.run(["rsvg-convert", "-w", str(px * SS), "-h", str(px * SS), svg_path],
-                         check=True, capture_output=True).stdout
-    big = Image.open(io.BytesIO(raw)).convert("RGBA")
-    names = PALETTE + list(MIXES)
-    pal = [_rgb(h) for h in names]
-    src = big.load()
+    doc = HEAD % (G, G, G, G) + _wrap(e, e.mask) + "</svg>"
+    raw = subprocess.run(["rsvg-convert", "-w", str(px * SS), "-h", str(px * SS)],
+                         input=doc.encode(), check=True, capture_output=True).stdout
+    a = Image.open(io.BytesIO(raw)).convert("RGBA").getchannel("A").resize((px, px), Image.BOX)
+    v = list(a.tobytes())
+    return [[v[y * px + x] >= 128 for x in range(px)] for y in range(px)]
+
+
+def _erode(m):
+    n = len(m)
+    inside = lambda x, y: 0 <= x < n and 0 <= y < n and m[y][x]
+    return [[m[y][x] and inside(x - 1, y) and inside(x + 1, y) and inside(x, y - 1) and inside(x, y + 1)
+             for x in range(n)] for y in range(n)]
+
+
+def render(name, G, px, png_path):
+    from PIL import Image
     out = Image.new("RGBA", (px, px), (0, 0, 0, 0))
     dst = out.load()
-    n = SS * SS
-    for y in range(px):
-        for x in range(px):
-            votes = {}
-            clear = 0
-            for sy in range(SS):
-                for sx in range(SS):
-                    r, g, b, a = src[x * SS + sx, y * SS + sy]
-                    if a < 128:
-                        clear += 1
-                        continue
-                    k = min(range(len(pal)), key=lambda i: (pal[i][0] - r) ** 2 + (pal[i][1] - g) ** 2 + (pal[i][2] - b) ** 2)
-                    votes[k] = votes.get(k, 0) + 1
-            if clear * 2 > n or not votes:
-                continue
-            if votes.get(0, 0) * 100 >= KEY_SHARE * n:
-                k = 0
-            else:
-                k = max(votes, key=votes.get)
-            if names[k] in MIXES:
-                k = PALETTE.index(MIXES[names[k]][(x + y) & 1])
-            dst[x, y] = pal[k] + (255,)
+    for e in ICONS[name](G):
+        m = _silhouette(e, G, px)
+        core = m
+        if e.outlined:
+            for _ in range(px // G):
+                core = _erode(core)
+        pair = MIXES.get(e.color, (e.color, e.color))
+        for y in range(px):
+            for x in range(px):
+                if not m[y][x]:
+                    continue
+                if e.outlined and not core[y][x]:
+                    dst[x, y] = _rgb(O) + (255,)
+                else:
+                    dst[x, y] = _rgb(pair[(x + y) & 1]) + (255,)
     out.save(png_path)
-
-
-KEY_SHARE = 30  # percent of a pixel the keyline must cover to claim it
 
 
 def main(out):
     for G, sub in ((24, "scalable"), (16, "scalable/compact")):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
         for name in ICONS:
-            path = os.path.join(out, sub, name + ".svg")
-            with open(path, "w") as fh:
+            with open(os.path.join(out, sub, name + ".svg"), "w") as fh:
                 fh.write(svg(name, G))
             for mult in (1, 2):
                 px = G * mult
                 d = os.path.join(out, "%dx%d" % (px, px))
                 os.makedirs(d, exist_ok=True)
-                render(path, px, os.path.join(d, name + ".png"))
+                render(name, G, px, os.path.join(d, name + ".png"))
 
 
 if __name__ == "__main__":

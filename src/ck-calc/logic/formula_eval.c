@@ -1,21 +1,8 @@
 #include "formula_eval.h"
 
 #include <ctype.h>
-#include <float.h>
 #include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-
-#include "trig_mode.h"
-
-static void skip_spaces(const char **ptr)
-{
-    if (!ptr || !*ptr) return;
-    while (**ptr && isspace((unsigned char)**ptr)) {
-        (*ptr)++;
-    }
-}
 
 /* Grammar, loosest binding first:
  *   expression := term (('+' | '-') term)*
@@ -26,340 +13,277 @@ static void skip_spaces(const char **ptr)
  *   primary    := number | constant | function '(' expression ')' | '(' expression ')'
  * So -2^2 is -(2^2), 2^-3 is allowed, and 2^3^2 is 2^(3^2). A value followed
  * directly by a parenthesis, a constant or a function is an implied product:
- * 2pi, 3(4+1), 2sin(1). */
-static double parse_expression(const char **ptr, TrigMode mode, bool *ok);
-static double parse_unary(const char **ptr, TrigMode mode, bool *ok);
-
-/* A number is digits with an optional fraction and an optional exponent
+ * 2pi, 3(4+1), 2sin(1).
+ *
+ * A number is digits with an optional fraction and an optional exponent
  * written with an upper-case E ("1.5E-3"). A lower-case e is the constant,
- * so "2e+3" means 2*e + 3 and never two thousand. The text is always in the
- * C notation with '.', whatever the display shows. */
-static double parse_number(const char **ptr, bool *ok)
+ * so "2e+3" means 2*e + 3 and never two thousand. The constants are pi, e
+ * and ans, the result of the previous formula. */
+
+typedef struct {
+    const char *p;
+    TrigMode    mode;
+    const DD   *ans;
+    bool        ok;
+} Parser;
+
+static DD parse_expression(Parser *ps);
+static DD parse_unary(Parser *ps);
+
+static const DD ZERO = { 0.0, 0.0 };
+
+static DD fail(Parser *ps)
 {
-    if (!ptr || !*ptr || !ok) return 0.0;
-    const char *p = *ptr;
-    bool digits = false;
-    while (isdigit((unsigned char)*p)) { p++; digits = true; }
-    if (*p == '.') {
-        p++;
-        while (isdigit((unsigned char)*p)) { p++; digits = true; }
-    }
-    if (!digits) {
-        *ok = false;
-        return 0.0;
-    }
-    if (*p == 'E') {
-        const char *q = p + 1;
-        if (*q == '+' || *q == '-') q++;
-        if (isdigit((unsigned char)*q)) {
-            while (isdigit((unsigned char)*q)) q++;
-            p = q;
-        }
-    }
-    char buf[80];
-    size_t len = (size_t)(p - *ptr);
-    if (len >= sizeof(buf)) {
-        *ok = false;
-        return 0.0;
-    }
-    memcpy(buf, *ptr, len);
-    buf[len] = '\0';
-    double value = strtod(buf, NULL);
-    if (!isfinite(value)) {
-        *ok = false;
-        return 0.0;
-    }
-    *ptr = p;
+    ps->ok = false;
+    return ZERO;
+}
+
+/* A step that has no real result ends the evaluation. */
+static DD checked(Parser *ps, DD value)
+{
+    if (!dd_is_finite(value)) return fail(ps);
     return value;
 }
 
-static bool read_identifier(const char **ptr, char *out, size_t out_size)
+static void skip_spaces(Parser *ps)
 {
-    if (!ptr || !*ptr || !out || out_size == 0) return false;
-    skip_spaces(ptr);
-    const char *p = *ptr;
-    size_t len = 0;
-    if (!isalpha((unsigned char)*p)) return false;
-    while (*p && (isalpha((unsigned char)*p) || isdigit((unsigned char)*p) || *p == '_')) {
-        if (len + 1 < out_size) {
-            out[len++] = *p;
-        }
-        p++;
-    }
-    if (len == 0) return false;
-    out[len] = '\0';
-    *ptr = p;
-    return true;
+    while (*ps->p && isspace((unsigned char)*ps->p)) ps->p++;
 }
 
-static double angle_to_radians(double value, TrigMode mode)
+static DD num(double value)
+{
+    return dd_from_double(value);
+}
+
+static DD angle_to_radians(DD value, TrigMode mode)
 {
     switch (mode) {
-        case TRIG_MODE_DEG:  return value * M_PI / 180.0;
-        case TRIG_MODE_GRAD: return value * M_PI / 200.0;
-        case TRIG_MODE_TURN: return value * 2.0 * M_PI;
+        case TRIG_MODE_DEG:  return dd_div(dd_mul(value, dd_pi()), num(180.0));
+        case TRIG_MODE_GRAD: return dd_div(dd_mul(value, dd_pi()), num(200.0));
+        case TRIG_MODE_TURN: return dd_mul(value, dd_mul(dd_pi(), num(2.0)));
         case TRIG_MODE_RAD:
         default:             return value;
     }
 }
 
-static double radians_to_mode(double value, TrigMode mode)
+static DD radians_to_mode(DD value, TrigMode mode)
 {
     switch (mode) {
-        case TRIG_MODE_DEG:  return value * 180.0 / M_PI;
-        case TRIG_MODE_GRAD: return value * 200.0 / M_PI;
-        case TRIG_MODE_TURN: return value / (2.0 * M_PI);
+        case TRIG_MODE_DEG:  return dd_div(dd_mul(value, num(180.0)), dd_pi());
+        case TRIG_MODE_GRAD: return dd_div(dd_mul(value, num(200.0)), dd_pi());
+        case TRIG_MODE_TURN: return dd_div(value, dd_mul(dd_pi(), num(2.0)));
         case TRIG_MODE_RAD:
         default:             return value;
     }
 }
 
 /* sin, cos and tan of an angle that is a multiple of a quarter turn only up
- * to rounding come out as a few 1e-16 instead of zero. Anything below the
+ * to rounding come out as a few 1E-32 instead of zero. Anything below the
  * rounding error of the angle itself is that noise, not a result. */
-static double trig_clean(double result, double radians)
+static DD trig_clean(DD result, DD radians)
 {
-    double noise = DBL_EPSILON * (fabs(radians) > 1.0 ? fabs(radians) : 1.0);
-    return fabs(result) < noise ? 0.0 : result;
+    double size = fabs(radians.hi) > 1.0 ? fabs(radians.hi) : 1.0;
+    return fabs(result.hi) < 1e-29 * size ? ZERO : result;
 }
 
-static double apply_function(const char *name, double arg, TrigMode mode, bool *ok)
+/* An inverse function in degrees, grads or turns should give 30 for
+ * asin(0.5), not 30 less a rounding error: a result within rounding of a
+ * short decimal number is that number. */
+static DD angle_clean(DD value)
 {
-    if (!name || !ok) return 0.0;
-    double result = 0.0;
-    if (strcmp(name, "sqrt") == 0) {
-        if (arg < 0.0) { *ok = false; return 0.0; }
-        result = sqrt(arg);
-    } else if (strcmp(name, "cbrt") == 0) {
-        result = cbrt(arg);
-    } else if (strcmp(name, "ln") == 0) {
-        if (arg <= 0.0) { *ok = false; return 0.0; }
-        result = log(arg);
-    } else if (strcmp(name, "log10") == 0 || strcmp(name, "log") == 0) {
-        if (arg <= 0.0) { *ok = false; return 0.0; }
-        result = log10(arg);
-    } else if (strcmp(name, "log2") == 0) {
-        if (arg <= 0.0) { *ok = false; return 0.0; }
-        result = log(arg) / log(2.0);
-    } else if (strcmp(name, "exp") == 0) {
-        result = exp(arg);
-    } else if (strcmp(name, "sin") == 0) {
-        result = trig_clean(sin(angle_to_radians(arg, mode)), angle_to_radians(arg, mode));
-    } else if (strcmp(name, "cos") == 0) {
-        result = trig_clean(cos(angle_to_radians(arg, mode)), angle_to_radians(arg, mode));
-    } else if (strcmp(name, "tan") == 0) {
-        result = trig_clean(tan(angle_to_radians(arg, mode)), angle_to_radians(arg, mode));
-    } else if (strcmp(name, "asin") == 0) {
-        if (arg < -1.0 || arg > 1.0) { *ok = false; return 0.0; }
-        result = radians_to_mode(asin(arg), mode);
-    } else if (strcmp(name, "acos") == 0) {
-        if (arg < -1.0 || arg > 1.0) { *ok = false; return 0.0; }
-        result = radians_to_mode(acos(arg), mode);
-    } else if (strcmp(name, "atan") == 0) {
-        result = radians_to_mode(atan(arg), mode);
-    } else if (strcmp(name, "sinh") == 0) {
-        result = sinh(arg);
-    } else if (strcmp(name, "cosh") == 0) {
-        result = cosh(arg);
-    } else if (strcmp(name, "tanh") == 0) {
-        result = tanh(arg);
-    } else if (strcmp(name, "asinh") == 0) {
-        result = asinh(arg);
-    } else if (strcmp(name, "acosh") == 0) {
-        if (arg < 1.0) { *ok = false; return 0.0; }
-        result = acosh(arg);
-    } else if (strcmp(name, "atanh") == 0) {
-        if (arg <= -1.0 || arg >= 1.0) { *ok = false; return 0.0; }
-        result = atanh(arg);
-    } else if (strcmp(name, "inv") == 0) {
-        if (arg == 0.0) { *ok = false; return 0.0; }
-        result = 1.0 / arg;
-    } else {
-        *ok = false;
-        return 0.0;
-    }
-    if (!isfinite(result)) {
-        *ok = false;
-        return 0.0;
-    }
-    return result;
-}
-
-static double apply_factorial(double value, bool *ok)
-{
-    if (!ok) return 0.0;
-    if (value < 0.0) { *ok = false; return 0.0; }
-    double rounded = floor(value + 0.5);
-    if (fabs(value - rounded) > 1e-9) { *ok = false; return 0.0; }
-    if (rounded > 170.0) { *ok = false; return 0.0; }   /* 171! exceeds a double */
-    double result = 1.0;
-    for (int i = 2; i <= (int)rounded; ++i) {
-        result *= (double)i;
-    }
-    return result;
-}
-
-static double parse_primary(const char **ptr, TrigMode mode, bool *ok)
-{
-    if (!ptr || !*ptr || !ok) return 0.0;
-    skip_spaces(ptr);
-    if (!**ptr) {
-        *ok = false;
-        return 0.0;
-    }
-
-    if (**ptr == '(') {
-        (*ptr)++;
-        double value = parse_expression(ptr, mode, ok);
-        skip_spaces(ptr);
-        if (**ptr == ')') {
-            (*ptr)++;
-        } else {
-            *ok = false;
-        }
-        return value;
-    }
-
-    if (isalpha((unsigned char)**ptr)) {
-        char ident[32];
-        if (!read_identifier(ptr, ident, sizeof(ident))) {
-            *ok = false;
-            return 0.0;
-        }
-        skip_spaces(ptr);
-        if (**ptr == '(') {
-            (*ptr)++;
-            double arg = parse_expression(ptr, mode, ok);
-            skip_spaces(ptr);
-            if (**ptr == ')') {
-                (*ptr)++;
-            } else {
-                *ok = false;
-            }
-            if (!*ok) return 0.0;
-            return apply_function(ident, arg, mode, ok);
-        }
-
-        if (strcmp(ident, "pi") == 0) {
-            return 3.14159265358979323846;
-        } else if (strcmp(ident, "e") == 0) {
-            return 2.71828182845904523536;
-        } else {
-            *ok = false;
-            return 0.0;
-        }
-    }
-
-    return parse_number(ptr, ok);
-}
-
-static double parse_postfix(const char **ptr, TrigMode mode, bool *ok)
-{
-    if (!ptr || !ok) return 0.0;
-    double value = parse_primary(ptr, mode, ok);
-    while (*ok) {
-        skip_spaces(ptr);
-        if (**ptr == '!') {
-            (*ptr)++;
-            value = apply_factorial(value, ok);
-            if (!*ok) return 0.0;
-            continue;
-        }
-        if (**ptr == '%') {
-            (*ptr)++;
-            value /= 100.0;
-            continue;
-        }
-        break;
+    DD scaled = dd_mul(value, num(1e6));
+    DD nearest = dd_round(scaled);
+    if (fabs(dd_sub(scaled, nearest).hi) < 1e-22 * (fabs(scaled.hi) > 1.0 ? fabs(scaled.hi) : 1.0)) {
+        return dd_div(nearest, num(1e6));
     }
     return value;
 }
 
-static double safe_pow(double base, double exp, bool *ok)
+static DD apply_function(Parser *ps, const char *name, DD arg)
 {
-    if (!ok) return 0.0;
-    if (base == 0.0 && exp < 0.0) {
-        *ok = false;
-        return 0.0;
+    TrigMode mode = ps->mode;
+    DD result;
+    if (strcmp(name, "sqrt") == 0) {
+        result = dd_sqrt(arg);
+    } else if (strcmp(name, "cbrt") == 0) {
+        result = dd_cbrt(arg);
+    } else if (strcmp(name, "ln") == 0) {
+        result = dd_log(arg);
+    } else if (strcmp(name, "log10") == 0 || strcmp(name, "log") == 0) {
+        result = dd_log10(arg);
+    } else if (strcmp(name, "log2") == 0) {
+        result = dd_log2(arg);
+    } else if (strcmp(name, "exp") == 0) {
+        result = dd_exp(arg);
+    } else if (strcmp(name, "sin") == 0) {
+        DD r = angle_to_radians(arg, mode);
+        result = trig_clean(dd_sin(r), r);
+    } else if (strcmp(name, "cos") == 0) {
+        DD r = angle_to_radians(arg, mode);
+        result = trig_clean(dd_cos(r), r);
+    } else if (strcmp(name, "tan") == 0) {
+        DD r = angle_to_radians(arg, mode);
+        DD c = trig_clean(dd_cos(r), r);
+        if (dd_is_zero(c)) return fail(ps);          /* a pole: no value */
+        result = dd_div(trig_clean(dd_sin(r), r), c);
+    } else if (strcmp(name, "asin") == 0) {
+        result = radians_to_mode(dd_asin(arg), mode);
+        if (mode != TRIG_MODE_RAD && dd_is_finite(result)) result = angle_clean(result);
+    } else if (strcmp(name, "acos") == 0) {
+        result = radians_to_mode(dd_acos(arg), mode);
+        if (mode != TRIG_MODE_RAD && dd_is_finite(result)) result = angle_clean(result);
+    } else if (strcmp(name, "atan") == 0) {
+        result = radians_to_mode(dd_atan(arg), mode);
+        if (mode != TRIG_MODE_RAD && dd_is_finite(result)) result = angle_clean(result);
+    } else if (strcmp(name, "sinh") == 0) {
+        result = dd_sinh(arg);                       /* hyperbolic arguments are not angles */
+    } else if (strcmp(name, "cosh") == 0) {
+        result = dd_cosh(arg);
+    } else if (strcmp(name, "tanh") == 0) {
+        result = dd_tanh(arg);
+    } else if (strcmp(name, "asinh") == 0) {
+        result = dd_asinh(arg);
+    } else if (strcmp(name, "acosh") == 0) {
+        result = dd_acosh(arg);
+    } else if (strcmp(name, "atanh") == 0) {
+        result = dd_atanh(arg);
+    } else {
+        return fail(ps);
     }
-    double result = pow(base, exp);
-    if (!isfinite(result)) {
-        *ok = false;
-        return 0.0;
-    }
-    return result;
+    return checked(ps, result);
 }
-static double parse_power(const char **ptr, TrigMode mode, bool *ok)
+
+static bool read_identifier(Parser *ps, char *out, size_t out_size)
 {
-    if (!ptr || !*ptr || !ok) return 0.0;
-    double base = parse_postfix(ptr, mode, ok);
-    if (!*ok) return 0.0;
-    skip_spaces(ptr);
-    if (**ptr == '^') {
-        (*ptr)++;
-        double exponent = parse_unary(ptr, mode, ok);
-        if (!*ok) return 0.0;
-        base = safe_pow(base, exponent, ok);
+    const char *p = ps->p;
+    size_t len = 0;
+    if (!isalpha((unsigned char)*p)) return false;
+    while (*p && (isalpha((unsigned char)*p) || isdigit((unsigned char)*p) || *p == '_')) {
+        if (len + 1 < out_size) out[len++] = *p;
+        p++;
+    }
+    out[len] = '\0';
+    ps->p = p;
+    return true;
+}
+
+static DD parse_primary(Parser *ps)
+{
+    skip_spaces(ps);
+    if (!*ps->p) return fail(ps);
+    if (*ps->p == '(') {
+        ps->p++;
+        DD value = parse_expression(ps);
+        skip_spaces(ps);
+        if (*ps->p != ')') return fail(ps);
+        ps->p++;
+        return value;
+    }
+    if (isalpha((unsigned char)*ps->p)) {
+        char ident[32];
+        if (!read_identifier(ps, ident, sizeof(ident))) return fail(ps);
+        skip_spaces(ps);
+        if (*ps->p == '(') {
+            ps->p++;
+            DD arg = parse_expression(ps);
+            skip_spaces(ps);
+            if (*ps->p != ')') return fail(ps);
+            ps->p++;
+            if (!ps->ok) return ZERO;
+            return apply_function(ps, ident, arg);
+        }
+        if (strcmp(ident, "pi") == 0) return dd_pi();
+        if (strcmp(ident, "e") == 0) return dd_e();
+        if (strcmp(ident, "ans") == 0 && ps->ans) return *ps->ans;
+        return fail(ps);
+    }
+    DD value;
+    size_t used = dd_parse(ps->p, &value);
+    if (used == 0) return fail(ps);
+    ps->p += used;
+    return checked(ps, value);
+}
+
+static DD parse_postfix(Parser *ps)
+{
+    DD value = parse_primary(ps);
+    while (ps->ok) {
+        skip_spaces(ps);
+        if (*ps->p == '!') {
+            ps->p++;
+            value = checked(ps, dd_factorial(value));
+        } else if (*ps->p == '%') {
+            ps->p++;
+            value = dd_div(value, num(100.0));
+        } else {
+            break;
+        }
+    }
+    return value;
+}
+
+static DD parse_power(Parser *ps)
+{
+    DD base = parse_postfix(ps);
+    if (!ps->ok) return ZERO;
+    skip_spaces(ps);
+    if (*ps->p == '^') {
+        ps->p++;
+        DD exponent = parse_unary(ps);
+        if (!ps->ok) return ZERO;
+        base = checked(ps, dd_pow(base, exponent));
     }
     return base;
 }
-static double parse_unary(const char **ptr, TrigMode mode, bool *ok)
+
+static DD parse_unary(Parser *ps)
 {
-    if (!ptr || !*ptr || !ok) return 0.0;
-    skip_spaces(ptr);
-    if (**ptr == '+' || **ptr == '-') {
-        char sign = **ptr;
-        (*ptr)++;
-        double value = parse_unary(ptr, mode, ok);
-        return (sign == '-') ? -value : value;
+    skip_spaces(ps);
+    if (*ps->p == '+' || *ps->p == '-') {
+        char sign = *ps->p++;
+        DD value = parse_unary(ps);
+        return (sign == '-') ? dd_neg(value) : value;
     }
-    return parse_power(ptr, mode, ok);
+    return parse_power(ps);
 }
-static double parse_term(const char **ptr, TrigMode mode, bool *ok)
+
+static DD parse_term(Parser *ps)
 {
-    if (!ptr || !*ptr || !ok) return 0.0;
-    double value = parse_unary(ptr, mode, ok);
-    while (*ok) {
-        skip_spaces(ptr);
-        char op = **ptr;
+    DD value = parse_unary(ps);
+    while (ps->ok) {
+        skip_spaces(ps);
+        char op = *ps->p;
         if (op == '(' || isalpha((unsigned char)op)) {
-            double rhs = parse_power(ptr, mode, ok);   /* implied product */
-            if (!*ok) break;
-            value *= rhs;
+            DD rhs = parse_power(ps);                /* implied product */
+            if (!ps->ok) break;
+            value = checked(ps, dd_mul(value, rhs));
             continue;
         }
         if (op != '*' && op != '/') break;
-        (*ptr)++;
-        double rhs = parse_unary(ptr, mode, ok);
-        if (!*ok) break;
+        ps->p++;
+        DD rhs = parse_unary(ps);
+        if (!ps->ok) break;
         if (op == '*') {
-            value *= rhs;
+            value = checked(ps, dd_mul(value, rhs));
         } else {
-            if (rhs == 0.0) {
-                *ok = false;
-                return 0.0;
-            }
-            value /= rhs;
+            if (dd_is_zero(rhs)) return fail(ps);
+            value = checked(ps, dd_div(value, rhs));
         }
     }
     return value;
 }
-static double parse_expression(const char **ptr, TrigMode mode, bool *ok)
+
+static DD parse_expression(Parser *ps)
 {
-    if (!ptr || !*ptr || !ok) return 0.0;
-    double value = parse_term(ptr, mode, ok);
-    while (*ok) {
-        skip_spaces(ptr);
-        char op = **ptr;
+    DD value = parse_term(ps);
+    while (ps->ok) {
+        skip_spaces(ps);
+        char op = *ps->p;
         if (op != '+' && op != '-') break;
-        (*ptr)++;
-        double rhs = parse_term(ptr, mode, ok);
-        if (!*ok) break;
-        if (op == '+') {
-            value += rhs;
-        } else {
-            value -= rhs;
-        }
+        ps->p++;
+        DD rhs = parse_term(ps);
+        if (!ps->ok) break;
+        value = checked(ps, dd_sum(value, op == '+' ? rhs : dd_neg(rhs)));
     }
     return value;
 }
@@ -454,20 +378,14 @@ bool formula_toggle_sign(FormulaCtx *ctx)
     }
     return formula_wrap(ctx, "-(", ")");
 }
-void formula_format_value(double value, char *out, size_t out_size)
-{
-    if (!out || out_size == 0) return;
-    snprintf(out, out_size, "%.12G", value);
-}
-bool formula_evaluate(const FormulaCtx *ctx, double *out_value, TrigMode mode)
+bool formula_evaluate(const FormulaCtx *ctx, DD *out_value, TrigMode mode, const DD *ans)
 {
     if (!ctx || !out_value) return false;
     if (ctx->len == 0) return false;
-    const char *ptr = ctx->buffer;
-    bool ok = true;
-    double value = parse_expression(&ptr, mode, &ok);
-    skip_spaces(&ptr);
-    if (!ok || *ptr != '\0' || !isfinite(value)) return false;
+    Parser ps = { ctx->buffer, mode, ans, true };
+    DD value = parse_expression(&ps);
+    skip_spaces(&ps);
+    if (!ps.ok || *ps.p != '\0' || !dd_is_finite(value)) return false;
     *out_value = value;
     return true;
 }

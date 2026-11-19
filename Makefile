@@ -102,7 +102,12 @@ VIEW_LIBS := $(shell pkg-config --libs gdk-pixbuf-2.0 librsvg-2.0 libwebp cairo 
 PDF_CFLAGS := $(shell pkg-config --cflags poppler-glib cairo 2>/dev/null)
 PDF_LIBS := $(shell pkg-config --libs poppler-glib cairo 2>/dev/null)
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test
+# The display-independent part of ck-calc, shared by the program and its tests.
+CK_CALC_LOGIC := src/ck-calc/logic/ddnum.c src/ck-calc/logic/formula_eval.c \
+                 src/ck-calc/logic/calc_state.c src/ck-calc/logic/prog_eval.c \
+                 src/ck-calc/logic/history.c
+
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -115,6 +120,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	fi
 	$(BUILD_DIR)/ck-launch-test
 	$(BUILD_DIR)/ck-calc-test
+	$(BUILD_DIR)/ck-calc-dd-test
 	$(BUILD_DIR)/ck-polkit-agent-test
 	$(BUILD_DIR)/ck-view-test
 	$(BUILD_DIR)/ck-pdf-test
@@ -136,10 +142,13 @@ $(BUILD_DIR)/ck-mixer-pulse-test: tests/ck_mixer_pulse_test.c src/ck-mixer/ck-mi
 		src/ck-mixer/ck-mixer-pulse.c \
 		-o $@ $(if $(PULSE_LIBS),$(PULSE_LIBS),-lpulse) -lpthread -lm
 
-$(BUILD_DIR)/ck-calc-test: tests/ck_calc_test.c src/ck-calc/logic/formula_eval.c src/ck-calc/logic/formula_eval.h src/ck-calc/logic/calc_state.c src/ck-calc/logic/calc_state.h src/ck-calc/logic/trig_mode.h
+$(BUILD_DIR)/ck-calc-test: tests/ck_calc_test.c $(CK_CALC_LOGIC) $(wildcard src/ck-calc/logic/*.h)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) tests/ck_calc_test.c src/ck-calc/logic/formula_eval.c \
-		src/ck-calc/logic/calc_state.c -o $@ -lm
+	$(CC) $(CFLAGS) tests/ck_calc_test.c $(CK_CALC_LOGIC) -o $@ -lm
+
+$(BUILD_DIR)/ck-calc-dd-test: tests/ck_calc_dd_test.c tests/ck_calc_dd_vectors.inc src/ck-calc/logic/ddnum.c src/ck-calc/logic/ddnum.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) tests/ck_calc_dd_test.c src/ck-calc/logic/ddnum.c -o $@ -lm
 
 $(BUILD_DIR)/ck-launch-test: tests/ck_launch_test.c src/ck-launch/ck-launch-index.c src/ck-launch/ck-launch-index.h
 	@mkdir -p $(dir $@)
@@ -220,8 +229,20 @@ $(BIN_DIR)/ck-clock: src/ck-clock/ck-clock.c src/ck-clock/ck-clock-time.c src/ck
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/ck-clock/ck-clock.c src/ck-clock/ck-clock-time.c src/ck-clock/ck-clock-calendar.c -o $@ $(CDE_LDFLAGS) -lX11 -lcairo -lXm -lXt -lm
 
 # ck-calc
-$(BIN_DIR)/ck-calc: src/ck-calc/ck-calc.c src/ck-calc/app_state_utils.c src/ck-calc/logic/display_api.c src/ck-calc/logic/formula_eval.c src/ck-calc/logic/calc_state.c src/ck-calc/logic/input_handler.c src/ck-calc/ui/keypad_layout.c src/ck-calc/ui/sci_visuals.c src/ck-calc/ui/key_face.c src/ck-calc/ui/window_metrics.c src/ck-calc/clipboard.c src/ck-calc/ui/menu_handlers.c src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/config_utils.c src/shared/config_utils.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/ck-calc/ck-calc.c src/ck-calc/app_state_utils.c src/ck-calc/logic/display_api.c src/ck-calc/logic/formula_eval.c src/ck-calc/logic/calc_state.c src/ck-calc/logic/input_handler.c src/ck-calc/ui/keypad_layout.c src/ck-calc/ui/sci_visuals.c src/ck-calc/ui/key_face.c src/ck-calc/ui/window_metrics.c src/ck-calc/clipboard.c src/ck-calc/ui/menu_handlers.c src/shared/session_utils.c src/shared/about_dialog.c src/shared/config_utils.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) -lm
+CK_CALC_SRCS := src/ck-calc/ck-calc.c src/ck-calc/app_state_utils.c src/ck-calc/clipboard.c \
+                src/ck-calc/logic/display_api.c src/ck-calc/logic/input_handler.c \
+                src/ck-calc/ui/keypad_layout.c src/ck-calc/ui/sci_visuals.c \
+                src/ck-calc/ui/key_face.c src/ck-calc/ui/window_metrics.c \
+                src/ck-calc/ui/menu_handlers.c \
+                $(CK_CALC_LOGIC) \
+                src/shared/session_utils.c src/shared/about_dialog.c \
+                src/shared/config_utils.c src/shared/cde_palette.c
+CK_CALC_HDRS := $(wildcard src/ck-calc/*.h src/ck-calc/logic/*.h src/ck-calc/ui/*.h) \
+                src/shared/session_utils.h src/shared/about_dialog.h \
+                src/shared/config_utils.h src/shared/cde_palette.h
+
+$(BIN_DIR)/ck-calc: $(CK_CALC_SRCS) $(CK_CALC_HDRS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(CK_CALC_SRCS) -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) -lm
 
 # ck-character-map
 $(BIN_DIR)/ck-character-map: src/ck-character-map/ck-character-map.c src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)

@@ -37,12 +37,16 @@ typedef struct AppState {
 
     char         exec_path[PATH_MAX];
     char         display[MAX_DISPLAY_LEN];
+    DD           shown_value;       /* the value behind the display, at full precision ... */
+    bool         shown_value_valid; /* ... while the display shows a result, not typed digits */
+    DDNotation   notation;          /* how results are written */
+    int          digits;            /* and with how many digits */
 
     CalcState    calc_state;
     FormulaCtx   formula_ctx;
     bool         formula_showing_result;
     char         last_formula[MAX_DISPLAY_LEN]; /* the formula behind the result shown */
-    double       formula_last_result;
+    DD           formula_last_result;
 
     bool         show_thousands;
     char         decimal_char;
@@ -100,7 +104,7 @@ typedef struct AppState {
     CdePalette   palette;
     Boolean      palette_ok;
 
-    double       memory_value;
+    DD           memory_value;
     bool         memory_set;
 } AppState;
 

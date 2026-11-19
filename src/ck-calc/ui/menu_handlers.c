@@ -129,6 +129,18 @@ static void show_about_dialog(AppState *app)
     XtPopup(g_about_shell, XtGrabNone);
 }
 
+void menu_handlers_refresh_display(AppState *app)
+{
+    if (!app) return;
+    if (app->mode != 1) {
+        ck_calc_redisplay(app);
+    } else if (app->formula_showing_result) {
+        ck_calc_set_display_value(app, app->formula_last_result);
+    } else {
+        formula_mode_update_display(app);   /* a formula is shown as typed */
+    }
+}
+
 void menu_handlers_cb_toggle_thousands(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)call_data;
@@ -140,13 +152,7 @@ void menu_handlers_cb_toggle_thousands(Widget w, XtPointer client_data, XtPointe
     if (app->session_data) {
         session_data_set_int(app->session_data, "show_thousands", app->show_thousands ? 1 : 0);
     }
-    if (app->mode != 1) {
-        ck_calc_reformat_display(app);
-    } else if (app->formula_showing_result) {
-        ck_calc_set_display_from_double(app, app->formula_last_result);
-    } else {
-        formula_mode_update_display(app);   /* a formula is shown ungrouped */
-    }
+    menu_handlers_refresh_display(app);
     ck_calc_ensure_keyboard_focus(app);
 }
 

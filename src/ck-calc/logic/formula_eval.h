@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "ddnum.h"
 #include "trig_mode.h"
 
 typedef struct {
@@ -25,9 +26,10 @@ bool formula_wrap(FormulaCtx *ctx, const char *prefix, const char *suffix);
 /* Negate the whole formula as "-(...)"; a formula already of that form is unwrapped. */
 bool formula_toggle_sign(FormulaCtx *ctx);
 
-/* A value in the formula's own notation: 12 significant digits, '.' as the
- * decimal point and an upper-case E before an exponent. */
-void formula_format_value(double value, char *out, size_t out_size);
-bool formula_evaluate(const FormulaCtx *ctx, double *out_value, TrigMode mode);
+/* Evaluate the formula. `ans`, if given, is the value of the constant "ans":
+ * the result of the previous formula, at its full precision. False if the
+ * formula is incomplete or has no value (division by zero, a root of a
+ * negative number, overflow). */
+bool formula_evaluate(const FormulaCtx *ctx, DD *out_value, TrigMode mode, const DD *ans);
 
 #endif /* CK_CALC_FORMULA_EVAL_H */

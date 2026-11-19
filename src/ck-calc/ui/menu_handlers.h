@@ -9,6 +9,10 @@
 extern "C" {
 #endif
 
+/* Write the display again after a setting that affects how numbers are
+ * shown has changed (grouping, notation, digit count). */
+void menu_handlers_refresh_display(AppState *app);
+
 void menu_handlers_cb_toggle_thousands(Widget w, XtPointer client_data, XtPointer call_data);
 void menu_handlers_cb_menu_new(Widget w, XtPointer client_data, XtPointer call_data);
 void menu_handlers_cb_menu_close(Widget w, XtPointer client_data, XtPointer call_data);

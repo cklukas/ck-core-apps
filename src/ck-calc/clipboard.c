@@ -1,5 +1,6 @@
 #include "clipboard.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,11 +49,11 @@ void ck_calc_clipboard_copy(AppState *app)
     }
     /* Copy the value, not the text: of a formula that is its result. A
      * formula that does not evaluate has no value to copy. */
-    double val = 0.0;
+    DD val;
     if (app->mode == 1 && app->formula_showing_result) {
         val = app->formula_last_result;
     } else if (app->mode == 1 && !formula_is_empty(&app->formula_ctx)) {
-        if (!formula_evaluate(&app->formula_ctx, &val, app->trig_mode)) return;
+        if (!formula_evaluate(&app->formula_ctx, &val, app->trig_mode, &app->formula_last_result)) return;
     } else {
         val = ck_calc_current_input(app);
     }
@@ -63,7 +64,8 @@ void ck_calc_clipboard_copy(AppState *app)
     app->copy_flash_id = XtAppAddTimeOut(app->app_context, 500, copy_flash_reset, (XtPointer)app);
 
     char buf[128];
-    snprintf(buf, sizeof(buf), "%.12g", val);
+    /* as shown, but plain: '.' as the decimal point and no grouping */
+    dd_format(val, app->notation, app->digits, buf, sizeof(buf));
 
     Display *dpy = XtDisplay(app->shell);
     if (!dpy || !XtIsRealized(app->shell)) return;
@@ -137,8 +139,10 @@ void ck_calc_clipboard_paste(AppState *app)
             decimal_seen = 1;
             continue;
         }
-        if (c == '+' || c == '-' || (c >= '0' && c <= '9') || c == 'e' || c == 'E') {
+        if (c == '+' || c == '-' || (c >= '0' && c <= '9')) {
             cleaned[pos++] = c;
+        } else if (c == 'e' || c == 'E') {
+            cleaned[pos++] = 'E';
         }
     }
     cleaned[pos] = '\0';
@@ -148,14 +152,20 @@ void ck_calc_clipboard_paste(AppState *app)
         return;
     }
 
-    char *endptr = NULL;
-    double val = strtod(cleaned, &endptr);
-    if (!endptr || endptr == cleaned) {
+    /* a number, with an optional sign; anything after it is ignored */
+    const char *digits = cleaned;
+    bool negative = false;
+    if (*digits == '+' || *digits == '-') {
+        negative = (*digits == '-');
+        digits++;
+    }
+    DD val;
+    if (dd_parse(digits, &val) == 0 || !dd_is_finite(val)) {
         return;
     }
-    /* allow trailing garbage: ignore after parsed number */
+    if (negative) val = dd_neg(val);
 
-    ck_calc_set_display_from_double(app, val);
+    ck_calc_set_display_value(app, val);
     if (app->mode == 1) {
         /* In a formula the pasted number stands like a result: an operator
          * continues from it, a digit replaces it. */

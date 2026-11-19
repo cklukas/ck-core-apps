@@ -144,6 +144,12 @@ void input_handler_handle_toggle_sign(AppState *app)
         return;
     }
 
+    if (app->shown_value_valid) {
+        ck_calc_set_display_value(app, dd_neg(app->shown_value));
+        ck_calc_ensure_keyboard_focus(app);
+        return;
+    }
+
     if (strcmp(app->display, "0") == 0) {
         return;
     }
@@ -177,20 +183,20 @@ void input_handler_handle_percent(AppState *app)
         return;
     }
 
-    double value = calc_state_percent(state, ck_calc_current_input(app));
-    ck_calc_set_display_from_double(app, value);
+    DD value = calc_state_percent(state, ck_calc_current_input(app));
+    ck_calc_set_display_value(app, value);
     state->entering_new = true;
     state->last_op = 0;
     ck_calc_ensure_keyboard_focus(app);
 }
 
-static void apply_pending_operation(AppState *app, CalcState *state, double value)
+static void apply_pending_operation(AppState *app, CalcState *state, DD value)
 {
     if (state->pending_op && state->has_pending_value && !state->entering_new) {
-        double result = 0.0;
+        DD result = dd_from_double(0.0);
         if (calc_state_apply_operation(state, state->pending_op, value, &result)) {
             state->stored_value = result;
-            ck_calc_set_display_from_double(app, result);
+            ck_calc_set_display_value(app, result);
         } else {
             state->error_state = true;
             state->pending_op = 0;
@@ -223,7 +229,7 @@ void input_handler_handle_operator(AppState *app, char op)
     if (state->error_state) {
         ck_calc_reset_state(app);
     }
-    double value = ck_calc_current_input(app);
+    DD value = ck_calc_current_input(app);
     apply_pending_operation(app, state, value);
     state->pending_op = op;
     state->entering_new = true;
@@ -249,7 +255,7 @@ void input_handler_handle_equals(AppState *app)
         return;
     }
     char op = state->pending_op;
-    double rhs = ck_calc_current_input(app);
+    DD rhs = ck_calc_current_input(app);
     if (!op) {
         if (!state->last_op) return;
         op = state->last_op;
@@ -262,7 +268,7 @@ void input_handler_handle_equals(AppState *app)
         state->stored_value = ck_calc_current_input(app);
         state->has_pending_value = true;
     }
-    double result = 0.0;
+    DD result = dd_from_double(0.0);
     if (!calc_state_apply_operation(state, op, rhs, &result)) {
         state->error_state = true;
         state->pending_op = 0;
@@ -273,7 +279,7 @@ void input_handler_handle_equals(AppState *app)
         return;
     }
     state->stored_value = result;
-    ck_calc_set_display_from_double(app, result);
+    ck_calc_set_display_value(app, result);
     state->pending_op = 0;
     state->entering_new = true;
     ck_calc_refresh_indicators(app);

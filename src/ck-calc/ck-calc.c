@@ -214,13 +214,13 @@ static void cycle_trig_mode(AppState *app)
     ck_calc_refresh_indicators(app);
 }
 
-/* A value as an operand that can take any operator after it: a negative
- * one is parenthesized, so that squaring a result of -5 gives (-5)^2. */
-static void format_operand(double value, char *out, size_t out_size)
+/* A value written into a formula at its full precision, as an operand
+ * that can take any operator after it: a negative one is parenthesized. */
+static void format_operand(DD value, char *out, size_t out_size)
 {
-    char num[40];
-    formula_format_value(value, num, sizeof(num));
-    snprintf(out, out_size, value < 0.0 ? "(%s)" : "%s", num);
+    char num[64];
+    dd_format(value, DD_NOTATION_GENERAL, DD_MAX_DIGITS, num, sizeof(num));
+    snprintf(out, out_size, dd_is_negative(value) ? "(%s)" : "%s", num);
 }
 
 static void seed_formula_if_empty(AppState *app)
@@ -231,13 +231,13 @@ static void seed_formula_if_empty(AppState *app)
         formula_mode_seed_with_last_result(app);
         return;
     }
-    char buf[48];
+    char buf[80];
     format_operand(ck_calc_current_input(app), buf, sizeof(buf));
     formula_append_str(&app->formula_ctx, buf);
     app->formula_showing_result = false;
 }
 
-static bool get_current_value(AppState *app, double *out_value)
+static bool get_current_value(AppState *app, DD *out_value)
 {
     if (!app || !out_value) return false;
     if (app->calc_state.error_state) return false;
@@ -248,8 +248,8 @@ static bool get_current_value(AppState *app, double *out_value)
             return true;
         }
         if (!formula_is_empty(&app->formula_ctx)) {
-            double val = 0.0;
-            if (!formula_evaluate(&app->formula_ctx, &val, app->trig_mode)) {
+            DD val;
+            if (!formula_evaluate(&app->formula_ctx, &val, app->trig_mode, &app->formula_last_result)) {
                 return false;
             }
             *out_value = val;
@@ -344,9 +344,9 @@ void ck_calc_cb_insert_random(Widget w, XtPointer client_data, XtPointer call_da
         }
     }
 
-    double value = (double)rand() / (double)RAND_MAX;
     char buf[32];
-    formula_format_value(value, buf, sizeof(buf));
+    dd_format(dd_from_double((double)rand() / ((double)RAND_MAX + 1.0)),
+              DD_NOTATION_GENERAL, 12, buf, sizeof(buf));
     if (!formula_append_str(&app->formula_ctx, buf)) {
         formula_clear(&app->formula_ctx);
         app->last_rand_len = 0;
@@ -445,7 +445,7 @@ void ck_calc_cb_memory_clear(Widget w, XtPointer client_data, XtPointer call_dat
     (void)call_data;
     AppState *app = g_app;
     if (!app) return;
-    app->memory_value = 0.0;
+    app->memory_value = dd_from_double(0.0);
     app->memory_set = false;
     ck_calc_refresh_indicators(app);
     ck_calc_ensure_keyboard_focus(app);
@@ -458,17 +458,17 @@ void ck_calc_cb_memory_add(Widget w, XtPointer client_data, XtPointer call_data)
     (void)call_data;
     AppState *app = g_app;
     if (!app) return;
-    double value = 0.0;
+    DD value;
     if (!get_current_value(app, &value)) {
         formula_clear(&app->formula_ctx);
         set_error(app);
         return;
     }
     if (!app->memory_set) {
-        app->memory_value = 0.0;
+        app->memory_value = dd_from_double(0.0);
         app->memory_set = true;
     }
-    app->memory_value += value;
+    app->memory_value = dd_sum(app->memory_value, value);
     ck_calc_refresh_indicators(app);
     ck_calc_ensure_keyboard_focus(app);
 }
@@ -480,17 +480,17 @@ void ck_calc_cb_memory_subtract(Widget w, XtPointer client_data, XtPointer call_
     (void)call_data;
     AppState *app = g_app;
     if (!app) return;
-    double value = 0.0;
+    DD value;
     if (!get_current_value(app, &value)) {
         formula_clear(&app->formula_ctx);
         set_error(app);
         return;
     }
     if (!app->memory_set) {
-        app->memory_value = 0.0;
+        app->memory_value = dd_from_double(0.0);
         app->memory_set = true;
     }
-    app->memory_value -= value;
+    app->memory_value = dd_sum(app->memory_value, dd_neg(value));
     ck_calc_refresh_indicators(app);
     ck_calc_ensure_keyboard_focus(app);
 }
@@ -502,13 +502,13 @@ void ck_calc_cb_memory_recall(Widget w, XtPointer client_data, XtPointer call_da
     (void)call_data;
     AppState *app = g_app;
     if (!app || !app->memory_set) return;
-    double value = app->memory_value;
+    DD value = app->memory_value;
     if (app->mode == 1) {
-        char buf[48];
+        char buf[80];
         format_operand(value, buf, sizeof(buf));
         append_formula_token(app, buf, False);
     } else {
-        ck_calc_set_display_from_double(app, value);
+        ck_calc_set_display_value(app, value);
         app->calc_state.entering_new = true;
     }
     ck_calc_ensure_keyboard_focus(app);
@@ -639,14 +639,14 @@ static void cb_equals(Widget w, XtPointer client_data, XtPointer call_data)
             ck_calc_ensure_keyboard_focus(app);
             return;
         }
-        double result = 0.0;
-        if (formula_evaluate(&app->formula_ctx, &result, app->trig_mode)) {
+        DD result;
+        if (formula_evaluate(&app->formula_ctx, &result, app->trig_mode, &app->formula_last_result)) {
             /* The display still holds the formula as shown; keep it for the line above the result. */
             memcpy(app->last_formula, app->display, sizeof(app->last_formula));
             formula_clear(&app->formula_ctx);
             app->formula_last_result = result;
             app->formula_showing_result = true;
-            ck_calc_set_display_from_double(app, result);
+            ck_calc_set_display_value(app, result);
         } else {
             formula_clear(&app->formula_ctx);
             set_error(app);
@@ -671,9 +671,18 @@ void formula_mode_update_display(AppState *app)
         return;
     }
 
+    /* A formula longer than the display shows its end, where the typing is. */
     char buf[MAX_DISPLAY_LEN];
+    size_t len = strlen(formula);
+    size_t room = sizeof(buf) - 1;
     size_t pos = 0;
-    for (const char *p = formula; *p && pos + 1 < sizeof(buf); ++p) {
+    const char *p = formula;
+    if (len > room) {
+        p = formula + (len - (room - 3));
+        memcpy(buf, "...", 3);
+        pos = 3;
+    }
+    for (; *p && pos + 1 < sizeof(buf); ++p) {
         char ch = *p;
         if (ch == '.' && app->decimal_char != '.') {
             ch = app->decimal_char;
@@ -696,10 +705,10 @@ void formula_mode_prepare_for_edit(AppState *app)
 void formula_mode_seed_with_last_result(AppState *app)
 {
     if (!app) return;
-    char tmp[64];
-    format_operand(app->formula_last_result, tmp, sizeof(tmp));
+    /* The previous result enters the next formula by name, so that it is
+     * used at its full precision and not as the digits that were shown. */
     formula_clear(&app->formula_ctx);
-    formula_append_str(&app->formula_ctx, tmp);
+    formula_append_str(&app->formula_ctx, "ans");
     app->formula_showing_result = false;
 }
 
@@ -1225,6 +1234,8 @@ int main(int argc, char *argv[])
     ck_calc_init_locale_settings(&app);
     srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
     app.show_thousands = true;
+    app.notation = DD_NOTATION_GENERAL;
+    app.digits = 12;
     app.mode = 0; /* basic by default */
     app.trig_mode = TRIG_MODE_RAD;
     ck_calc_load_view_state(&app);

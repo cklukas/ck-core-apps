@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>sidebar-outline</title>
+  <path d="M1.5 2.5 L14.5 2.5 L14.5 13.5 L1.5 13.5 Z" fill="#f2ede4" stroke="#1e242b" stroke-width="1" stroke-linejoin="miter"/>
+  <rect x="2" y="3" width="4" height="10" fill="#9fcbd9"/>
+  <rect x="6" y="3" width="1" height="10" fill="#1e242b"/>
+  <rect x="3" y="4" width="1" height="1" fill="#1e242b"/>
+  <rect x="4" y="4" width="2" height="1" fill="#4a8fa8"/>
+  <rect x="3" y="7" width="1" height="1" fill="#1e242b"/>
+  <rect x="4" y="7" width="2" height="1" fill="#4a8fa8"/>
+  <rect x="3" y="10" width="1" height="1" fill="#1e242b"/>
+  <rect x="4" y="10" width="2" height="1" fill="#4a8fa8"/>
+  <rect x="8" y="4" width="5" height="1" fill="#a9b3bd"/>
+  <rect x="8" y="6" width="5" height="1" fill="#a9b3bd"/>
+  <rect x="8" y="8" width="5" height="1" fill="#a9b3bd"/>
+  <rect x="8" y="10" width="3" height="1" fill="#a9b3bd"/>
+</svg>

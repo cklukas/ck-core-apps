@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>view-refresh</title>
+  <path d="M11.447 10.893 A4.5 4.5 0 1 1 10.25 4.103" fill="none" stroke="#1e242b" stroke-width="4" stroke-linecap="butt"/>
+  <path d="M11.447 10.893 A4.5 4.5 0 1 1 10.25 4.103" fill="none" stroke="#4a8fa8" stroke-width="2" stroke-linecap="butt"/>
+  <path d="M10.298 9.928 L12.596 11.857" stroke="#1e242b" stroke-width="1" stroke-linecap="butt"/>
+  <path d="M8.75 6.701 L11.75 1.505 L13.541 6.003 Z" fill="#4a8fa8" stroke="#1e242b" stroke-width="1" stroke-linejoin="round"/>
+</svg>

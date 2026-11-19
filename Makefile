@@ -77,7 +77,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-mines \
             $(BIN_DIR)/ck-plasma-1
 
-.PHONY: all clean check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-launch ck-polkit-agent ck-view ck-pdf ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean install-toolbar-icons uninstall-toolbar-icons checkcheck-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-launch ck-polkit-agent ck-view ck-pdf ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -371,3 +371,23 @@ $(BIN_DIR)/ck-plasma-1: src/demos/plasma/ck-plasma-1.c src/demos/plasma/plasma_r
 
 clean:
 	rm -rf $(BUILD_DIR)
+
+# Toolbar icons: programs run from the build tree find data/icons/toolbar
+# directly; an installed program looks in $(PREFIX)/share/ck-core/icons/toolbar.
+PREFIX ?= /usr/local
+TOOLBAR_ICON_SIZES := 16x16 24x24 32x32 48x48
+TOOLBAR_ICON_SRC := data/icons/toolbar
+TOOLBAR_ICON_DEST := $(DESTDIR)$(PREFIX)/share/ck-core/icons/toolbar
+
+install-toolbar-icons:
+	@set -e; for size in $(TOOLBAR_ICON_SIZES); do \
+		install -d "$(TOOLBAR_ICON_DEST)/$$size"; \
+		install -m 644 $(TOOLBAR_ICON_SRC)/$$size/*.png "$(TOOLBAR_ICON_DEST)/$$size/"; \
+	done
+
+uninstall-toolbar-icons:
+	@set -e; for size in $(TOOLBAR_ICON_SIZES); do \
+		for icon in $(TOOLBAR_ICON_SRC)/$$size/*.png; do \
+			$(RM) "$(TOOLBAR_ICON_DEST)/$$size/$$(basename "$$icon")"; \
+		done; \
+	done

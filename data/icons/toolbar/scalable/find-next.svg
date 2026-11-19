@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <title>find-next</title>
+  <g transform="translate(0 24) scale(1 -1)">
+  <path d="M12 5.5 L20.5 17.5 L3.5 17.5 Z" fill="#d99b38" stroke="#1e242b" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M5.9 16.5 L12 7.5" fill="none" stroke="#f0c878" stroke-width="1" stroke-linecap="square"/>
+  </g>
+</svg>

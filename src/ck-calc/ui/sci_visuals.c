@@ -1,4 +1,5 @@
 #include "sci_visuals.h"
+#include "key_face.h"
 
 #include <string.h>
 
@@ -24,9 +25,7 @@ Boolean sci_visuals_is_second_active(const AppState *app)
 static void set_button_label(Widget btn, const char *label)
 {
     if (!btn || !label) return;
-    XmString xms = XmStringCreateLocalized((char *)label);
-    XtVaSetValues(btn, XmNlabelString, xms, NULL);
-    XmStringFree(xms);
+    key_face_set(btn, label);
 }
 
 void sci_visuals_register_button(AppState *app, const char *name, Widget button)

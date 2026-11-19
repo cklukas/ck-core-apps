@@ -58,6 +58,7 @@
 #include "clipboard.h"
 #include "ui/keypad_layout.h"
 #include "ui/sci_visuals.h"
+#include "ui/key_face.h"
 #include "ui/menu_handlers.h"
 #include "ui/window_metrics.h"
 #include "logic/formula_mode.h"
@@ -1316,6 +1317,7 @@ int main(int argc, char *argv[])
 
     XtAppMainLoop(app.app_context);
 
+    key_face_cleanup();
     ck_calc_cleanup_scientific_font(&app);
     session_data_free(app.session_data);
     return 0;

@@ -2,6 +2,15 @@
 
 ## 2026-11-19
 
+- Give the `ck-calc` keys mathematical faces (`src/ck-calc/ui/key_face.c`,
+  `src/ck-calc/ui/keypad_layout.c`, `docs/tools/ck-calc.md`, `Makefile`):
+  - The CDE interface font is a Latin-1 bitmap font without a radical, pi, a
+    true minus or raised letters, so faces such as x², ʸ√x, log₁₀, π and
+    sin⁻¹ are composed at run time from that font, its next smaller size and
+    the Adobe Symbol font, with the radical and its bar drawn as lines.
+    Without those fonts the keys keep their text names.
+  - The function keys really use a smaller size now: the old code asked the
+    server for a size by name and got the same bitmap font rescaled.
 - Rework the `ck-calc` window (`src/ck-calc/`, `docs/tools/ck-calc.md`):
   - The display is a sunken field with two lines: the value below, and above
     it the pending Basic-mode operation (`200 *`) or the evaluated formula

@@ -13,6 +13,7 @@
 
 #include "../../shared/cde_palette.h"
 #include "sci_visuals.h"
+#include "key_face.h"
 #include "../logic/display_api.h"
 
 static const char *SCI_LABELS[5][6] = {
@@ -58,87 +59,16 @@ static Widget create_key_button(Widget parent, const char *name, const char *lab
 
     Widget btn = XmCreatePushButton(parent, (char *)name, args, n);
     XmString xms = XmStringCreateLocalized((char *)label);
-    XtVaSetValues(btn, XmNlabelString, xms, NULL);
+    /* The label is kept for the face pass at the end of ck_calc_rebuild_keypad(). */
+    XtVaSetValues(btn, XmNlabelString, xms, XmNuserData, (XtPointer)label, NULL);
     XmStringFree(xms);
     XtManageChild(btn);
     if (cb) XtAddCallback(btn, XmNactivateCallback, cb, data);
     return btn;
 }
 
-static bool build_smaller_xlfd(const char *base,
-                                int pixel_step,
-                                int point_step,
-                                char *out,
-                                size_t out_size)
-{
-    if (!base || !out || out_size == 0) return false;
-    const size_t MAX_TOKENS = 64;
-    char *tokens[MAX_TOKENS];
-    size_t count = 0;
-    const char *cur = base;
-    bool success = true;
-    while (*cur && count < MAX_TOKENS) {
-        if (*cur == '-') {
-            char *seg = strdup("");
-            if (!seg) { success = false; break; }
-            tokens[count++] = seg;
-            cur++;
-            continue;
-        }
-        const char *start = cur;
-        while (*cur && *cur != '-') cur++;
-        size_t len = cur - start;
-        char *seg = malloc(len + 1);
-        if (!seg) { success = false; break; }
-        memcpy(seg, start, len);
-        seg[len] = '\0';
-        tokens[count++] = seg;
-        if (*cur == '-') cur++;
-    }
-    if (!success) {
-        for (size_t i = 0; i < count; ++i) free(tokens[i]);
-        return false;
-    }
-    if (count <= 8) {
-        for (size_t i = 0; i < count; ++i) free(tokens[i]);
-        return false;
-    }
-    int pixel = atoi(tokens[7]);
-    int point = atoi(tokens[8]);
-    int new_pixel = pixel - pixel_step;
-    int new_point = point - point_step;
-    if (new_pixel < 1) new_pixel = 1;
-    if (new_point < 1) new_point = 1;
-    char buffer[32];
-    snprintf(buffer, sizeof(buffer), "%d", new_pixel);
-    free(tokens[7]);
-    tokens[7] = strdup(buffer);
-    snprintf(buffer, sizeof(buffer), "%d", new_point);
-    free(tokens[8]);
-    tokens[8] = strdup(buffer);
-    size_t pos = 0;
-    char *ptr = out;
-    for (size_t i = 0; i < count; ++i) {
-        if (pos + 1 >= out_size) {
-            for (size_t j = 0; j < count; ++j) free(tokens[j]);
-            return false;
-        }
-        ptr[pos++] = '-';
-        size_t len = strlen(tokens[i]);
-        if (pos + len >= out_size) {
-            for (size_t j = 0; j < count; ++j) free(tokens[j]);
-            return false;
-        }
-        memcpy(ptr + pos, tokens[i], len);
-        pos += len;
-    }
-    ptr[pos] = '\0';
-    for (size_t i = 0; i < count; ++i) {
-        free(tokens[i]);
-    }
-    return true;
-}
-
+/* The function keys carry longer labels than the number pad, so they are
+ * set in the next smaller size of the same font, if the server has one. */
 static void ensure_scientific_font(AppState *app)
 {
     if (!app || app->sci_font_list) return;
@@ -148,13 +78,11 @@ static void ensure_scientific_font(AppState *app)
     XmFontList font_list = NULL;
     XtVaGetValues(ref, XmNfontList, &font_list, NULL);
     if (!font_list) return;
-
     Display *dpy = app->shell ? XtDisplay(app->shell) : NULL;
     if (!dpy) return;
 
     XmFontContext ctx = NULL;
     if (!XmFontListInitFontContext(&ctx, font_list)) return;
-
     XmStringCharSet charset = NULL;
     XFontStruct *font = NULL;
     char base_font[512] = {0};
@@ -168,36 +96,27 @@ static void ensure_scientific_font(AppState *app)
             }
         }
     }
+    if (charset) XtFree(charset);
     XmFontListFreeFontContext(ctx);
+    if (base_font[0] != '-') return;
 
-    if (!base_font[0]) return;
+    /* the pixel size is the seventh field of the name */
+    const char *p = base_font;
+    for (int dashes = 0; *p && dashes < 7; ) {
+        if (*p++ == '-') dashes++;
+    }
+    int pixel = atoi(p);
+    if (pixel < 10) return;
 
-    const struct {
-        int pixel_step;
-        int point_step;
-    } adjustments[] = {
-        { 2, 20 },
-        { 1, 10 },
-        { 1, 1 }
-    };
-
-    char smaller[512];
-    for (size_t i = 0; i < sizeof(adjustments)/sizeof(adjustments[0]); ++i) {
-        if (!build_smaller_xlfd(base_font, adjustments[i].pixel_step, adjustments[i].point_step,
-                                smaller, sizeof(smaller))) {
-            continue;
-        }
-        XFontStruct *font_struct = XLoadQueryFont(dpy, smaller);
-        if (!font_struct) continue;
-        XmFontList new_list = XmFontListCreate(font_struct, XmSTRING_DEFAULT_CHARSET);
-        if (!new_list) {
-            XFreeFont(dpy, font_struct);
-            continue;
-        }
-        app->sci_font_list = new_list;
-        app->sci_font_struct = font_struct;
+    XFontStruct *font_struct = key_face_load_family_size(dpy, base_font, pixel - 2, pixel * 2 / 3);
+    if (!font_struct) return;
+    XmFontList new_list = XmFontListCreate(font_struct, XmSTRING_DEFAULT_CHARSET);
+    if (!new_list) {
+        XFreeFont(dpy, font_struct);
         return;
     }
+    app->sci_font_list = new_list;
+    app->sci_font_struct = font_struct;
 }
 
 static void apply_scientific_button_font(AppState *app, Widget button)
@@ -383,7 +302,14 @@ void ck_calc_rebuild_keypad(AppState *app)
     if (sci_extra_height == 0 && app->btn_back) {
         Dimension back_h = 0;
         XtVaGetValues(app->btn_back, XmNheight, &back_h, NULL);
-        if (back_h > 0) {
+        if (back_h <= 1) {
+            /* Before the window is realized a key has no size yet; ask what it wants. */
+            XtWidgetGeometry preferred;
+            memset(&preferred, 0, sizeof(preferred));
+            XtQueryGeometry(app->btn_back, NULL, &preferred);
+            back_h = preferred.height;
+        }
+        if (back_h > 1) {
             sci_extra_height = back_h;
             ensure_scientific_font(app);
             flush_scientific_extra_buttons(app, sci_extra_buttons, &sci_extra_count, sci_extra_height);
@@ -524,6 +450,20 @@ void ck_calc_rebuild_keypad(AppState *app)
             if (first_col[i]) {
                 XtVaSetValues(first_col[i], XmNleftOffset, 12, NULL);
             }
+        }
+    }
+
+    /* Now that every key has its final colors, give those that have one
+     * their mathematical face. */
+    WidgetList keys = NULL;
+    Cardinal key_count = 0;
+    XtVaGetValues(keypad, XmNchildren, &keys, XmNnumChildren, &key_count, NULL);
+    for (Cardinal i = 0; i < key_count; ++i) {
+        XtPointer label = NULL;
+        XtVaGetValues(keys[i], XmNuserData, &label, NULL);
+        if (label) {
+            key_face_set(keys[i], (const char *)label);
+            XtVaSetValues(keys[i], XmNuserData, NULL, NULL);   /* the label may not outlive this call */
         }
     }
 

@@ -22,6 +22,7 @@ Switch modes from **View → Basic** or **View → Scientific**:
 - **Palette integration:** Operator buttons (`/`, `*`, `-`, `+`, `=`) and top utility keys (`<`, `AC`, `%`) read the active CDE `ColorObj` color sets (`src/shared/cde_palette.c`) so keypad contrast tracks the current CDE Style Manager palette.
 - **Thousands separators:** Toggle **View → Show thousands separators** to group integer digits according to the active locale.
 - **Display:** A sunken field with two lines. The lower line is the value or the formula being typed. The upper line shows what led to it: the first operand and the pending operator in Basic mode (`200 *`), or the evaluated formula in Scientific mode (`2+3 =`). An `M` at its left edge means a value is stored in memory.
+- **Key faces:** Keys carry mathematical notation rather than typed-out names: `×`, `÷`, `−`, `±`, a raised exponent (x², xʸ, eˣ, 10ˣ), a radical with its bar (√x, ³√x, ʸ√x), a lowered base (log₁₀), `π`, and `sin⁻¹` for the inverse functions. The faces are composed from the desktop's own interface font, the next smaller size of it, and the Adobe Symbol font, all bitmap fonts of the `xfonts-100dpi` kind that CDE already uses; the radical is drawn. Where one of these fonts is missing, the keys show plain text names instead (`sqrt`, `x^2`, `*`). The function keys are set one size smaller than the number pad. The display and the formula line always use plain text (`sqrt(9)/3`).
 - **Angle units (Scientific mode):** The angle key in the bottom row is labeled with the active unit (`Rad`, `Deg`, `Grad`, or `Turn`) and steps to the next one.
 - **`2nd` functions (Scientific mode):** Press the `2nd` key to switch the trigonometric keys to their inverses (`asin`, `acos`, `atan`, `asinh`, `acosh`, `atanh`), `10^x` to `2^x` and `log10` to `log2`. All other keys keep their function. `2nd` stays down, shown as a pressed key, until one of these keys has been used or it is pressed again.
 
@@ -64,7 +65,7 @@ After a result, an operator key continues from that result, while a digit, const
 - **Operators:** `+`, `-`, `*`, `/`, `%` (and keypad equivalents).
 - **Decimal separator:** Locale decimal character (`.` or `,`) and `KP_Decimal`.
 - **Evaluate:** `=`, `Return`, or `KP_Enter`.
-- **Backspace:** `BackSpace`, `Delete`, or `KP_Delete` (`Bksp`).
+- **Backspace:** `BackSpace`, `Delete`, or `KP_Delete` (the `←` key).
 - **All Clear (`AC`):** `A`, `C` (case-insensitive) or `Escape`.
 - **Scientific mode:** `(`, `)`, `^` (power) and `!` (factorial).
 

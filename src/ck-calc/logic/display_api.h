@@ -12,6 +12,9 @@ extern "C" {
 typedef struct AppState AppState;
 
 void ck_calc_set_display(AppState *app, const char *text);
+/* Show a formula being edited, with the caret at `cursor`. */
+void ck_calc_set_display_formula(AppState *app, const char *text, size_t cursor);
+
 /* Show a result. The display gets it in the chosen notation; the value
  * itself is kept, so that the next operation works on it at full precision
  * and not on its rounded digits. */

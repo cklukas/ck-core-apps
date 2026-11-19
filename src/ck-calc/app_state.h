@@ -21,7 +21,7 @@
 #define PATH_MAX 4096
 #endif
 
-#define MAX_DISPLAY_LEN 64
+#define MAX_DISPLAY_LEN 520   /* a whole formula fits; the display scrolls */
 
 typedef struct AppState {
     XtAppContext app_context;
@@ -31,15 +31,18 @@ typedef struct AppState {
     Widget       content_form;
     Widget       key_focus_proxy;
     Widget       display_frame;   /* sunken field holding the three labels below */
-    Widget       status_label;    /* indicators, e.g. "M" while a value is stored */
-    Widget       info_label;      /* what led to the value shown: "200 +" or "2+3 =" */
-    Widget       display_label;
+    Widget       display_label;   /* the drawn display: indicators, info and value */
     Widget       display_menu;
     Widget       keypad;
     SessionData *session_data;
 
     char         exec_path[PATH_MAX];
     char         display[MAX_DISPLAY_LEN];
+    int          display_cursor;    /* where the caret stands in `display`, or -1 for none */
+    int          display_scroll;    /* pixels of the text hidden to the left */
+    char         status_text[8];    /* indicators: "M" while a value is stored */
+    char         info_text[MAX_DISPLAY_LEN + 16]; /* what led to the value: "200 +", "2+3 =" */
+    char         notice_text[16];   /* shown in place of the display for a moment */
     DD           shown_value;       /* the value behind the display, at full precision ... */
     bool         shown_value_valid; /* ... while the display shows a result, not typed digits */
     DDNotation   notation;          /* how results are written */
@@ -120,6 +123,10 @@ typedef struct AppState {
     Widget       btn_prog_base[4];    /* HEX, DEC, OCT, BIN */
     Widget       btn_prog_word;
     Widget       btn_prog_sign;
+
+    /* Values stored under a name */
+    ConstantTable constants;
+    Widget       constants_menu;
 
     /* History tape */
     History      history;

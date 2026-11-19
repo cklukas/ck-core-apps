@@ -2,6 +2,18 @@
 
 ## 2026-11-19
 
+- Make `ck-calc` formulas editable and its display mathematical
+  (`src/ck-calc/`, `tests/ck_calc_test.c`, `docs/tools/ck-calc.md`):
+  - The display is drawn by the calculator itself (`ui/display_canvas.c`):
+    both lines in the notation of the keys (×, ÷, −, π, √, raised
+    exponents), a caret, and scrolling of long formulas.
+  - Scientific formulas are edited at a cursor (`Left`, `Right`, `Home`,
+    `End`, `Delete`, a click), and function names, constants and stored
+    values can be typed. `Escape` clears; `A` and `C` clear in Basic mode
+    only.
+  - Memory keys in Basic mode, in a row of their own.
+  - **Constants** menu: store the displayed value under a name, use it in
+    formulas like `pi`, kept across sessions in `ck-calc.constants`.
 - Extend `ck-calc` into a workstation calculator (`src/ck-calc/`,
   `tests/ck_calc_test.c`, `tests/ck_calc_dd_test.c`, `docs/tools/ck-calc.md`,
   `Makefile`):

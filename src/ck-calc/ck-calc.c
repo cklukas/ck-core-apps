@@ -61,6 +61,8 @@
 #include "ui/key_face.h"
 #include "ui/prog_mode.h"
 #include "ui/history_panel.h"
+#include "ui/display_canvas.h"
+#include "ui/constants_menu.h"
 #include "ui/menu_handlers.h"
 #include "ui/window_metrics.h"
 #include "logic/formula_mode.h"
@@ -239,7 +241,7 @@ static void seed_formula_if_empty(AppState *app)
     app->formula_showing_result = false;
 }
 
-static bool get_current_value(AppState *app, DD *out_value)
+bool ck_calc_current_value(AppState *app, DD *out_value)
 {
     if (!app || !out_value) return false;
     if (app->calc_state.error_state) return false;
@@ -257,7 +259,7 @@ static bool get_current_value(AppState *app, DD *out_value)
         }
         if (!formula_is_empty(&app->formula_ctx)) {
             DD val;
-            if (!formula_evaluate(&app->formula_ctx, &val, app->trig_mode, &app->formula_last_result)) {
+            if (!formula_evaluate(&app->formula_ctx, &val, app->trig_mode, &app->formula_last_result, &app->constants)) {
                 return false;
             }
             *out_value = val;
@@ -285,7 +287,7 @@ static bool append_formula_token(AppState *app, const char *text, Boolean contin
     } else {
         formula_mode_prepare_for_edit(app);
     }
-    if (!formula_append_str(&app->formula_ctx, text)) {
+    if (!formula_insert_str(&app->formula_ctx, text)) {
         formula_clear(&app->formula_ctx);
         set_error(app);
         return false;
@@ -346,6 +348,23 @@ void ck_calc_use_value(AppState *app, DD value)
     app->calc_state.entering_new = false;
 }
 
+void ck_calc_insert_name(AppState *app, const char *name)
+{
+    if (!app || !name) return;
+    (void)append_formula_token(app, name, False);
+}
+
+void ck_calc_display_clicked(AppState *app, int index)
+{
+    /* a click into a formula being typed puts the cursor there */
+    if (!app || app->mode != 1 || index < 0) return;
+    if (app->calc_state.error_state || app->formula_showing_result) return;
+    if (formula_is_empty(&app->formula_ctx)) return;
+    formula_set_cursor(&app->formula_ctx, (size_t)index);
+    formula_mode_update_display(app);
+    ck_calc_ensure_keyboard_focus(app);
+}
+
 void ck_calc_cb_append_str(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w;
@@ -391,22 +410,19 @@ void ck_calc_cb_insert_random(Widget w, XtPointer client_data, XtPointer call_da
     }
     formula_mode_prepare_for_edit(app);
 
-    const char *formula = formula_text(&app->formula_ctx);
-    size_t len = formula ? strlen(formula) : 0;
-    if (app->last_rand_len > 0 && len >= app->last_rand_len && formula) {
-        if (strcmp(formula + len - app->last_rand_len, app->last_rand_token) == 0) {
-            if (app->formula_ctx.len >= app->last_rand_len) {
-                app->formula_ctx.len -= app->last_rand_len;
-                app->formula_ctx.buffer[app->formula_ctx.len] = '\0';
-            }
-        }
+    /* Pressing it again replaces the number it has just given. */
+    FormulaCtx *ctx = &app->formula_ctx;
+    if (app->last_rand_len > 0 && formula_cursor(ctx) >= app->last_rand_len &&
+        strncmp(formula_text(ctx) + formula_cursor(ctx) - app->last_rand_len,
+                app->last_rand_token, app->last_rand_len) == 0) {
+        for (size_t i = 0; i < app->last_rand_len; ++i) formula_backspace(ctx);
     }
 
     char buf[32];
     dd_format(dd_from_double((double)rand() / ((double)RAND_MAX + 1.0)),
               DD_NOTATION_GENERAL, 12, buf, sizeof(buf));
-    if (!formula_append_str(&app->formula_ctx, buf)) {
-        formula_clear(&app->formula_ctx);
+    if (!formula_insert_str(ctx, buf)) {
+        formula_clear(ctx);
         app->last_rand_len = 0;
         app->last_rand_token[0] = '\0';
         set_error(app);
@@ -496,6 +512,16 @@ void ck_calc_cb_unary_math(Widget w, XtPointer client_data, XtPointer call_data)
     }
 }
 
+/* In the Basic mode a memory key ends the number being typed, as on a desk
+ * calculator: it stays on the display as a value, and the next digit starts
+ * a new number instead of extending it. */
+static void memory_key_ends_entry(AppState *app, DD value)
+{
+    if (app->mode == 0 && !app->shown_value_valid) {
+        ck_calc_set_display_value(app, value);
+    }
+}
+
 void ck_calc_cb_memory_clear(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w;
@@ -517,7 +543,7 @@ void ck_calc_cb_memory_add(Widget w, XtPointer client_data, XtPointer call_data)
     AppState *app = g_app;
     if (!app) return;
     DD value;
-    if (!get_current_value(app, &value)) {
+    if (!ck_calc_current_value(app, &value)) {
         formula_clear(&app->formula_ctx);
         set_error(app);
         return;
@@ -527,6 +553,7 @@ void ck_calc_cb_memory_add(Widget w, XtPointer client_data, XtPointer call_data)
         app->memory_set = true;
     }
     app->memory_value = dd_sum(app->memory_value, value);
+    memory_key_ends_entry(app, value);
     ck_calc_refresh_indicators(app);
     ck_calc_ensure_keyboard_focus(app);
 }
@@ -539,7 +566,7 @@ void ck_calc_cb_memory_subtract(Widget w, XtPointer client_data, XtPointer call_
     AppState *app = g_app;
     if (!app) return;
     DD value;
-    if (!get_current_value(app, &value)) {
+    if (!ck_calc_current_value(app, &value)) {
         formula_clear(&app->formula_ctx);
         set_error(app);
         return;
@@ -549,6 +576,7 @@ void ck_calc_cb_memory_subtract(Widget w, XtPointer client_data, XtPointer call_
         app->memory_set = true;
     }
     app->memory_value = dd_sum(app->memory_value, dd_neg(value));
+    memory_key_ends_entry(app, value);
     ck_calc_refresh_indicators(app);
     ck_calc_ensure_keyboard_focus(app);
 }
@@ -726,7 +754,7 @@ static void cb_equals(Widget w, XtPointer client_data, XtPointer call_data)
             return;
         }
         DD result;
-        if (formula_evaluate(&app->formula_ctx, &result, app->trig_mode, &app->formula_last_result)) {
+        if (formula_evaluate(&app->formula_ctx, &result, app->trig_mode, &app->formula_last_result, &app->constants)) {
             /* The display still holds the formula as shown; keep it for the line above the result. */
             memcpy(app->last_formula, app->display, sizeof(app->last_formula));
             formula_clear(&app->formula_ctx);
@@ -758,26 +786,13 @@ void formula_mode_update_display(AppState *app)
         return;
     }
 
-    /* A formula longer than the display shows its end, where the typing is. */
     char buf[MAX_DISPLAY_LEN];
-    size_t len = strlen(formula);
-    size_t room = sizeof(buf) - 1;
     size_t pos = 0;
-    const char *p = formula;
-    if (len > room) {
-        p = formula + (len - (room - 3));
-        memcpy(buf, "...", 3);
-        pos = 3;
-    }
-    for (; *p && pos + 1 < sizeof(buf); ++p) {
-        char ch = *p;
-        if (ch == '.' && app->decimal_char != '.') {
-            ch = app->decimal_char;
-        }
-        buf[pos++] = ch;
+    for (const char *p = formula; *p && pos + 1 < sizeof(buf); ++p) {
+        buf[pos++] = (*p == '.' && app->decimal_char != '.') ? app->decimal_char : *p;
     }
     buf[pos] = '\0';
-    ck_calc_set_display(app, buf);
+    ck_calc_set_display_formula(app, buf, formula_cursor(&app->formula_ctx));
 }
 
 void formula_mode_prepare_for_edit(AppState *app)
@@ -938,6 +953,45 @@ static void key_press_handler(Widget w, XtPointer client_data, XEvent *event, Bo
 
     if (event->xkey.state & ControlMask) {
         return;   /* Ctrl+C, Ctrl+V, Ctrl+N are menu accelerators, not keys of the pad */
+    }
+
+    if (app->mode == 1) {
+        FormulaCtx *ctx = &app->formula_ctx;
+        Boolean editing = !app->calc_state.error_state && !app->formula_showing_result;
+        switch (sym) {
+            case XK_Left:
+                if (editing && formula_cursor_left(ctx)) formula_mode_update_display(app);
+                return;
+            case XK_Right:
+                if (editing && formula_cursor_right(ctx)) formula_mode_update_display(app);
+                return;
+            case XK_Home:
+                if (editing) { formula_cursor_home(ctx); formula_mode_update_display(app); }
+                return;
+            case XK_End:
+                if (editing) { formula_cursor_end(ctx); formula_mode_update_display(app); }
+                return;
+            case XK_Delete:
+                if (editing && formula_delete(ctx)) formula_mode_update_display(app);
+                return;
+            case XK_Escape:
+                activate_button(app->btn_ac, event);
+                return;
+            default:
+                break;
+        }
+        /* Letters spell the names of functions, constants and stored values;
+         * a capital E is the exponent marker of a number. */
+        if (sym >= XK_a && sym <= XK_z) {
+            char name[2] = { (char)('a' + (sym - XK_a)), '\0' };
+            ck_calc_insert_name(app, name);
+            return;
+        }
+        if (sym == XK_E) {
+            ck_calc_cb_exponent(NULL, NULL, NULL);
+            return;
+        }
+        if (sym >= XK_A && sym <= XK_Z) return;
     }
 
     if (app->mode == 2) {
@@ -1125,7 +1179,7 @@ static void build_ui(AppState *app)
         XmNsubMenuId, window_pane,
         NULL
     );
-    (void)window_cascade;
+    
 
     Widget new_item = XtVaCreateManagedWidget(
         "newItem",
@@ -1317,6 +1371,8 @@ static void build_ui(AppState *app)
     );
     XtAddCallback(history_toggle, XmNvalueChangedCallback, menu_handlers_cb_toggle_history, (XtPointer)app);
 
+    constants_menu_create(app, menubar);
+
     /* Help menu */
     Widget help_pane = XmCreatePulldownMenu(menubar, "helpMenu", NULL, 0);
     Widget help_cascade = XtVaCreateManagedWidget(
@@ -1355,62 +1411,9 @@ static void build_ui(AppState *app)
         NULL
     );
     app->display_frame = display_frame;
-    Widget display_form = XtVaCreateManagedWidget(
-        "displayForm",
-        xmFormWidgetClass, display_frame,
-        XmNmarginWidth,  0,
-        XmNmarginHeight, 0,
-        NULL
-    );
-    XmString blank = XmStringCreateLocalized(" ");
-    app->status_label = XtVaCreateManagedWidget(
-        "statusLabel",
-        xmLabelWidgetClass, display_form,
-        XmNlabelString,    blank,
-        XmNalignment,      XmALIGNMENT_BEGINNING,
-        XmNrecomputeSize,  False,
-        XmNwidth,          36,
-        XmNmarginHeight,   2,
-        XmNmarginWidth,    6,
-        XmNtopAttachment,  XmATTACH_FORM,
-        XmNleftAttachment, XmATTACH_FORM,
-        NULL
-    );
-    app->info_label = XtVaCreateManagedWidget(
-        "infoLabel",
-        xmLabelWidgetClass, display_form,
-        XmNlabelString,     blank,
-        XmNalignment,       XmALIGNMENT_END,
-        XmNrecomputeSize,   False,
-        XmNmarginHeight,    2,
-        XmNmarginWidth,     6,
-        XmNtopAttachment,   XmATTACH_FORM,
-        XmNleftAttachment,  XmATTACH_WIDGET,
-        XmNleftWidget,      app->status_label,
-        XmNrightAttachment, XmATTACH_FORM,
-        NULL
-    );
-    XmStringFree(blank);
-    Widget display_label = XtVaCreateManagedWidget(
-        "displayLabel",
-        xmLabelWidgetClass, display_form,
-        XmNalignment,        XmALIGNMENT_END,
-        XmNrecomputeSize,    False,
-        XmNtopAttachment,    XmATTACH_WIDGET,
-        XmNtopWidget,        app->info_label,
-        XmNleftAttachment,   XmATTACH_FORM,
-        XmNrightAttachment,  XmATTACH_FORM,
-        XmNbottomAttachment, XmATTACH_FORM,
-        XmNheight,           30,
-        XmNmarginHeight,     4,
-        XmNmarginWidth,      6,
-        NULL
-    );
-    app->display_label = display_label;
-    ck_calc_set_display(app, app->display);
-    XtSetSensitive(display_label, True);
+    Widget display_label = display_canvas_create(app, display_frame, window_cascade);
+    app->display_cursor = -1;
     XtAddEventHandler(display_label, ButtonPressMask, True, display_button_handler, (XtPointer)app);
-    XtAddEventHandler(app->info_label, ButtonPressMask, True, display_button_handler, (XtPointer)app);
 
     prog_mode_create_panel(app, content_form, display_frame);
     history_panel_create(app, main_form, menubar);
@@ -1458,6 +1461,7 @@ int main(int argc, char *argv[])
     app.prog.is_signed = true;
     app.prog.base = 10;
     history_init(&app.history);
+    constants_menu_load(&app);
     app.mode = 0; /* basic by default */
     app.trig_mode = TRIG_MODE_RAD;
     ck_calc_load_view_state(&app);

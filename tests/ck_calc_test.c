@@ -5,6 +5,8 @@
  */
 
 #include "../src/ck-calc/logic/calc_state.h"
+#include "../src/ck-calc/logic/constants.h"
+#include "../src/ck-calc/logic/display_markup.h"
 #include "../src/ck-calc/logic/formula_eval.h"
 #include "../src/ck-calc/logic/history.h"
 #include "../src/ck-calc/logic/prog_eval.h"
@@ -41,7 +43,7 @@ static bool eval(const char *text, TrigMode mode, DD *out)
     FormulaCtx ctx;
     formula_init(&ctx);
     if (!formula_append_str(&ctx, text)) return false;
-    return formula_evaluate(&ctx, out, mode, NULL);
+    return formula_evaluate(&ctx, out, mode, NULL, NULL);
 }
 
 /* A formula's value, written with 20 significant digits, is the text expected. */
@@ -164,17 +166,17 @@ static void test_numbers_and_constants(void)
     DD ans = num("-5"), value;
     formula_init(&ctx);
     formula_append_str(&ctx, "ans^2+1");
-    CHECK(formula_evaluate(&ctx, &value, TRIG_MODE_RAD, &ans));
+    CHECK(formula_evaluate(&ctx, &value, TRIG_MODE_RAD, &ans, NULL));
     CHECK(dd_compare(value, num("26")) == 0);     /* (-5)^2, not -(5^2) */
     formula_clear(&ctx);
     formula_append_str(&ctx, "2ans");
-    CHECK(formula_evaluate(&ctx, &value, TRIG_MODE_RAD, &ans));
+    CHECK(formula_evaluate(&ctx, &value, TRIG_MODE_RAD, &ans, NULL));
     CHECK(dd_compare(value, num("-10")) == 0);
     /* the previous result is used at full precision, not as displayed */
     ans = dd_div(num("1"), num("3"));
     formula_clear(&ctx);
     formula_append_str(&ctx, "ans*3");
-    CHECK(formula_evaluate(&ctx, &value, TRIG_MODE_RAD, &ans));
+    CHECK(formula_evaluate(&ctx, &value, TRIG_MODE_RAD, &ans, NULL));
     CHECK(dd_compare(value, num("1")) == 0);
 }
 
@@ -262,7 +264,7 @@ static void test_formula_editing(void)
     formula_append_str(&ctx, "2+3");
     CHECK(formula_wrap(&ctx, "1/(", ")"));
     CHECK(strcmp(formula_text(&ctx), "1/(2+3)") == 0);
-    CHECK(formula_evaluate(&ctx, &value, TRIG_MODE_RAD, NULL) && dd_compare(value, num("0.2")) == 0);
+    CHECK(formula_evaluate(&ctx, &value, TRIG_MODE_RAD, NULL, NULL) && dd_compare(value, num("0.2")) == 0);
 
     formula_clear(&ctx);
     formula_append_str(&ctx, "2+3");
@@ -286,6 +288,189 @@ static void test_formula_editing(void)
     size_t full = ctx.len;
     CHECK(!formula_wrap(&ctx, "1/(", ")"));
     CHECK(ctx.len == full);
+}
+
+static void test_formula_cursor(void)
+{
+    FormulaCtx ctx;
+    formula_init(&ctx);
+
+    /* typing goes where the cursor is */
+    formula_insert_str(&ctx, "2+4");
+    CHECK(formula_cursor(&ctx) == 3);
+    CHECK(formula_cursor_left(&ctx));
+    formula_insert_char(&ctx, '3');
+    CHECK(strcmp(formula_text(&ctx), "2+34") == 0 && formula_cursor(&ctx) == 3);
+    CHECK(formula_backspace(&ctx));
+    CHECK(strcmp(formula_text(&ctx), "2+4") == 0 && formula_cursor(&ctx) == 2);
+    CHECK(formula_delete(&ctx));
+    CHECK(strcmp(formula_text(&ctx), "2+") == 0 && formula_cursor(&ctx) == 2);
+    CHECK(!formula_delete(&ctx));
+    CHECK(!formula_cursor_right(&ctx));
+    formula_cursor_home(&ctx);
+    CHECK(!formula_backspace(&ctx) && !formula_cursor_left(&ctx));
+    formula_insert_str(&ctx, "1");
+    CHECK(strcmp(formula_text(&ctx), "12+") == 0 && formula_cursor(&ctx) == 1);
+    formula_cursor_end(&ctx);
+    CHECK(formula_cursor(&ctx) == 3);
+
+    /* a function with its parenthesis, "ans" and "pi" are one unit each */
+    formula_clear(&ctx);
+    formula_insert_str(&ctx, "2sin(pi)+ans");
+    CHECK(formula_cursor_left(&ctx) && formula_cursor(&ctx) == 9);    /* over "ans" */
+    CHECK(formula_cursor_left(&ctx) && formula_cursor(&ctx) == 8);    /* over "+" */
+    CHECK(formula_cursor_left(&ctx) && formula_cursor(&ctx) == 7);    /* over ")" */
+    CHECK(formula_cursor_left(&ctx) && formula_cursor(&ctx) == 5);    /* over "pi" */
+    CHECK(formula_cursor_left(&ctx) && formula_cursor(&ctx) == 1);    /* over "sin(" */
+    CHECK(formula_cursor_left(&ctx) && formula_cursor(&ctx) == 0);    /* over "2" */
+    CHECK(formula_cursor_right(&ctx) && formula_cursor(&ctx) == 1);
+    CHECK(formula_cursor_right(&ctx) && formula_cursor(&ctx) == 5);
+    CHECK(formula_cursor_right(&ctx) && formula_cursor(&ctx) == 7);
+    CHECK(formula_backspace(&ctx));                                    /* removes "pi" */
+    CHECK(strcmp(formula_text(&ctx), "2sin()+ans") == 0);
+    CHECK(formula_backspace(&ctx));                                    /* removes "sin(" */
+    CHECK(strcmp(formula_text(&ctx), "2)+ans") == 0 && formula_cursor(&ctx) == 1);
+    formula_cursor_end(&ctx);
+    CHECK(formula_backspace(&ctx));                                    /* removes "ans" */
+    CHECK(strcmp(formula_text(&ctx), "2)+") == 0);
+
+    /* forward deletion takes the same units */
+    formula_clear(&ctx);
+    formula_insert_str(&ctx, "log10(8)");
+    formula_cursor_home(&ctx);
+    CHECK(formula_delete(&ctx));
+    CHECK(strcmp(formula_text(&ctx), "8)") == 0);
+
+    /* a name being typed letter by letter is deleted letter by letter */
+    formula_clear(&ctx);
+    formula_insert_str(&ctx, "2+si");
+    CHECK(formula_backspace(&ctx));
+    CHECK(strcmp(formula_text(&ctx), "2+s") == 0);
+
+    /* a position given from outside snaps to the nearest unit boundary */
+    formula_clear(&ctx);
+    formula_insert_str(&ctx, "2+sin(1)");
+    formula_set_cursor(&ctx, 3);  CHECK(formula_cursor(&ctx) == 2);    /* inside "sin(": nearer its start */
+    formula_set_cursor(&ctx, 5);  CHECK(formula_cursor(&ctx) == 6);    /* nearer its end */
+    formula_set_cursor(&ctx, 99); CHECK(formula_cursor(&ctx) == 8);
+    formula_set_cursor(&ctx, 0);  CHECK(formula_cursor(&ctx) == 0);
+
+    /* appending and wrapping leave the cursor at the end */
+    formula_cursor_home(&ctx);
+    formula_append_str(&ctx, "+1");
+    CHECK(formula_cursor(&ctx) == ctx.len);
+    formula_cursor_home(&ctx);
+    formula_wrap(&ctx, "1/(", ")");
+    CHECK(formula_cursor(&ctx) == ctx.len);
+
+    /* inserting never overflows */
+    formula_clear(&ctx);
+    while (formula_insert_char(&ctx, '1')) {}
+    formula_cursor_home(&ctx);
+    CHECK(!formula_insert_str(&ctx, "22"));
+    CHECK(ctx.len == sizeof(ctx.buffer) - 1 && formula_cursor(&ctx) == 0);
+}
+
+static void test_constants(void)
+{
+    ConstantTable table;
+    constants_init(&table);
+    CHECK(constant_name_valid("g") && constant_name_valid("r2") && constant_name_valid("tolerance"));
+    CHECK(!constant_name_valid("") && !constant_name_valid("2x") && !constant_name_valid("G"));
+    CHECK(!constant_name_valid("a_b") && !constant_name_valid("pi") && !constant_name_valid("e"));
+    CHECK(!constant_name_valid("ans") && !constant_name_valid("sin") && !constant_name_valid("log10"));
+    CHECK(!constant_name_valid("averyveryverylongname"));
+
+    CHECK(constants_set(&table, "g", num("9.80665")));
+    CHECK(constants_set(&table, "third", dd_div(num("1"), num("3"))));
+    CHECK(!constants_set(&table, "sin", num("1")));
+    CHECK(!constants_set(&table, "bad", dd_sqrt(num("-1"))));
+    CHECK(table.count == 2);
+    CHECK(constants_set(&table, "g", num("9.81")) && table.count == 2);       /* replaced */
+    CHECK(dd_compare(constants_find(&table, "g")->value, num("9.81")) == 0);
+    CHECK(constants_find(&table, "nothere") == NULL);
+    CHECK(constants_find(NULL, "g") == NULL);
+
+    /* in a formula a stored name is a value like pi */
+    FormulaCtx ctx;
+    DD value;
+    formula_init(&ctx);
+    formula_append_str(&ctx, "2g+third*3");
+    CHECK(formula_evaluate(&ctx, &value, TRIG_MODE_RAD, NULL, &table));
+    CHECK(dd_compare(value, num("20.62")) == 0);
+    CHECK(!formula_evaluate(&ctx, &value, TRIG_MODE_RAD, NULL, NULL));        /* unknown without the table */
+
+    /* the file keeps every bit */
+    const char *path = "ck_calc_test_constants.tmp";
+    CHECK(constants_save(&table, path));
+    ConstantTable loaded;
+    CHECK(constants_load(&loaded, path) && loaded.count == 2);
+    const Constant *third = constants_find(&loaded, "third");
+    CHECK(third && third->value.hi == table.items[1].value.hi && third->value.lo == table.items[1].value.lo);
+    remove(path);
+    CHECK(!constants_load(&loaded, "ck_calc_test_no_such_file.tmp"));
+
+    CHECK(constants_remove(&table, "g") && table.count == 1);
+    CHECK(!constants_remove(&table, "g"));
+    CHECK(strcmp(table.items[0].name, "third") == 0);
+
+    /* the table has a limit */
+    constants_init(&table);
+    for (int i = 0; i < CONSTANT_MAX + 3; ++i) {
+        char name[8];
+        snprintf(name, sizeof(name), "v%d", i);
+        constants_set(&table, name, num("1"));
+    }
+    CHECK(table.count == CONSTANT_MAX);
+}
+
+/* The markup of a text as one letter per character:
+ * . text  _ hidden  x times  : divide  - minus  p pi  r radical,
+ * and for raised cells ^ text  X times  D divide  M minus  P pi  R radical. */
+static void markup(const char *text, const char *want, int line)
+{
+    DisplayCell cells[128];
+    char got[128];
+    size_t n = strlen(text);
+    display_markup(text, '.', cells);
+    for (size_t i = 0; i < n; ++i) {
+        static const char normal[] = "._x:-pr";
+        static const char raised[] = "^_XDMPR";
+        got[i] = cells[i].raised ? raised[cells[i].glyph] : normal[cells[i].glyph];
+    }
+    got[n] = '\0';
+    if (strcmp(got, want) != 0) {
+        fprintf(stderr, "%s:%d: markup of \"%s\" is \"%s\", expected \"%s\"\n", __FILE__, line, text, got, want);
+        failures++;
+    }
+}
+
+#define MARKUP(text, want) markup(text, want, __LINE__)
+
+static void test_display_markup(void)
+{
+    MARKUP("2*3/4-5", ".x.:.-.");
+    MARKUP("-1,234.5", "-.......");
+    MARKUP("2pi", ".p_");
+    MARKUP("pi2", "...");                 /* not the name pi */
+    MARKUP("spin", "....");
+    MARKUP("sqrt(2)", "r___...");
+    MARKUP("sqrt", "....");               /* still being typed */
+    MARKUP("cbrt(8)", "^r__...");
+    /* an exponent is raised and its caret disappears */
+    MARKUP("2^10", "._^^");
+    MARKUP("2^10+1", "._^^..");
+    MARKUP("x^-3*4", "._M^x.");
+    MARKUP("2^1.5E-3+1", "._^^^^M^..");
+    MARKUP("2^(1/3)-1", "._^^D^^-.");
+    MARKUP("2^pi+1", "._P_..");
+    MARKUP("2^sin(1)+1", "._^^^^^^..");
+    MARKUP("2^", "..");                   /* no exponent yet: the caret shows */
+    MARKUP("2^(1+", "._^^^");             /* an open group is raised to the end */
+    MARKUP("2^3^2", "._^^^");             /* an exponent within an exponent keeps its caret */
+    MARKUP("FF AND 0F", ".........");
+    MARKUP("1E-20", "..-..");
+    MARKUP("", "");
 }
 
 static void regroup(const char *in, char decimal, char thousands, bool group, const char *want, int line)
@@ -636,6 +821,9 @@ int main(void)
     test_trigonometry();
     test_hyperbolics_ignore_angle_unit();
     test_formula_editing();
+    test_formula_cursor();
+    test_constants();
+    test_display_markup();
     test_number_entry_text();
     test_number_text_values();
     test_basic_state();

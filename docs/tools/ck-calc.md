@@ -16,7 +16,7 @@ Switch modes from **View → Basic**, **View → Scientific** or **View → Prog
 
 | Mode | Keys | How it calculates |
 | --- | --- | --- |
-| **Basic** | 4 × 5 | Immediate arithmetic (`+`, `-`, `*`, `/`, `%`, `+/-`): each operator is applied as the next one is pressed |
+| **Basic** | 4 × 6 | Immediate arithmetic (`+`, `-`, `*`, `/`, `%`, `+/-`) with memory keys: each operator is applied as the next one is pressed |
 | **Scientific** | 10 × 5 | A formula with parentheses, memory, powers, roots, logarithms, factorials, constants and trigonometry, evaluated by `=` |
 | **Programmer** | 10 × 5 | A formula of whole numbers of a chosen word size, in base 16, 10, 8 or 2, with logic operations, shifts and rotates |
 
@@ -24,7 +24,7 @@ The window takes the size its keys need and can be made larger; the keypad grows
 
 - **Palette integration:** Operator buttons (`/`, `*`, `-`, `+`, `=`) and top utility keys (`<`, `AC`, `%`) read the active CDE `ColorObj` color sets (`src/shared/cde_palette.c`) so keypad contrast tracks the current CDE Style Manager palette.
 - **Thousands separators:** Toggle **View → Show thousands separators** to group integer digits according to the active locale.
-- **Display:** A sunken field with two lines. The lower line is the value or the formula being typed. The upper line shows what led to it: the first operand and the pending operator in Basic mode (`200 *`), or the evaluated formula in Scientific mode (`2+3 =`). An `M` at its left edge means a value is stored in memory.
+- **Display:** A sunken field with two lines. The lower line is the value or the formula being typed. The upper line shows what led to it: the first operand and the pending operator in Basic mode (`200 *`), or the evaluated formula in Scientific mode (`2+3 =`). An `M` at its left edge means a value is stored in memory. Both lines are drawn in mathematical notation, like the faces of the keys: `2*pi^2-sqrt(2)` appears as 2×π²−√(2), with exponents raised. A formula longer than the line scrolls so that the caret stays in view.
 - **Key faces:** Keys carry mathematical notation rather than typed-out names: `×`, `÷`, `−`, `±`, a raised exponent (x², xʸ, eˣ, 10ˣ), a radical with its bar (√x, ³√x, ʸ√x), a lowered base (log₁₀), `π`, and `sin⁻¹` for the inverse functions. The faces are composed from the desktop's own interface font, the next smaller size of it, and the Adobe Symbol font, all bitmap fonts of the `xfonts-100dpi` kind that CDE already uses; the radical is drawn. Where one of these fonts is missing, the keys show plain text names instead (`sqrt`, `x^2`, `*`). The function keys are set one size smaller than the number pad. The display and the formula line always use plain text (`sqrt(9)/3`).
 - **Angle units (Scientific mode):** The angle key in the bottom row is labeled with the active unit (`Rad`, `Deg`, `Grad`, or `Turn`) and steps to the next one.
 - **`2nd` functions (Scientific mode):** Press the `2nd` key to switch the trigonometric keys to their inverses (`asin`, `acos`, `atan`, `asinh`, `acosh`, `atanh`), `10^x` to `2^x` and `log10` to `log2`. All other keys keep their function. `2nd` stays down, shown as a pressed key, until one of these keys has been used or it is pressed again.
@@ -62,6 +62,10 @@ The display shows the formula as it is typed; `=` evaluates it.
 
 After a result, an operator key continues from that result, which the formula then shows as `ans` and uses at its full precision; a digit, constant or function starts a new formula. `mr` inserts the stored value at the end of the formula. Factorials are defined for whole numbers from 0 to 170. An incomplete or undefined formula shows `Error`.
 
+**Editing.** A caret shows where typing goes. `Left` and `Right` move it, `Home` and `End` jump to the ends, a click into the formula places it, `BackSpace` deletes before it and `Delete` after it. A function with its parenthesis (`sin(`), `ans` and `pi` are moved over and deleted as one piece.
+
+**Typing names.** Functions, constants and stored values can be typed: `sin(pi/6)`, `sqrt(2)`, `ln(10)`, `2g`. The functions are `sqrt`, `cbrt`, `exp`, `ln`, `log` or `log10`, `log2`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh` and `atanh`. A capital `E` is the exponent marker of a number.
+
 ## Programmer mode
 
 Numbers are words of 8, 16, 32 or 64 bits, read as signed (two's complement) or unsigned. Every result wraps to the word size, as it would in a machine register.
@@ -71,6 +75,11 @@ Numbers are words of 8, 16, 32 or 64 bits, read as signed (two's complement) or 
 - **Word size and sign:** The word-size key steps through 8, 16, 32 and 64 bits; the key beside it switches between signed (`Signed`) and unsigned (`Unsgnd`). A value on the display is carried over; a signed value keeps its sign when the word grows.
 - **Operators**, loosest binding first: `OR` `NOR`, `XOR` `XNOR`, `AND` `NAND`, `<<` `>>` `ROL` `ROR`, `+` `-`, `*` `/` `MOD`, then `NOT` and the sign. `>>` keeps the sign of a signed word; `/` and `MOD` follow the signedness. `ROL` and `ROR` rotate within the word.
 - **Other keys:** `00` types two zeros; `+/-` negates the value (two's complement); `ans` stands for the previous result.
+
+## Memory and constants
+
+- **Memory:** `m+` and `m-` add the value on the display to the memory or subtract it, `mr` recalls it and `mc` clears it. The keys are in every mode; in Basic mode they form a row of their own, and pressing one ends the number being typed. An `M` on the display shows that the memory holds a value.
+- **Constants:** **Constants → Store Value As...** stores the value on the display under a name of lower-case letters and digits, such as `g` or `r2`. The menu lists the stored values; choosing one writes its name into the formula (Scientific mode) or puts its value on the display (Basic and Programmer mode). In a formula a stored name is a value like `pi`, used at its full precision. **Constants → Remove** deletes one. Up to 24 constants are kept, across sessions, in `ck-calc.constants` beside the preferences file.
 
 ## History
 
@@ -91,6 +100,7 @@ Numbers are words of 8, 16, 32 or 64 bits, read as signed (two's complement) or 
 | **View → Digits** | The digit count of the notation, 0 to 25 | — |
 | **View → Basic / Scientific / Programmer** | Switch keypad layout and evaluation mode | — |
 | **View → Show History** | Open or close the history tape | `Ctrl+H` |
+| **Constants** | Stored values: insert one, store the displayed value under a name, remove one | — |
 | **Help → About** | Open the tabbed About dialog | — |
 | **Display right-click (`Button3`)** | Open popup menu with the same **Copy** and **Paste** (both flash `COPIED` / `PASTED` briefly) | — |
 
@@ -103,12 +113,12 @@ Numbers are words of 8, 16, 32 or 64 bits, read as signed (two's complement) or 
 - **Decimal separator:** Locale decimal character (`.` or `,`) and `KP_Decimal`.
 - **Evaluate:** `=`, `Return`, or `KP_Enter`.
 - **Backspace:** `BackSpace`, `Delete`, or `KP_Delete` (the `←` key).
-- **All Clear (`AC`):** `A`, `C` (case-insensitive) or `Escape`.
-- **Scientific mode:** `(`, `)`, `^` (power) and `!` (factorial).
+- **All Clear (`AC`):** `Escape` in every mode; in Basic mode also `A` and `C` (case-insensitive).
+- **Scientific mode:** `(`, `)`, `^` (power), `!` (factorial), letters for names, `Left`, `Right`, `Home`, `End` and `Delete` for editing.
 - **Programmer mode:** `A`–`F` are digits; `&` (AND), `|` (OR), `^` (XOR), `~` (NOT), `<` (shift left), `>` (shift right), `%` (MOD), `(`, `)`. All Clear is `Escape` here, since `A` and `C` are digits.
 
 > [!NOTE]
-> `C` alone triggers **AC** (All Clear) for classic desk-calculator typing; `Ctrl+C` copies.
+> In Basic mode `C` alone triggers **AC** (All Clear) for classic desk-calculator typing; `Ctrl+C` copies in every mode.
 
 ## Command-line options and persistence
 
@@ -121,7 +131,7 @@ ck-calc [-session <session_id>] [Xt options...]
 
 ## Current limitations
 
-- Function names cannot be typed on the keyboard; use the keypad for them.
+- The Programmer mode edits its formula at the end only; it has no caret.
 - In **Basic** mode `%` after `+` or `-` takes the percentage of the first operand (`200 + 10 %` adds 20); in a **Scientific** formula `%` always means "divided by 100".
 - The Programmer mode has no memory of fractional values: a stored value is recalled only if it is a whole number that fits the word.
 - The key labels keep their font size when the window is enlarged.

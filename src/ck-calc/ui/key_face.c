@@ -258,6 +258,17 @@ static const FaceFonts *fonts_for(Widget button)
     return set;
 }
 
+Boolean key_face_fonts_for(Widget w, KeyFaceFontSet *out)
+{
+    const FaceFonts *fonts = w ? fonts_for(w) : NULL;
+    if (!fonts || !out) return False;
+    out->base = fonts->font[FONT_BASE];
+    out->small = fonts->font[FONT_SMALL];
+    out->symbol = fonts->font[FONT_SYMBOL];
+    out->symbol_small = fonts->font[FONT_SYMBOL_SMALL];
+    return True;
+}
+
 /* ----------------------------------------------------------------- markup */
 
 static const char *face_for_label(const char *label)

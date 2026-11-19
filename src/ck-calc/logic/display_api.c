@@ -11,15 +11,12 @@
 #include "../app_state.h"
 #include "formula_eval.h"
 #include "calc_state.h"
+#include "../ui/display_canvas.h"
 
 static void update_display(AppState *app)
 {
     if (!app || !app->display_label) return;
-    XmString xms = XmStringCreateLocalized(app->display);
-    XtVaSetValues(app->display_label,
-                  XmNlabelString, xms,
-                  NULL);
-    XmStringFree(xms);
+    display_canvas_redraw(app);
     ck_calc_refresh_indicators(app);
 }
 
@@ -85,14 +82,16 @@ static void notice_done(XtPointer client_data, XtIntervalId *id)
     AppState *app = (AppState *)client_data;
     if (!app) return;
     app->notice_id = 0;
-    update_display(app);
+    app->notice_text[0] = '\0';
+    display_canvas_redraw(app);
 }
 
 void ck_calc_show_notice(AppState *app, const char *text)
 {
     if (!app || !app->display_label || !text) return;
     if (app->notice_id) XtRemoveTimeOut(app->notice_id);
-    set_label_text(app->display_label, text);
+    snprintf(app->notice_text, sizeof(app->notice_text), "%s", text);
+    display_canvas_redraw(app);
     app->notice_id = XtAppAddTimeOut(app->app_context, 500, notice_done, app);
 }
 
@@ -105,7 +104,7 @@ void ck_calc_refresh_indicators(AppState *app)
 {
     if (!app) return;
     const CalcState *state = &app->calc_state;
-    char info[MAX_DISPLAY_LEN + 8] = "";
+    char info[MAX_DISPLAY_LEN + 16] = "";
 
     if (state->error_state) {
         /* nothing led to a value */
@@ -122,8 +121,9 @@ void ck_calc_refresh_indicators(AppState *app)
         format_number(app, state->stored_value, value, sizeof(value));
         snprintf(info, sizeof(info), "%s %c", value, state->pending_op);
     }
-    set_label_text(app->info_label, info);
-    set_label_text(app->status_label, app->memory_set ? "M" : "");
+    snprintf(app->info_text, sizeof(app->info_text), "%s", info);
+    snprintf(app->status_text, sizeof(app->status_text), "%s", app->memory_set ? "M" : "");
+    display_canvas_redraw(app);
     if (app->btn_trig_unit) {
         set_label_text(app->btn_trig_unit, angle_unit_name(app->trig_mode));
     }
@@ -134,14 +134,25 @@ void ck_calc_set_display(AppState *app, const char *text)
     if (!app || !text) return;
     strncpy(app->display, text, sizeof(app->display) - 1);
     app->display[sizeof(app->display) - 1] = '\0';
+    app->display_cursor = -1;
     app->shown_value_valid = false;
     update_display(app);
+}
+
+void ck_calc_set_display_formula(AppState *app, const char *text, size_t cursor)
+{
+    if (!app || !text) return;
+    ck_calc_set_display(app, text);
+    size_t len = strlen(app->display);
+    app->display_cursor = (int)(cursor < len ? cursor : len);
+    display_canvas_redraw(app);
 }
 
 void ck_calc_set_display_value(AppState *app, DD value)
 {
     if (!app) return;
     format_number(app, value, app->display, sizeof(app->display));
+    app->display_cursor = -1;
     app->shown_value = value;
     app->shown_value_valid = true;
     update_display(app);

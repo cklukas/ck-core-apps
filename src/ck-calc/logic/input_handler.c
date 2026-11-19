@@ -24,7 +24,7 @@ void input_handler_handle_digit(AppState *app, char digit)
     if (app->mode == 1) {
         ensure_reset_on_error(app);
         formula_mode_prepare_for_edit(app);
-        if (formula_append_char(&app->formula_ctx, digit)) {
+        if (formula_insert_char(&app->formula_ctx, digit)) {
             formula_mode_update_display(app);
         }
         ck_calc_ensure_keyboard_focus(app);
@@ -61,7 +61,7 @@ void input_handler_handle_decimal(AppState *app)
     if (app->mode == 1) {
         ensure_reset_on_error(app);
         formula_mode_prepare_for_edit(app);
-        if (formula_append_char(&app->formula_ctx, '.')) {
+        if (formula_insert_char(&app->formula_ctx, '.')) {
             formula_mode_update_display(app);
         }
         ck_calc_ensure_keyboard_focus(app);
@@ -223,7 +223,7 @@ void input_handler_handle_operator(AppState *app, char op)
         if (app->formula_showing_result) {
             formula_mode_seed_with_last_result(app);
         }
-        if (formula_append_char(&app->formula_ctx, op)) {
+        if (formula_insert_char(&app->formula_ctx, op)) {
             formula_mode_update_display(app);
         }
         ck_calc_ensure_keyboard_focus(app);

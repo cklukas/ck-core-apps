@@ -46,7 +46,7 @@ void ck_calc_clipboard_copy(AppState *app)
         if (app->mode == 1 && app->formula_showing_result) {
             val = app->formula_last_result;
         } else if (app->mode == 1 && !formula_is_empty(&app->formula_ctx)) {
-            if (!formula_evaluate(&app->formula_ctx, &val, app->trig_mode, &app->formula_last_result)) return;
+            if (!formula_evaluate(&app->formula_ctx, &val, app->trig_mode, &app->formula_last_result, &app->constants)) return;
         } else {
             val = ck_calc_current_input(app);
         }

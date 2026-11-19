@@ -19,6 +19,20 @@ void key_face_set(Widget button, const char *label);
  * bitmap. NULL if there is none. The caller frees it with XFreeFont(). */
 XFontStruct *key_face_load_family_size(Display *dpy, const char *xlfd, int max_pixel, int min_pixel);
 
+/* The fonts that mathematical notation is set in, for text in the font of
+ * widget `w`: that font, its next smaller real size for raised parts, and
+ * the Symbol font in both sizes (minus, pi, radical). False if a font is
+ * missing; the notation then cannot be drawn and plain text must do. The
+ * fonts belong to this module. */
+typedef struct {
+    XFontStruct *base;
+    XFontStruct *small;
+    XFontStruct *symbol;
+    XFontStruct *symbol_small;
+} KeyFaceFontSet;
+
+Boolean key_face_fonts_for(Widget w, KeyFaceFontSet *out);
+
 /* Release the fonts loaded for key faces. */
 void key_face_cleanup(void);
 

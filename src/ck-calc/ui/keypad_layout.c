@@ -43,6 +43,8 @@ static const char *PROG_LABELS[PAD_ROWS][FUNCTION_COLS] = {
     { "HEX",  "DEC", "OCT",  "BIN", "Word", "Sign" }
 };
 
+static int g_pad_rows = PAD_ROWS;    /* the rows of the keypad being built */
+
 static Widget create_key_button(Widget parent, const char *name, const char *label,
                                 int row, int col, int total_cols,
                                 XtCallbackProc cb, XtPointer data)
@@ -54,9 +56,9 @@ static Widget create_key_button(Widget parent, const char *name, const char *lab
     XtSetArg(args[n], XmNrightAttachment,  XmATTACH_POSITION); n++;
     XtSetArg(args[n], XmNrightPosition,    (col + 1) * GRID_BASE / total_cols); n++;
     XtSetArg(args[n], XmNtopAttachment,    XmATTACH_POSITION); n++;
-    XtSetArg(args[n], XmNtopPosition,      row * GRID_BASE / PAD_ROWS); n++;
+    XtSetArg(args[n], XmNtopPosition,      row * GRID_BASE / g_pad_rows); n++;
     XtSetArg(args[n], XmNbottomAttachment, XmATTACH_POSITION); n++;
-    XtSetArg(args[n], XmNbottomPosition,   (row + 1) * GRID_BASE / PAD_ROWS); n++;
+    XtSetArg(args[n], XmNbottomPosition,   (row + 1) * GRID_BASE / g_pad_rows); n++;
     XtSetArg(args[n], XmNleftOffset,       4); n++;
     XtSetArg(args[n], XmNrightOffset,      4); n++;
     XtSetArg(args[n], XmNtopOffset,        3); n++;
@@ -260,6 +262,12 @@ static void apply_palette_accents(AppState *app)
     }
 }
 
+int ck_calc_keypad_rows(const AppState *app)
+{
+    /* the Basic mode has its memory keys in a row of their own */
+    return (app && app->mode == 0) ? PAD_ROWS + 1 : PAD_ROWS;
+}
+
 int ck_calc_keypad_columns(const AppState *app)
 {
     return NUMBER_COLS + ((app && app->mode != 0) ? FUNCTION_COLS : 0);
@@ -300,9 +308,11 @@ void ck_calc_rebuild_keypad(AppState *app)
 
     int function_cols = (app->mode != 0) ? FUNCTION_COLS : 0;
     int cols = function_cols + NUMBER_COLS;
+    g_pad_rows = ck_calc_keypad_rows(app);
+    int r0 = g_pad_rows - PAD_ROWS;      /* the number pad's first row */
 
     /* What the face pass at the end needs: every key with its plain label. */
-    struct { Widget button; const char *label; } keys[PAD_ROWS * (FUNCTION_COLS + NUMBER_COLS)];
+    struct { Widget button; const char *label; } keys[(PAD_ROWS + 1) * (FUNCTION_COLS + NUMBER_COLS)];
     size_t key_count = 0;
 #define ADD_KEY(widget, text) do { keys[key_count].button = (widget); keys[key_count].label = (text); key_count++; } while (0)
 
@@ -316,21 +326,21 @@ void ck_calc_rebuild_keypad(AppState *app)
     int c0 = function_cols;
     for (int d = 0; d <= 9; ++d) {
         app->btn_digits[d] = create_key_button(keypad, digit_names[d], digit_labels[d],
-                                               digit_rows[d], c0 + digit_cols[d], cols,
+                                               r0 + digit_rows[d], c0 + digit_cols[d], cols,
                                                ck_calc_cb_digit, (XtPointer)(uintptr_t)('0' + d));
         ADD_KEY(app->btn_digits[d], digit_labels[d]);
     }
-    app->btn_back = create_key_button(keypad, "backBtn", "Bksp", 0, c0 + 0, cols, ck_calc_cb_backspace, NULL);
-    app->btn_ac = create_key_button(keypad, "acBtn", "AC", 0, c0 + 1, cols, ck_calc_cb_clear, NULL);
-    app->btn_percent = create_key_button(keypad, "percentBtn", app->mode == 2 ? "MOD" : "%", 0, c0 + 2, cols,
+    app->btn_back = create_key_button(keypad, "backBtn", "Bksp", r0 + 0, c0 + 0, cols, ck_calc_cb_backspace, NULL);
+    app->btn_ac = create_key_button(keypad, "acBtn", "AC", r0 + 0, c0 + 1, cols, ck_calc_cb_clear, NULL);
+    app->btn_percent = create_key_button(keypad, "percentBtn", app->mode == 2 ? "MOD" : "%", r0 + 0, c0 + 2, cols,
                                          ck_calc_cb_percent, NULL);
-    app->btn_div = create_key_button(keypad, "divBtn", "/", 0, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'/');
-    app->btn_mul = create_key_button(keypad, "mulBtn", "*", 1, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'*');
-    app->btn_minus = create_key_button(keypad, "minusBtn", "-", 2, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'-');
-    app->btn_plus = create_key_button(keypad, "plusBtn", "+", 3, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'+');
-    app->btn_sign = create_key_button(keypad, "signBtn", "+/-", 4, c0 + 0, cols, ck_calc_cb_toggle_sign, NULL);
-    app->btn_decimal = create_key_button(keypad, "decimalBtn", decimal_label, 4, c0 + 2, cols, ck_calc_cb_decimal, NULL);
-    app->btn_eq = create_key_button(keypad, "eqBtn", "=", 4, c0 + 3, cols, ck_calc_cb_equals, NULL);
+    app->btn_div = create_key_button(keypad, "divBtn", "/", r0 + 0, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'/');
+    app->btn_mul = create_key_button(keypad, "mulBtn", "*", r0 + 1, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'*');
+    app->btn_minus = create_key_button(keypad, "minusBtn", "-", r0 + 2, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'-');
+    app->btn_plus = create_key_button(keypad, "plusBtn", "+", r0 + 3, c0 + 3, cols, ck_calc_cb_operator, (XtPointer)(uintptr_t)'+');
+    app->btn_sign = create_key_button(keypad, "signBtn", "+/-", r0 + 4, c0 + 0, cols, ck_calc_cb_toggle_sign, NULL);
+    app->btn_decimal = create_key_button(keypad, "decimalBtn", decimal_label, r0 + 4, c0 + 2, cols, ck_calc_cb_decimal, NULL);
+    app->btn_eq = create_key_button(keypad, "eqBtn", "=", r0 + 4, c0 + 3, cols, ck_calc_cb_equals, NULL);
     ADD_KEY(app->btn_back, "Bksp");
     ADD_KEY(app->btn_ac, "AC");
     ADD_KEY(app->btn_percent, app->mode == 2 ? "MOD" : "%");
@@ -342,6 +352,21 @@ void ck_calc_rebuild_keypad(AppState *app)
     ADD_KEY(app->btn_eq, "=");
     if (app->mode == 2) {
         XtSetSensitive(app->btn_decimal, False);     /* whole numbers only */
+    }
+
+    /* The memory keys of the Basic mode, in the font of the function keys. */
+    if (app->mode == 0) {
+        static const char *memory_labels[NUMBER_COLS] = { "mc", "m+", "m-", "mr" };
+        ensure_scientific_font(app);
+        for (int col = 0; col < NUMBER_COLS; ++col) {
+            XtCallbackProc memory = NULL;
+            char name[32];
+            snprintf(name, sizeof(name), "memC%d", col);
+            is_memory_key(memory_labels[col], &memory);
+            Widget button = create_key_button(keypad, name, memory_labels[col], 0, col, cols, memory, NULL);
+            apply_scientific_button_font(app, button);
+            ADD_KEY(button, memory_labels[col]);
+        }
     }
 
     /* The function keys, in the next smaller font. */

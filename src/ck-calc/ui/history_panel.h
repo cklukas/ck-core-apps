@@ -36,6 +36,13 @@ void history_panel_copy(AppState *app);
  * mode it is in, as if it had been a result there. */
 void ck_calc_use_value(AppState *app, DD value);
 
+/* Implemented by the application: the value on the display, or of the
+ * formula typed so far; false if there is none. */
+bool ck_calc_current_value(AppState *app, DD *out_value);
+
+/* Implemented by the application: write a name into the formula. */
+void ck_calc_insert_name(AppState *app, const char *name);
+
 #ifdef __cplusplus
 }
 #endif

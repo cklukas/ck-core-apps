@@ -13,7 +13,7 @@
 
 #define KEY_COLUMN_WIDTH 60
 #define KEY_ROW_GAP 6            /* the 3px above and below each key */
-#define KEYPAD_ROWS 5
+
 
 static Dimension natural_height(Widget w)
 {
@@ -55,7 +55,7 @@ static Dimension natural_window_height(const AppState *app)
     /* a digit key's own wish is the natural row height */
     Dimension key_h = natural_height(app->btn_digits[7]);
     if (key_h < 20) key_h = 26;
-    Dimension keypad_h = (Dimension)(KEYPAD_ROWS * (key_h + KEY_ROW_GAP));
+    Dimension keypad_h = (Dimension)(ck_calc_keypad_rows(app) * (key_h + KEY_ROW_GAP));
 
     /* menu bar, 6px, then the content: margin, display, panel, 8px, keypad, margin */
     return (Dimension)(menu_h + 6 + 2 * margin_h + display_h + panel_h + 8 + keypad_h);

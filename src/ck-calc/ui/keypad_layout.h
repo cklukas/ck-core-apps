@@ -9,7 +9,8 @@ extern "C" {
 
 void ck_calc_rebuild_keypad(AppState *app);
 
-/* The number of key columns of the current mode. */
+/* The number of key rows and columns of the current mode. */
+int ck_calc_keypad_rows(const AppState *app);
 int ck_calc_keypad_columns(const AppState *app);
 void ck_calc_cleanup_scientific_font(AppState *app);
 

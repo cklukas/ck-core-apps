@@ -105,7 +105,8 @@ PDF_LIBS := $(shell pkg-config --libs poppler-glib cairo 2>/dev/null)
 # The display-independent part of ck-calc, shared by the program and its tests.
 CK_CALC_LOGIC := src/ck-calc/logic/ddnum.c src/ck-calc/logic/formula_eval.c \
                  src/ck-calc/logic/calc_state.c src/ck-calc/logic/prog_eval.c \
-                 src/ck-calc/logic/history.c
+                 src/ck-calc/logic/history.c src/ck-calc/logic/constants.c \
+                 src/ck-calc/logic/display_markup.c
 
 check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test
 	$(BUILD_DIR)/ck-load-icon-label-state-test
@@ -234,7 +235,8 @@ CK_CALC_SRCS := src/ck-calc/ck-calc.c src/ck-calc/app_state_utils.c src/ck-calc/
                 src/ck-calc/ui/keypad_layout.c src/ck-calc/ui/sci_visuals.c \
                 src/ck-calc/ui/key_face.c src/ck-calc/ui/window_metrics.c \
                 src/ck-calc/ui/menu_handlers.c src/ck-calc/ui/prog_mode.c \
-                src/ck-calc/ui/history_panel.c \
+                src/ck-calc/ui/history_panel.c src/ck-calc/ui/display_canvas.c \
+                src/ck-calc/ui/constants_menu.c \
                 $(CK_CALC_LOGIC) \
                 src/shared/session_utils.c src/shared/about_dialog.c \
                 src/shared/config_utils.c src/shared/cde_palette.c

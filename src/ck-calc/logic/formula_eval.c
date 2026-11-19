@@ -17,13 +17,15 @@
  *
  * A number is digits with an optional fraction and an optional exponent
  * written with an upper-case E ("1.5E-3"). A lower-case e is the constant,
- * so "2e+3" means 2*e + 3 and never two thousand. The constants are pi, e
- * and ans, the result of the previous formula. */
+ * so "2e+3" means 2*e + 3 and never two thousand. The constants are pi, e,
+ * ans (the result of the previous formula) and the values the user has
+ * stored under a name. */
 
 typedef struct {
     const char *p;
     TrigMode    mode;
     const DD   *ans;
+    const ConstantTable *constants;
     bool        ok;
 } Parser;
 
@@ -195,6 +197,8 @@ static DD parse_primary(Parser *ps)
         if (strcmp(ident, "pi") == 0) return dd_pi();
         if (strcmp(ident, "e") == 0) return dd_e();
         if (strcmp(ident, "ans") == 0 && ps->ans) return *ps->ans;
+        const Constant *stored = constants_find(ps->constants, ident);
+        if (stored) return stored->value;
         return fail(ps);
     }
     DD value;
@@ -292,14 +296,13 @@ void formula_init(FormulaCtx *ctx)
 {
     if (!ctx) return;
     ctx->len = 0;
+    ctx->cursor = 0;
     ctx->buffer[0] = '\0';
 }
 
 void formula_clear(FormulaCtx *ctx)
 {
-    if (!ctx) return;
-    ctx->len = 0;
-    ctx->buffer[0] = '\0';
+    formula_init(ctx);
 }
 
 const char *formula_text(const FormulaCtx *ctx)
@@ -314,30 +317,150 @@ bool formula_is_empty(const FormulaCtx *ctx)
     return ctx->len == 0;
 }
 
+size_t formula_cursor(const FormulaCtx *ctx)
+{
+    return ctx ? ctx->cursor : 0;
+}
+
+bool formula_insert_str(FormulaCtx *ctx, const char *str)
+{
+    if (!ctx || !str) return false;
+    size_t add = strlen(str);
+    if (ctx->len + add >= sizeof(ctx->buffer)) return false;
+    memmove(ctx->buffer + ctx->cursor + add, ctx->buffer + ctx->cursor, ctx->len - ctx->cursor + 1);
+    memcpy(ctx->buffer + ctx->cursor, str, add);
+    ctx->len += add;
+    ctx->cursor += add;
+    return true;
+}
+
+bool formula_insert_char(FormulaCtx *ctx, char c)
+{
+    char text[2] = { c, '\0' };
+    return formula_insert_str(ctx, text);
+}
+
 bool formula_append_char(FormulaCtx *ctx, char c)
 {
-    if (!ctx || ctx->len + 1 >= sizeof(ctx->buffer)) return false;
-    ctx->buffer[ctx->len++] = c;
-    ctx->buffer[ctx->len] = '\0';
-    return true;
+    if (!ctx) return false;
+    ctx->cursor = ctx->len;
+    return formula_insert_char(ctx, c);
 }
 
 bool formula_append_str(FormulaCtx *ctx, const char *str)
 {
-    if (!ctx || !str) return false;
-    while (*str) {
-        if (!formula_append_char(ctx, *str++)) {
-            return false;
-        }
+    if (!ctx) return false;
+    ctx->cursor = ctx->len;
+    return formula_insert_str(ctx, str);
+}
+
+/* The cursor moves, and keys delete, by units: one character, except that
+ * a function name with its parenthesis ("sin(") and the names "ans" and
+ * "pi" are each one unit, as the keys enter them. */
+
+static bool is_name_char(char c)
+{
+    return isalpha((unsigned char)c) || isdigit((unsigned char)c);
+}
+
+static bool is_whole_name(const char *start, size_t len)
+{
+    return (len == 3 && strncmp(start, "ans", 3) == 0) || (len == 2 && strncmp(start, "pi", 2) == 0);
+}
+
+/* The length of the unit that ends at `pos`. */
+static size_t unit_before(const FormulaCtx *ctx, size_t pos)
+{
+    if (pos == 0) return 0;
+    const char *b = ctx->buffer;
+    size_t end = (b[pos - 1] == '(') ? pos - 1 : pos;      /* where a name would end */
+    size_t start = end;
+    while (start > 0 && is_name_char(b[start - 1])) start--;
+    while (start < end && isdigit((unsigned char)b[start])) start++;   /* "2sin(": the 2 is a number */
+    if (start < end) {
+        if (end < pos) return pos - start;                 /* name and parenthesis */
+        if (!is_name_char(b[pos]) && is_whole_name(b + start, end - start)) return end - start;
     }
-    return true;
+    return 1;
+}
+
+/* The length of the unit that starts at `pos`. */
+static size_t unit_after(const FormulaCtx *ctx, size_t pos)
+{
+    if (pos >= ctx->len) return 0;
+    const char *b = ctx->buffer;
+    if (isalpha((unsigned char)b[pos]) && (pos == 0 || !isalpha((unsigned char)b[pos - 1]))) {
+        size_t end = pos;
+        while (end < ctx->len && is_name_char(b[end])) end++;
+        if (b[end] == '(') return end - pos + 1;
+        if (is_whole_name(b + pos, end - pos)) return end - pos;
+    }
+    return 1;
 }
 
 bool formula_backspace(FormulaCtx *ctx)
 {
-    if (!ctx || ctx->len == 0) return false;
-    ctx->buffer[--ctx->len] = '\0';
+    if (!ctx) return false;
+    size_t n = unit_before(ctx, ctx->cursor);
+    if (n == 0) return false;
+    memmove(ctx->buffer + ctx->cursor - n, ctx->buffer + ctx->cursor, ctx->len - ctx->cursor + 1);
+    ctx->len -= n;
+    ctx->cursor -= n;
     return true;
+}
+
+bool formula_delete(FormulaCtx *ctx)
+{
+    if (!ctx) return false;
+    size_t n = unit_after(ctx, ctx->cursor);
+    if (n == 0) return false;
+    memmove(ctx->buffer + ctx->cursor, ctx->buffer + ctx->cursor + n, ctx->len - ctx->cursor - n + 1);
+    ctx->len -= n;
+    return true;
+}
+
+bool formula_cursor_left(FormulaCtx *ctx)
+{
+    if (!ctx) return false;
+    size_t n = unit_before(ctx, ctx->cursor);
+    ctx->cursor -= n;
+    return n > 0;
+}
+
+bool formula_cursor_right(FormulaCtx *ctx)
+{
+    if (!ctx) return false;
+    size_t n = unit_after(ctx, ctx->cursor);
+    ctx->cursor += n;
+    return n > 0;
+}
+
+void formula_cursor_home(FormulaCtx *ctx)
+{
+    if (ctx) ctx->cursor = 0;
+}
+
+void formula_cursor_end(FormulaCtx *ctx)
+{
+    if (ctx) ctx->cursor = ctx->len;
+}
+
+void formula_set_cursor(FormulaCtx *ctx, size_t pos)
+{
+    if (!ctx) return;
+    if (pos > ctx->len) pos = ctx->len;
+    /* walk the units from the start and stop at the boundary nearest to pos */
+    size_t at = 0;
+    while (at < pos) {
+        size_t n = unit_after(ctx, at);
+        if (n == 0) break;
+        if (at + n > pos) {
+            if (pos - at >= at + n - pos) at += n;
+            break;
+        }
+        at += n;
+    }
+    ctx->cursor = at;
 }
 
 bool formula_wrap(FormulaCtx *ctx, const char *prefix, const char *suffix)
@@ -351,6 +474,7 @@ bool formula_wrap(FormulaCtx *ctx, const char *prefix, const char *suffix)
     memcpy(ctx->buffer + pre + ctx->len, suffix, suf);
     ctx->len += pre + suf;
     ctx->buffer[ctx->len] = '\0';
+    ctx->cursor = ctx->len;
     return true;
 }
 /* True when the text is "-(" ... ")" with that parenthesis closing at the very end. */
@@ -374,15 +498,17 @@ bool formula_toggle_sign(FormulaCtx *ctx)
         memmove(ctx->buffer, ctx->buffer + 2, ctx->len - 3);
         ctx->len -= 3;
         ctx->buffer[ctx->len] = '\0';
+        ctx->cursor = ctx->len;
         return true;
     }
     return formula_wrap(ctx, "-(", ")");
 }
-bool formula_evaluate(const FormulaCtx *ctx, DD *out_value, TrigMode mode, const DD *ans)
+bool formula_evaluate(const FormulaCtx *ctx, DD *out_value, TrigMode mode,
+                      const DD *ans, const ConstantTable *constants)
 {
     if (!ctx || !out_value) return false;
     if (ctx->len == 0) return false;
-    Parser ps = { ctx->buffer, mode, ans, true };
+    Parser ps = { ctx->buffer, mode, ans, constants, true };
     DD value = parse_expression(&ps);
     skip_spaces(&ps);
     if (!ps.ok || *ps.p != '\0' || !dd_is_finite(value)) return false;

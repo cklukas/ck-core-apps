@@ -18,11 +18,34 @@ GRAY5 = "#737373"; GRAY6 = "#636363"; GRAY7 = "#424242"; GRAY8 = "#212121"
 PALETTE = [BLACK, WHITE, RED, GREEN, BLUE, YELLOW, CYAN, MAGENTA,
            GRAY1, GRAY2, GRAY3, GRAY4, GRAY5, GRAY6, GRAY7, GRAY8]
 
+def _rgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def _mix(a, b):
+    """A dithered fill: a 1-pixel checkerboard of two palette colors, the way
+    the stock icons soften large color patches. The SVG carries the blend;
+    the renderer resolves it to the two colors by pixel parity."""
+    h = "#%02x%02x%02x" % tuple((p + q) // 2 for p, q in zip(_rgb(a), _rgb(b)))
+    MIXES[h] = (a, b)
+    return h
+
+
+MIXES = {}
+Y_W = _mix(YELLOW, WHITE)   # pale yellow
+Y_G = _mix(YELLOW, GRAY4)   # shaded yellow
+R_G = _mix(RED, GRAY2)      # soft red
+B_C = _mix(BLUE, CYAN)      # azure
+B_G = _mix(BLUE, GRAY5)     # slate blue
+G_G = _mix(GREEN, GRAY1)    # soft green
+G_D = _mix(GREEN, GRAY5)    # shaded green
+C_W = _mix(CYAN, WHITE)     # pale cyan
+
 O = BLACK           # keyline
-TEAL = CYAN; TEAL_L = WHITE; SKY = CYAN; GLASS = GRAY1
+TEAL = B_C; TEAL_L = WHITE; SKY = C_W; GLASS = GRAY1
 PARCH = WHITE; PAPER_SH = GRAY3
-AMBER = YELLOW; AMBER_L = YELLOW; AMBER_D = YELLOW
-CORAL = RED; STOP = RED; CORAL_L = WHITE
+AMBER = Y_W; AMBER_L = Y_W; AMBER_D = Y_G
+CORAL = R_G; STOP = R_G; CORAL_L = WHITE
 SLATE = GRAY6; SLATE_L = GRAY4; STEEL = GRAY2
 GREEN_D = GREEN; CASE = GRAY1
 
@@ -125,12 +148,12 @@ def document_open(G):
 
 def document_save(G):
     if G == 24:
-        return [P([(2, 2), (19, 2), (21, 4), (21, 21), (2, 21)], BLUE),
-                hl([(3, 20), (3, 3), (6, 3)], CYAN),
+        return [P([(2, 2), (19, 2), (21, 4), (21, 21), (2, 21)], B_G),
+                hl([(3, 20), (3, 3), (6, 3)], GRAY2),
                 R(7, 2, 16, 8, STEEL), B(13, 4, 2, 3, SLATE),
                 R(5, 12, 18, 21, WHITE),
                 B(7, 14, 10, 1, SLATE_L), B(7, 16, 10, 1, SLATE_L), B(7, 18, 6, 1, SLATE_L)]
-    return [P([(1, 1), (12, 1), (14, 3), (14, 14), (1, 14)], BLUE),
+    return [P([(1, 1), (12, 1), (14, 3), (14, 14), (1, 14)], B_G),
             R(4, 1, 10, 5, STEEL), B(8, 2, 1, 3, SLATE),
             R(3, 8, 12, 14, WHITE),
             B(5, 10, 6, 1, SLATE_L), B(5, 12, 4, 1, SLATE_L)]
@@ -169,12 +192,12 @@ def go_home(G):
         return [R(15, 3, 17, 9, CORAL),
                 R(4, 11, 19, 21, PARCH),
                 P([(2, 11), (11.5, 2), (21, 11)], CORAL, join="round"),
-                                R(10, 14, 13, 21, BLUE),
+                                R(10, 14, 13, 21, B_G),
                 R(15, 14, 17, 16, SKY)]
     return [R(10, 2, 12, 5, CORAL),
             R(3, 7, 12, 14, PARCH),
             P([(1, 7), (7.5, 1), (14, 7)], CORAL, join="round"),
-            R(6, 10, 9, 14, BLUE)]
+            R(6, 10, 9, 14, B_G)]
 
 
 def view_refresh(G):
@@ -310,8 +333,8 @@ def preferences_desktop_wallpaper(G):
                 R(4, 5, 19, 15, SKY),
                 '<clipPath id="scr"><rect x="5" y="6" width="14" height="9"/></clipPath>',
                 '<g clip-path="url(#scr)">',
-                '<circle cx="15.5" cy="8.5" r="1.6" fill="%s"/>' % AMBER,
-                '<path d="M5 15 L9.5 9 L12.5 13 L14.5 10.5 L19 15 Z" fill="%s"/>' % GREEN_D,
+                '<circle cx="15.5" cy="8.5" r="1.6" fill="%s"/>' % YELLOW,
+                '<path d="M5 15 L9.5 9 L12.5 13 L14.5 10.5 L19 15 Z" fill="%s"/>' % G_D,
                 '<path d="M9.5 9 L8 11 L9.5 10.4 L10.6 11.2 L11 11 Z" fill="#ffffff"/>',
                 "</g>"]
     return [R(5, 11, 10, 12, GRAY4), R(4, 12, 11, 14, GRAY2),
@@ -319,8 +342,8 @@ def preferences_desktop_wallpaper(G):
             B(3, 3, 10, 7, SKY),
             '<clipPath id="scr"><rect x="3" y="3" width="10" height="7"/></clipPath>',
             '<g clip-path="url(#scr)">',
-            '<circle cx="10.5" cy="5" r="1.2" fill="%s"/>' % AMBER,
-            '<path d="M3 10 L6 5.5 L8.5 8.5 L10 7 L13 10 Z" fill="%s"/>' % GREEN_D,
+            '<circle cx="10.5" cy="5" r="1.2" fill="%s"/>' % YELLOW,
+            '<path d="M3 10 L6 5.5 L8.5 8.5 L10 7 L13 10 Z" fill="%s"/>' % G_D,
             "</g>"]
 
 
@@ -354,10 +377,10 @@ def find_next(G):
 def tab_new(G):
     if G == 24:
         return [P([(9, 3), (14, 3), (14, 9), (20, 9), (20, 14), (14, 14), (14, 20), (9, 20), (9, 14), (3, 14),
-                   (3, 9), (9, 9)], GREEN),
+                   (3, 9), (9, 9)], G_G),
                 hl([(10, 19), (10, 4), (13, 4)], WHITE), hl([(4, 13), (4, 10), (8, 10)], WHITE)]
     return [P([(6, 2), (9, 2), (9, 6), (13, 6), (13, 9), (9, 9), (9, 13), (6, 13), (6, 9), (2, 9), (2, 6),
-               (6, 6)], GREEN)]
+               (6, 6)], G_G)]
 
 
 def _cross(lo, hi, w, fill):
@@ -395,19 +418,17 @@ def svg(name, G):
 SS = 8  # supersampling factor
 
 
-def _rgb(h):
-    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
-
-
 def render(svg_path, px, png_path):
     """Render without antialiasing: each output pixel becomes transparent or
-    exactly one palette color, with the keyline winning along slanted edges."""
+    exactly one palette color, with the keyline winning along slanted edges
+    and blended fills resolved to their two-color checkerboard."""
     from PIL import Image
     import io
     raw = subprocess.run(["rsvg-convert", "-w", str(px * SS), "-h", str(px * SS), svg_path],
                          check=True, capture_output=True).stdout
     big = Image.open(io.BytesIO(raw)).convert("RGBA")
-    pal = [_rgb(h) for h in PALETTE]
+    names = PALETTE + list(MIXES)
+    pal = [_rgb(h) for h in names]
     src = big.load()
     out = Image.new("RGBA", (px, px), (0, 0, 0, 0))
     dst = out.load()
@@ -422,7 +443,7 @@ def render(svg_path, px, png_path):
                     if a < 128:
                         clear += 1
                         continue
-                    k = min(range(16), key=lambda i: (pal[i][0] - r) ** 2 + (pal[i][1] - g) ** 2 + (pal[i][2] - b) ** 2)
+                    k = min(range(len(pal)), key=lambda i: (pal[i][0] - r) ** 2 + (pal[i][1] - g) ** 2 + (pal[i][2] - b) ** 2)
                     votes[k] = votes.get(k, 0) + 1
             if clear * 2 > n or not votes:
                 continue
@@ -430,6 +451,8 @@ def render(svg_path, px, png_path):
                 k = 0
             else:
                 k = max(votes, key=votes.get)
+            if names[k] in MIXES:
+                k = PALETTE.index(MIXES[names[k]][(x + y) & 1])
             dst[x, y] = pal[k] + (255,)
     out.save(png_path)
 

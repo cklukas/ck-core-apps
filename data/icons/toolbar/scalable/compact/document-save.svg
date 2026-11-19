@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
   <title>document-save</title>
-  <path d="M1.5 1.5 L12.5 1.5 L14.5 3.5 L14.5 14.5 L1.5 14.5 Z" fill="#0000ff" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
+  <path d="M1.5 1.5 L12.5 1.5 L14.5 3.5 L14.5 14.5 L1.5 14.5 Z" fill="#3939b9" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
   <path d="M4.5 1.5 L10.5 1.5 L10.5 5.5 L4.5 5.5 Z" fill="#bdbdbd" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
   <rect x="8" y="2" width="1" height="3" fill="#636363"/>
   <path d="M3.5 8.5 L12.5 8.5 L12.5 14.5 L3.5 14.5 Z" fill="#ffffff" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>

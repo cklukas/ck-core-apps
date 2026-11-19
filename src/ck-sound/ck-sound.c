@@ -632,7 +632,10 @@ static void stop_test_midi(void)
     }
     if (g_app.test_engine) {
         ck_midi_engine_stop(g_app.test_engine);
+        ck_midi_engine_destroy(g_app.test_engine);
+        g_app.test_engine = NULL;
     }
+    ck_smf_free(&g_app.test_song);
     g_app.test_playing = false;
     set_label_text(g_app.btn_test_midi, "Test MIDI");
 }
@@ -1292,21 +1295,28 @@ static bool play_stereo_pcm_sink(const int16_t *stereo_pcm, size_t frames, int s
 {
     if (!stereo_pcm || frames == 0) return false;
 
-    /* 1. Try PulseAudio / PipeWire-Pulse first */
-    static const pa_sample_spec ss_template = {
+    /* 1. Try PulseAudio / PipeWire-Pulse first with explicit prebuffering */
+    pa_sample_spec ss = {
         .format = PA_SAMPLE_S16LE,
-        .rate = 44100,
+        .rate = (uint32_t)sample_rate,
         .channels = 2,
     };
-    pa_sample_spec ss = ss_template;
-    ss.rate = (uint32_t)sample_rate;
+    size_t byte_len = frames * 2 * sizeof(int16_t);
+    pa_buffer_attr battr = {
+        .maxlength = (uint32_t)-1,
+        .tlength = 16384,
+        .prebuf = (uint32_t)(byte_len < 8192 ? byte_len : 8192),
+        .minreq = (uint32_t)-1,
+        .fragsize = (uint32_t)-1,
+    };
 
     int pa_err = 0;
     pa_simple *pa = pa_simple_new(NULL, "CDE System Bell", PA_STREAM_PLAYBACK,
-                                  NULL, "System Bell", &ss, NULL, NULL, &pa_err);
+                                  NULL, "System Bell", &ss, NULL, &battr, &pa_err);
     if (pa) {
-        size_t byte_len = frames * 2 * sizeof(int16_t);
+        static const int16_t tail_silence[2048 * 2] = {0};
         bool ok = (pa_simple_write(pa, stereo_pcm, byte_len, &pa_err) == 0);
+        if (ok) (void)pa_simple_write(pa, tail_silence, sizeof(tail_silence), &pa_err);
         if (ok) pa_simple_drain(pa, &pa_err);
         pa_simple_free(pa);
         if (ok) return true;
@@ -1403,7 +1413,7 @@ static int run_cli_system_bell(int argc, char **argv)
     if (gm_prog < 0) gm_prog = 0;
     if (gm_prog > 127) gm_prog = 127;
 
-    const int sample_rate = 44100;
+    const int sample_rate = 48000;
     const size_t max_frames = (size_t)sample_rate * 3; /* up to 3.0s */
     int16_t *pcm = calloc(max_frames * 2, sizeof(int16_t));
     if (!pcm) return 1;

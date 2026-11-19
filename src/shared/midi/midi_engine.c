@@ -374,8 +374,10 @@ static bool setup_backend_locked(CkMidiEngine *eng)
     if (gain > 2.0) gain = 2.0;
 
     fluid_settings_setnum(settings, "synth.gain", gain);
-    fluid_settings_setnum(settings, "synth.sample-rate", 44100.0);
+    fluid_settings_setnum(settings, "synth.sample-rate", 48000.0);
     fluid_settings_setint(settings, "synth.polyphony", 256);
+    fluid_settings_setint(settings, "audio.period-size", 2048);
+    fluid_settings_setint(settings, "audio.periods", 4);
     fluid_settings_setint(settings, "synth.reverb.active", eng->cfg.reverb ? 1 : 0);
     fluid_settings_setint(settings, "synth.chorus.active", eng->cfg.chorus ? 1 : 0);
 
@@ -396,14 +398,14 @@ static bool setup_backend_locked(CkMidiEngine *eng)
 
     fluid_audio_driver_t *adriver = NULL;
     if (getenv("CK_MIDI_FORCE_HEADLESS") == NULL) {
-        adriver = new_fluid_audio_driver(settings, synth);
-        if (!adriver) {
-            static const char *const fallback_drivers[] = { "pipewire", "pulseaudio", "alsa" };
-            for (size_t di = 0; di < sizeof(fallback_drivers) / sizeof(fallback_drivers[0]) && !adriver; ++di) {
-                if (fluid_settings_setstr(settings, "audio.driver", fallback_drivers[di]) == FLUID_OK) {
-                    adriver = new_fluid_audio_driver(settings, synth);
-                }
+        static const char *const preferred_drivers[] = { "pulseaudio", "pipewire", "alsa" };
+        for (size_t di = 0; di < sizeof(preferred_drivers) / sizeof(preferred_drivers[0]) && !adriver; ++di) {
+            if (fluid_settings_setstr(settings, "audio.driver", preferred_drivers[di]) == FLUID_OK) {
+                adriver = new_fluid_audio_driver(settings, synth);
             }
+        }
+        if (!adriver) {
+            adriver = new_fluid_audio_driver(settings, synth);
         }
     }
 
@@ -1028,10 +1030,13 @@ int ck_midi_run_virtual_daemon(void)
 
     fluid_settings_t *settings = new_fluid_settings();
     fluid_settings_setnum(settings, "synth.gain", (double)cfg.gain_percent / 100.0);
-    fluid_settings_setnum(settings, "synth.sample-rate", 44100.0);
+    fluid_settings_setnum(settings, "synth.sample-rate", 48000.0);
     fluid_settings_setint(settings, "synth.polyphony", 256);
+    fluid_settings_setint(settings, "audio.period-size", 2048);
+    fluid_settings_setint(settings, "audio.periods", 4);
     fluid_settings_setint(settings, "synth.reverb.active", cfg.reverb ? 1 : 0);
     fluid_settings_setint(settings, "synth.chorus.active", cfg.chorus ? 1 : 0);
+    fluid_settings_setstr(settings, "audio.driver", "pulseaudio");
 
     fluid_synth_t *synth = new_fluid_synth(settings);
     int sf_id = fluid_synth_sfload(synth, sf_path, 1);

@@ -58,7 +58,6 @@ typedef struct AppState {
     Pixel        second_bg_normal;
     Pixel        second_bg_active;
     Boolean      second_color_cached;
-    Boolean      second_border_prev_active;
     XmFontList   sci_font_list;
     XFontStruct *sci_font_struct;
 
@@ -76,9 +75,7 @@ typedef struct AppState {
     Widget       btn_ac;
     Widget       view_mode_basic_btn;
     Widget       view_mode_sci_btn;
-    Widget       btn_sci_exp;
     Widget       btn_sci_10x;
-    Widget       btn_sci_ln;
     Widget       btn_sci_log10;
     Widget       btn_sci_sin;
     Widget       btn_sci_cos;

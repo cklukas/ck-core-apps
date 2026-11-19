@@ -19,6 +19,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <unistd.h>
+#include <time.h>
 #include <limits.h>
 #include <stdint.h>
 #include <locale.h>
@@ -244,6 +245,15 @@ static void cycle_trig_mode(AppState *app)
     update_trig_mode_display(app);
 }
 
+/* A value as an operand that can take any operator after it: a negative
+ * one is parenthesized, so that squaring a result of -5 gives (-5)^2. */
+static void format_operand(double value, char *out, size_t out_size)
+{
+    char num[40];
+    formula_format_value(value, num, sizeof(num));
+    snprintf(out, out_size, value < 0.0 ? "(%s)" : "%s", num);
+}
+
 static void seed_formula_if_empty(AppState *app)
 {
     if (!app) return;
@@ -252,9 +262,8 @@ static void seed_formula_if_empty(AppState *app)
         formula_mode_seed_with_last_result(app);
         return;
     }
-    double value = ck_calc_current_input(app);
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%.12g", value);
+    char buf[48];
+    format_operand(ck_calc_current_input(app), buf, sizeof(buf));
     formula_append_str(&app->formula_ctx, buf);
     app->formula_showing_result = false;
 }
@@ -283,19 +292,21 @@ static bool get_current_value(AppState *app, double *out_value)
     return true;
 }
 
-static bool append_formula_token(AppState *app, const char *text, Boolean seed_with_current)
+/* Append text to the formula. `continues` says whether the text applies to
+ * the value before it (an operator such as "^2" or "!"): then a result on
+ * the display, or the 0 of an empty formula, becomes that value first.
+ * Text that starts a value of its own (a constant, a function, "(")
+ * replaces a result on the display instead. */
+static bool append_formula_token(AppState *app, const char *text, Boolean continues)
 {
     if (!app || !text || app->mode != 1) return false;
     if (app->calc_state.error_state) {
         ck_calc_reset_state(app);
     }
-    if (app->formula_showing_result) {
-        formula_mode_seed_with_last_result(app);
+    if (continues) {
+        seed_formula_if_empty(app);
     } else {
         formula_mode_prepare_for_edit(app);
-        if (seed_with_current) {
-            seed_formula_if_empty(app);
-        }
     }
     if (!formula_append_str(&app->formula_ctx, text)) {
         formula_clear(&app->formula_ctx);
@@ -308,76 +319,6 @@ static bool append_formula_token(AppState *app, const char *text, Boolean seed_w
     return true;
 }
 
-static bool formula_append_token(AppState *app, const char *text)
-{
-    return append_formula_token(app, text, False);
-}
-
-static void store_formula_result(AppState *app, double value)
-{
-    if (!app) return;
-    formula_clear(&app->formula_ctx);
-    app->last_rand_len = 0;
-    app->last_rand_token[0] = '\0';
-    app->formula_last_result = value;
-    app->formula_showing_result = true;
-    ck_calc_set_display_from_double(app, value);
-    ck_calc_ensure_keyboard_focus(app);
-}
-
-static bool sci_compute_unary(const char *op, double input, double *out)
-{
-    if (!op || !out) return false;
-    double result = 0.0;
-    if (strcmp(op, "1/x") == 0) {
-        if (input == 0.0) return false;
-        result = 1.0 / input;
-    } else if (strcmp(op, "x^2") == 0) {
-        result = input * input;
-    } else if (strcmp(op, "x^3") == 0) {
-        result = input * input * input;
-    } else if (strcmp(op, "sqrt(x)") == 0 || strcmp(op, "sqrt") == 0) {
-        if (input < 0.0) return false;
-        result = sqrt(input);
-    } else if (strcmp(op, "3rd root(x)") == 0 || strcmp(op, "3rd_root") == 0) {
-        result = cbrt(input);
-    } else if (strcmp(op, "e^x") == 0) {
-        result = exp(input);
-    } else if (strcmp(op, "10^x") == 0) {
-        result = pow(10.0, input);
-    } else if (strcmp(op, "ln") == 0) {
-        if (input <= 0.0) return false;
-        result = log(input);
-    } else if (strcmp(op, "log10") == 0) {
-        if (input <= 0.0) return false;
-        result = log10(input);
-    } else if (strcmp(op, "x!") == 0) {
-        if (input < 0.0) return false;
-        double rounded = floor(input + 0.5);
-        if (fabs(input - rounded) > 1e-9) return false;
-        if (rounded > 20.0) return false;
-        double fact = 1.0;
-        for (int i = 2; i <= (int)rounded; ++i) {
-            fact *= (double)i;
-        }
-        result = fact;
-    } else if (strcmp(op, "sinh") == 0) {
-        result = sinh(input);
-    } else if (strcmp(op, "cosh") == 0) {
-        result = cosh(input);
-    } else if (strcmp(op, "tanh") == 0) {
-        result = tanh(input);
-    } else {
-        return false;
-    }
-
-    if (!isfinite(result)) {
-        return false;
-    }
-    *out = result;
-    return true;
-}
-
 void ck_calc_cb_append_str(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w;
@@ -385,7 +326,18 @@ void ck_calc_cb_append_str(Widget w, XtPointer client_data, XtPointer call_data)
     AppState *app = g_app;
     const char *text = (const char *)client_data;
     if (!app || !text || app->mode != 1) return;
-    (void)formula_append_token(app, text);
+    (void)append_formula_token(app, text, False);
+}
+
+/* EE: the exponent marker of a number, 1.5E3. It belongs to the number before it. */
+void ck_calc_cb_exponent(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    AppState *app = g_app;
+    if (!app || app->mode != 1) return;
+    (void)append_formula_token(app, "E", True);
 }
 
 void ck_calc_cb_insert_constant(Widget w, XtPointer client_data, XtPointer call_data)
@@ -395,17 +347,9 @@ void ck_calc_cb_insert_constant(Widget w, XtPointer client_data, XtPointer call_
     AppState *app = g_app;
     const char *name = (const char *)client_data;
     if (!app || !name || app->mode != 1) return;
-    double value = 0.0;
-    if (strcmp(name, "pi") == 0) {
-        value = 3.14159265358979323846;
-    } else if (strcmp(name, "e") == 0) {
-        value = 2.71828182845904523536;
-    } else {
-        return;
-    }
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%.12g", value);
-    (void)formula_append_token(app, buf);
+    if (strcmp(name, "pi") != 0 && strcmp(name, "e") != 0) return;
+    /* The name goes into the formula, so the constant keeps its full precision. */
+    (void)append_formula_token(app, name, False);
 }
 
 void ck_calc_cb_insert_random(Widget w, XtPointer client_data, XtPointer call_data)
@@ -433,7 +377,7 @@ void ck_calc_cb_insert_random(Widget w, XtPointer client_data, XtPointer call_da
 
     double value = (double)rand() / (double)RAND_MAX;
     char buf[32];
-    snprintf(buf, sizeof(buf), "%.12g", value);
+    formula_format_value(value, buf, sizeof(buf));
     if (!formula_append_str(&app->formula_ctx, buf)) {
         formula_clear(&app->formula_ctx);
         app->last_rand_len = 0;
@@ -469,78 +413,56 @@ void ck_calc_cb_unary_math(Widget w, XtPointer client_data, XtPointer call_data)
         ck_calc_ensure_keyboard_focus(app);
         return;
     }
-
     Boolean second = sci_visuals_is_second_active(app);
-    const char *token = NULL;
-    Boolean seed = False;
 
-    if (strcmp(op, "x!") == 0) {
-        token = "!";
-        seed = True;
-    } else if (strcmp(op, "x^2") == 0) {
-        token = "^2";
-        seed = True;
-    } else if (strcmp(op, "x^3") == 0) {
-        token = "^3";
-        seed = True;
-    } else if (strcmp(op, "x^y") == 0 || (second && strcmp(op, "e^x") == 0)) {
-        token = "^";
-        seed = True;
-    } else if (strcmp(op, "1/x") == 0) {
-        token = "^(-1)";
-        seed = True;
-    } else if (strcmp(op, "y root x") == 0) {
-        token = "^(1/";
-        seed = True;
-    } else if (strcmp(op, "sqrt(x)") == 0 || strcmp(op, "sqrt") == 0) {
-        token = second ? "asin(" : "sqrt(";
-    } else if (strcmp(op, "3rd root(x)") == 0 || strcmp(op, "3rd_root") == 0) {
-        token = second ? "acos(" : "cbrt(";
-    } else if (strcmp(op, "e^x") == 0) {
-        token = "e^";
-    } else if (strcmp(op, "10^x") == 0) {
-        token = second ? "2^" : "10^";
-    } else if (strcmp(op, "ln") == 0) {
-        token = "ln(";
-    } else if (strcmp(op, "log10") == 0) {
-        token = second ? "log2(" : "log10(";
-    } else if (strcmp(op, "sin") == 0) {
-        token = second ? "asin(" : "sin(";
-    } else if (strcmp(op, "cos") == 0) {
-        token = second ? "acos(" : "cos(";
-    } else if (strcmp(op, "tan") == 0) {
-        token = second ? "atan(" : "tan(";
-    } else if (strcmp(op, "sinh") == 0) {
-        token = second ? "asinh(" : "sinh(";
-    } else if (strcmp(op, "cosh") == 0) {
-        token = second ? "acosh(" : "cosh(";
-    } else if (strcmp(op, "tanh") == 0) {
-        token = second ? "atanh(" : "tanh(";
-    }
-
-    if (token) {
-        append_formula_token(app, token, seed);
-        return;
-    }
-
-    double value = 0.0;
-    if (!get_current_value(app, &value)) {
-        formula_clear(&app->formula_ctx);
-        set_error(app);
-        return;
-    }
-    double result = 0.0;
-    if (!sci_compute_unary(op, value, &result)) {
-        formula_clear(&app->formula_ctx);
-        set_error(app);
-        return;
-    }
-    if (app->mode == 1) {
-        store_formula_result(app, result);
-    } else {
-        ck_calc_set_display_from_double(app, result);
-        app->calc_state.entering_new = true;
+    if (strcmp(op, "1/x") == 0) {
+        /* The reciprocal of everything entered so far: 2+3 becomes 1/(2+3). */
+        if (app->calc_state.error_state) {
+            ck_calc_reset_state(app);
+        }
+        seed_formula_if_empty(app);
+        if (!formula_wrap(&app->formula_ctx, "1/(", ")")) {
+            formula_clear(&app->formula_ctx);
+            set_error(app);
+            return;
+        }
+        app->formula_showing_result = false;
+        formula_mode_update_display(app);
         ck_calc_ensure_keyboard_focus(app);
+        return;
+    }
+
+    /* Operators that follow a value, and functions that start one. */
+    static const struct {
+        const char *op;
+        const char *token;
+        const char *second_token;
+        Boolean     continues;
+    } keys[] = {
+        { "x!",    "!",      NULL,     True  },
+        { "x^2",   "^2",     NULL,     True  },
+        { "x^3",   "^3",     NULL,     True  },
+        { "x^y",   "^",      NULL,     True  },
+        { "x^1/y", "^(1/",   NULL,     True  },
+        { "sqrt",  "sqrt(",  NULL,     False },
+        { "cbrt",  "cbrt(",  NULL,     False },
+        { "e^x",   "e^",     NULL,     False },
+        { "10^x",  "10^",    "2^",     False },
+        { "ln",    "ln(",    NULL,     False },
+        { "log10", "log10(", "log2(",  False },
+        { "sin",   "sin(",   "asin(",  False },
+        { "cos",   "cos(",   "acos(",  False },
+        { "tan",   "tan(",   "atan(",  False },
+        { "sinh",  "sinh(",  "asinh(", False },
+        { "cosh",  "cosh(",  "acosh(", False },
+        { "tanh",  "tanh(",  "atanh(", False },
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        if (strcmp(op, keys[i].op) == 0) {
+            const char *token = (second && keys[i].second_token) ? keys[i].second_token : keys[i].token;
+            append_formula_token(app, token, keys[i].continues);
+            return;
+        }
     }
 }
 
@@ -607,12 +529,9 @@ void ck_calc_cb_memory_recall(Widget w, XtPointer client_data, XtPointer call_da
     if (!app || !app->memory_set) return;
     double value = app->memory_value;
     if (app->mode == 1) {
-        formula_clear(&app->formula_ctx);
-        app->formula_showing_result = false;
-        char buf[32];
-        snprintf(buf, sizeof(buf), "%.12g", value);
-        formula_append_str(&app->formula_ctx, buf);
-        formula_mode_update_display(app);
+        char buf[48];
+        format_operand(value, buf, sizeof(buf));
+        append_formula_token(app, buf, False);
     } else {
         ck_calc_set_display_from_double(app, value);
         app->calc_state.entering_new = true;
@@ -801,11 +720,9 @@ void formula_mode_seed_with_last_result(AppState *app)
 {
     if (!app) return;
     char tmp[64];
-    int needed = snprintf(tmp, sizeof(tmp), "%.12g", app->formula_last_result);
+    format_operand(app->formula_last_result, tmp, sizeof(tmp));
     formula_clear(&app->formula_ctx);
-    if (needed > 0) {
-        formula_append_str(&app->formula_ctx, tmp);
-    }
+    formula_append_str(&app->formula_ctx, tmp);
     app->formula_showing_result = false;
 }
 
@@ -888,18 +805,9 @@ static void key_press_handler(Widget w, XtPointer client_data, XEvent *event, Bo
     KeyCode kc_kp_enter = (dpy && app->shell) ? XKeysymToKeycode(dpy, XK_KP_Enter) : 0;
     KeyCode kc_return   = (dpy && app->shell) ? XKeysymToKeycode(dpy, XK_Return)   : 0;
 
-    fprintf(stderr, "[ck-calc] key: code=%u sym=%lu state=0x%x buf='%c'\n",
-            (unsigned int)kc,
-            (unsigned long)sym,
-            (unsigned int)event->xkey.state,
-            (keybuf[0] >= 32 && keybuf[0] < 127) ? keybuf[0] : ' ');
 
     if (sym == XK_Shift_L || sym == XK_Shift_R) {
         sci_visuals_handle_shift(app, sym, True);
-        fprintf(stderr, "[ck-calc] shift down (%s) code=%u state=0x%x\n",
-                (sym == XK_Shift_L) ? "left" : "right",
-                (unsigned int)kc,
-                (unsigned int)event->xkey.state);
     }
 
     /* Explicit keypad enter handling (some layouts map to keycode 108) */
@@ -970,7 +878,20 @@ static void key_press_handler(Widget w, XtPointer client_data, XEvent *event, Bo
         case XK_A:
         case XK_c:
         case XK_C:
+        case XK_Escape:
             activate_button(app->btn_ac, event);
+            return;
+        case XK_parenleft:
+            ck_calc_cb_append_str(NULL, (XtPointer)"(", NULL);
+            return;
+        case XK_parenright:
+            ck_calc_cb_append_str(NULL, (XtPointer)")", NULL);
+            return;
+        case XK_asciicircum:
+            ck_calc_cb_unary_math(NULL, (XtPointer)"x^y", NULL);
+            return;
+        case XK_exclam:
+            ck_calc_cb_unary_math(NULL, (XtPointer)"x!", NULL);
             return;
         case XK_plus:
         case XK_KP_Add:
@@ -1032,11 +953,6 @@ static void key_release_handler(Widget w, XtPointer client_data, XEvent *event, 
 
     if (sym == XK_Shift_L || sym == XK_Shift_R) {
         sci_visuals_handle_shift(g_app, sym, False);
-        KeyCode kc = event->xkey.keycode;
-        fprintf(stderr, "[ck-calc] shift up (%s) code=%u state=0x%x\n",
-                (sym == XK_Shift_L) ? "left" : "right",
-                (unsigned int)kc,
-                (unsigned int)event->xkey.state);
     }
 }
 
@@ -1309,6 +1225,7 @@ int main(int argc, char *argv[])
     setlocale(LC_ALL, "");
 
     ck_calc_init_locale_settings(&app);
+    srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
     app.show_thousands = true;
     app.mode = 0; /* basic by default */
     app.trig_mode = TRIG_MODE_RAD;

@@ -2,6 +2,24 @@
 
 ## 2026-11-19
 
+- Fix `ck-calc` correctness defects in both modes (`src/ck-calc/`,
+  `tests/ck_calc_test.c`, `docs/tools/ck-calc.md`, `Makefile`):
+  - Basic mode keeps the digits as typed, so `1.05` no longer turns into
+    `15`; `+/-` updates the display; `%` only takes a percentage of the
+    first operand after `+` or `-`.
+  - The formula evaluator gives powers precedence over the sign (`-2^2` is
+    `-4`), accepts implied products (`2pi`, `3(4+1)`), a postfix `%`, and
+    factorials up to `170!`; hyperbolic functions no longer depend on the
+    angle unit; `sin(pi)` and its relatives are exactly zero. Numbers use an
+    upper-case `E` for the exponent, so `e` is always the constant.
+  - Scientific keys: `pi` and `e` enter the constant by name, `1/x` and
+    `+/-` apply to the whole formula, `2nd` no longer relabels `m-`/`mr` or
+    turns the root keys into `asin`/`acos`, the top key row is created once,
+    and labels are short enough to fit their buttons.
+  - Number conversion is independent of the locale's decimal character,
+    copy takes a formula's value, `Rand` is seeded, and `(`, `)`, `^`, `!`
+    and `Escape` work from the keyboard.
+  - `make check` runs the new headless `ck-calc-test`.
 - Ship and integrate the 25-icon CDE 16-color toolbar icon set across
   `16x16`, `24x24`, `32x32`, and `48x48` (`data/icons/toolbar/`,
   `data/icons/toolbar/scalable/generate-toolbar-icons.py`,

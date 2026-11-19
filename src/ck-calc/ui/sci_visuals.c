@@ -1,6 +1,5 @@
 #include "sci_visuals.h"
 
-#include <stdio.h>
 #include <string.h>
 
 #include <Xm/Xm.h>
@@ -33,12 +32,8 @@ static void set_button_label(Widget btn, const char *label)
 void sci_visuals_register_button(AppState *app, const char *name, Widget button)
 {
     if (!app || !name || !button) return;
-    if (strcmp(name, "sciR1bC4") == 0) {
-        app->btn_sci_exp = button;
-    } else if (strcmp(name, "sciR1bC5") == 0) {
+    if (strcmp(name, "sciR2C5") == 0) {
         app->btn_sci_10x = button;
-    } else if (strcmp(name, "sciR3C4") == 0) {
-        app->btn_sci_ln = button;
     } else if (strcmp(name, "sciR3C5") == 0) {
         app->btn_sci_log10 = button;
     } else if (strcmp(name, "sciR4C1") == 0) {
@@ -64,16 +59,14 @@ static void refresh_second_button_labels(AppState *app, Boolean active)
         const char  *normal;
         const char  *alt;
     } swaps[] = {
-        { app->btn_sci_exp,  "e^x",     "y^x"     },
-        { app->btn_sci_10x,  "10^x",    "2^x"     },
-        { app->btn_sci_ln,   "ln",      "ln"      },
-        { app->btn_sci_log10,"log10",   "log 2"   },
-        { app->btn_sci_sin,  "sin",     "sin^-1"  },
-        { app->btn_sci_cos,  "cos",     "cos^-1"  },
-        { app->btn_sci_tan,  "tan",     "tan^-1"  },
-        { app->btn_sci_sinh, "sinh",    "sinh^-1" },
-        { app->btn_sci_cosh, "cosh",    "cosh^-1" },
-        { app->btn_sci_tanh, "tanh",    "tanh^-1" },
+        { app->btn_sci_10x,  "10^x",    "2^x"   },
+        { app->btn_sci_log10,"log10",   "log2"  },
+        { app->btn_sci_sin,  "sin",     "asin"  },
+        { app->btn_sci_cos,  "cos",     "acos"  },
+        { app->btn_sci_tan,  "tan",     "atan"  },
+        { app->btn_sci_sinh, "sinh",    "asinh" },
+        { app->btn_sci_cosh, "cosh",    "acosh" },
+        { app->btn_sci_tanh, "tanh",    "atanh" },
     };
     for (size_t i = 0; i < sizeof(swaps)/sizeof(swaps[0]); ++i) {
         Widget btn = swaps[i].btn;
@@ -136,14 +129,6 @@ void sci_visuals_update(AppState *app)
                   XmNbackground, bg,
                   NULL);
     refresh_second_button_labels(app, active);
-    if (app->second_border_prev_active != active) {
-        fprintf(stderr, "[ck-calc] 2nd border %s (top=%lu bottom=%lu bg=%lu)\n",
-                active ? "pressed" : "released",
-                (unsigned long)top,
-                (unsigned long)bottom,
-                (unsigned long)bg);
-        app->second_border_prev_active = active;
-    }
 }
 
 void sci_visuals_handle_shift(AppState *app, KeySym sym, Boolean down)
@@ -156,11 +141,6 @@ void sci_visuals_handle_shift(AppState *app, KeySym sym, Boolean down)
     } else {
         return;
     }
-    fprintf(stderr, "[ck-calc] shift %s -> active=%d (L=%d R=%d)\n",
-            down ? "down" : "up",
-            sci_visuals_is_second_active(app),
-            app->shift_left_down,
-            app->shift_right_down);
     sci_visuals_update(app);
 }
 
@@ -171,9 +151,6 @@ void sci_visuals_toggle_button(Widget w, XtPointer client_data, XtPointer call_d
     AppState *app = (AppState *)client_data;
     if (!app) return;
     app->second_mouse_pressed = !app->second_mouse_pressed;
-    fprintf(stderr, "[ck-calc] 2nd mouse toggle (%s) -> active=%d\n",
-            app->second_mouse_pressed ? "press" : "release",
-            sci_visuals_is_second_active(app));
     sci_visuals_update(app);
 }
 
@@ -184,7 +161,6 @@ void sci_visuals_arm_button(Widget w, XtPointer client_data, XtPointer call_data
     AppState *app = (AppState *)client_data;
     if (!app) return;
     if (sci_visuals_is_second_active(app)) {
-        fprintf(stderr, "[ck-calc] 2nd arm: keeping border pressed\n");
         sci_visuals_update(app);
     }
 }
@@ -198,14 +174,11 @@ void sci_visuals_second_button_event(Widget w, XtPointer client_data, XEvent *ev
     if (!app) return;
     switch (event->type) {
         case ButtonPress:
-            fprintf(stderr, "[ck-calc] 2nd mouse down\n");
             if (sci_visuals_is_second_active(app)) {
-                fprintf(stderr, "[ck-calc] 2nd already active; keeping border pressed\n");
                 sci_visuals_update(app);
             }
             break;
         case ButtonRelease:
-            fprintf(stderr, "[ck-calc] 2nd mouse up\n");
             break;
         default:
             break;

@@ -9,6 +9,7 @@
 #include <Xm/CutPaste.h>
 
 #include "logic/display_api.h"
+#include "logic/formula_eval.h"
 
 static void copy_flash_reset(XtPointer client_data, XtIntervalId *id)
 {
@@ -45,7 +46,16 @@ void ck_calc_clipboard_copy(AppState *app)
         XtRemoveTimeOut(app->copy_flash_id);
         app->copy_flash_id = 0;
     }
-    double val = ck_calc_current_input(app);
+    /* Copy the value, not the text: of a formula that is its result. A
+     * formula that does not evaluate has no value to copy. */
+    double val = 0.0;
+    if (app->mode == 1 && app->formula_showing_result) {
+        val = app->formula_last_result;
+    } else if (app->mode == 1 && !formula_is_empty(&app->formula_ctx)) {
+        if (!formula_evaluate(&app->formula_ctx, &val, app->trig_mode)) return;
+    } else {
+        val = ck_calc_current_input(app);
+    }
     strncpy(app->copy_flash_backup, app->display, sizeof(app->copy_flash_backup) - 1);
     app->copy_flash_backup[sizeof(app->copy_flash_backup) - 1] = '\0';
 
@@ -82,21 +92,17 @@ void ck_calc_clipboard_paste(AppState *app)
     Window win = XtWindow(app->shell);
     Time ts = XtLastTimestampProcessed(dpy);
 
-    fprintf(stderr, "[ck-calc] paste: starting\n");
 
     char data[512];
     unsigned long out_len = 0;
     long private_id = 0;
     int status = XmClipboardStartRetrieve(dpy, win, ts);
     if (status == ClipboardSuccess || status == ClipboardTruncate) {
-        fprintf(stderr, "[ck-calc] paste: start retrieve ok (%d)\n", status);
         status = XmClipboardRetrieve(dpy, win, "STRING", data, sizeof(data)-1, (unsigned long *)&out_len, &private_id);
         if (status != ClipboardSuccess && status != ClipboardTruncate) {
-            fprintf(stderr, "[ck-calc] paste: STRING failed, trying COMPOUND_TEXT (%d)\n", status);
             status = XmClipboardRetrieve(dpy, win, "COMPOUND_TEXT", data, sizeof(data)-1, (unsigned long *)&out_len, &private_id);
         }
         if (status != ClipboardSuccess && status != ClipboardTruncate) {
-            fprintf(stderr, "[ck-calc] paste: COMPOUND_TEXT failed, trying UTF8_STRING (%d)\n", status);
             status = XmClipboardRetrieve(dpy, win, "UTF8_STRING", data, sizeof(data)-1, (unsigned long *)&out_len, &private_id);
         }
         XmClipboardEndRetrieve(dpy, win);
@@ -114,10 +120,8 @@ void ck_calc_clipboard_paste(AppState *app)
         memcpy(data, buf, copy_len);
         data[copy_len] = '\0';
         XFree(buf);
-        fprintf(stderr, "[ck-calc] paste: fallback cut buffer len=%zu data='%s'\n", copy_len, data);
     } else {
         data[(out_len < sizeof(data)-1) ? out_len : (sizeof(data)-1)] = '\0';
-        fprintf(stderr, "[ck-calc] paste: retrieved len=%lu data='%s'\n", out_len, data);
     }
 
     char cleaned[128];
@@ -139,23 +143,26 @@ void ck_calc_clipboard_paste(AppState *app)
     }
     cleaned[pos] = '\0';
 
-    fprintf(stderr, "[ck-calc] paste: cleaned='%s'\n", cleaned);
 
     if (pos == 0) {
-        fprintf(stderr, "[ck-calc] paste: nothing to parse\n");
         return;
     }
 
     char *endptr = NULL;
     double val = strtod(cleaned, &endptr);
     if (!endptr || endptr == cleaned) {
-        fprintf(stderr, "[ck-calc] paste: strtod failed\n");
         return;
     }
     /* allow trailing garbage: ignore after parsed number */
 
-    fprintf(stderr, "[ck-calc] paste: parsed=%f\n", val);
     ck_calc_set_display_from_double(app, val);
+    if (app->mode == 1) {
+        /* In a formula the pasted number stands like a result: an operator
+         * continues from it, a digit replaces it. */
+        formula_clear(&app->formula_ctx);
+        app->formula_last_result = val;
+        app->formula_showing_result = true;
+    }
     strncpy(app->paste_flash_backup, app->display, sizeof(app->paste_flash_backup) - 1);
     app->paste_flash_backup[sizeof(app->paste_flash_backup) - 1] = '\0';
     app->paste_flash_id = XtAppAddTimeOut(app->app_context, 500, paste_flash_reset, (XtPointer)app);

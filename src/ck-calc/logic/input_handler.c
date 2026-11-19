@@ -108,6 +108,7 @@ void input_handler_handle_backspace(AppState *app)
         state->entering_new = true;
     } else {
         app->display[len - 1] = '\0';
+        state->entering_new = false;
         ck_calc_reformat_display(app);
     }
     ck_calc_ensure_keyboard_focus(app);
@@ -124,17 +125,29 @@ void input_handler_handle_toggle_sign(AppState *app)
 {
     if (!app) return;
     CalcState *state = &app->calc_state;
+
     if (app->mode == 1) {
+        /* A formula is negated as a whole: "-(...)", and back again. */
+        ensure_reset_on_error(app);
+        if (app->formula_showing_result) {
+            formula_mode_seed_with_last_result(app);
+        }
+        if (formula_toggle_sign(&app->formula_ctx)) {
+            formula_mode_update_display(app);
+        }
         ck_calc_ensure_keyboard_focus(app);
         return;
     }
+
     if (state->error_state) {
         ck_calc_reset_state(app);
         return;
     }
+
     if (strcmp(app->display, "0") == 0) {
         return;
     }
+
     if (app->display[0] == '-') {
         memmove(app->display, app->display + 1, strlen(app->display));
     } else {
@@ -144,6 +157,7 @@ void input_handler_handle_toggle_sign(AppState *app)
             app->display[0] = '-';
         }
     }
+    ck_calc_reformat_display(app);
     ck_calc_ensure_keyboard_focus(app);
 }
 
@@ -151,20 +165,19 @@ void input_handler_handle_percent(AppState *app)
 {
     if (!app) return;
     CalcState *state = &app->calc_state;
+
     if (app->mode == 1) {
-        ck_calc_ensure_keyboard_focus(app);
+        /* In a formula the percent sign is a postfix operator: 10% is 0.1. */
+        input_handler_handle_operator(app, '%');
         return;
     }
+
     if (state->error_state) {
         ck_calc_reset_state(app);
         return;
     }
-    double value = ck_calc_current_input(app);
-    if (state->has_pending_value) {
-        value = state->stored_value * value / 100.0;
-    } else {
-        value = value / 100.0;
-    }
+
+    double value = calc_state_percent(state, ck_calc_current_input(app));
     ck_calc_set_display_from_double(app, value);
     state->entering_new = true;
     state->last_op = 0;

@@ -77,7 +77,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-mines \
             $(BIN_DIR)/ck-plasma-1
 
-.PHONY: all clean install-toolbar-icons uninstall-toolbar-icons checkcheck-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-launch ck-polkit-agent ck-view ck-pdf ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean install-toolbar-icons uninstall-toolbar-icons check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-launch ck-polkit-agent ck-view ck-pdf ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -102,7 +102,7 @@ VIEW_LIBS := $(shell pkg-config --libs gdk-pixbuf-2.0 librsvg-2.0 libwebp cairo 
 PDF_CFLAGS := $(shell pkg-config --cflags poppler-glib cairo 2>/dev/null)
 PDF_LIBS := $(shell pkg-config --libs poppler-glib cairo 2>/dev/null)
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -114,6 +114,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-tasks-test; \
 	fi
 	$(BUILD_DIR)/ck-launch-test
+	$(BUILD_DIR)/ck-calc-test
 	$(BUILD_DIR)/ck-polkit-agent-test
 	$(BUILD_DIR)/ck-view-test
 	$(BUILD_DIR)/ck-pdf-test
@@ -134,6 +135,11 @@ $(BUILD_DIR)/ck-mixer-pulse-test: tests/ck_mixer_pulse_test.c src/ck-mixer/ck-mi
 	$(CC) $(CFLAGS) $(PULSE_CFLAGS) tests/ck_mixer_pulse_test.c \
 		src/ck-mixer/ck-mixer-pulse.c \
 		-o $@ $(if $(PULSE_LIBS),$(PULSE_LIBS),-lpulse) -lpthread -lm
+
+$(BUILD_DIR)/ck-calc-test: tests/ck_calc_test.c src/ck-calc/logic/formula_eval.c src/ck-calc/logic/formula_eval.h src/ck-calc/logic/calc_state.c src/ck-calc/logic/calc_state.h src/ck-calc/logic/trig_mode.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) tests/ck_calc_test.c src/ck-calc/logic/formula_eval.c \
+		src/ck-calc/logic/calc_state.c -o $@ -lm
 
 $(BUILD_DIR)/ck-launch-test: tests/ck_launch_test.c src/ck-launch/ck-launch-index.c src/ck-launch/ck-launch-index.h
 	@mkdir -p $(dir $@)

@@ -22,7 +22,25 @@ Switch modes from **View → Basic** or **View → Scientific**:
 - **Palette integration:** Operator buttons (`/`, `*`, `-`, `+`, `=`) and top utility keys (`<`, `AC`, `%`) read the active CDE `ColorObj` color sets (`src/shared/cde_palette.c`) so keypad contrast tracks the current CDE Style Manager palette.
 - **Thousands separators:** Toggle **View → Show thousands separators** to group integer digits according to the active locale.
 - **Angle units (Scientific mode):** An indicator bar beneath the display highlights the active unit (`Rad`, `Deg`, `Grad`, or `Turn`), cycled with the keypad's angle button.
-- **Shift / `2nd` functions (Scientific mode):** Toggle the `2nd` key—or hold `Shift` on the keyboard—to switch trigonometric and logarithmic keys to their inverse/alternate forms (`sin⁻¹`, `cos⁻¹`, `tan⁻¹`, `sinh⁻¹`, `cosh⁻¹`, `tanh⁻¹`).
+- **Shift / `2nd` functions (Scientific mode):** Toggle the `2nd` key—or hold `Shift` on the keyboard—to switch the trigonometric keys to their inverses (`asin`, `acos`, `atan`, `asinh`, `acosh`, `atanh`), `10^x` to `2^x` and `log10` to `log2`. All other keys keep their function.
+
+## Formulas (Scientific mode)
+
+The display shows the formula as it is typed; `=` evaluates it.
+
+| Rule | Example |
+| --- | --- |
+| `*` and `/` before `+` and `-`; powers before the sign; powers group from the right | `-2^2` is `-4`, `2^3^2` is `512` |
+| A value directly before a parenthesis, constant or function is multiplied | `2pi`, `3(4+1)`, `2sqrt(16)` |
+| `!` and `%` follow the value they apply to; `%` means "divided by 100" | `2+3!` is `8`, `200*10%` is `20` |
+| `pi` and `e` are entered by name and keep their full precision | `sin(pi)` is `0` |
+| `EE` writes the exponent marker `E` of a number | `1.5E3` is `1500` |
+| `1/x` takes the reciprocal of everything entered so far | `2+3` becomes `1/(2+3)` |
+| `+/-` negates everything entered so far, and back | `2+3` becomes `-(2+3)` |
+| `x^1/y` starts a root as a power | `8^(1/3)` |
+| Trigonometric functions use the selected angle unit; hyperbolic functions never do | `sinh(1)` is the same in `Deg` and `Rad` |
+
+After a result, an operator key continues from that result, while a digit, constant or function starts a new formula. `mr` inserts the stored value at the end of the formula. Factorials are defined for whole numbers from 0 to 170. An incomplete or undefined formula shows `Error`.
 
 ## Menus and clipboard
 
@@ -44,7 +62,8 @@ Switch modes from **View → Basic** or **View → Scientific**:
 - **Decimal separator:** Locale decimal character (`.` or `,`) and `KP_Decimal`.
 - **Evaluate:** `=`, `Return`, or `KP_Enter`.
 - **Backspace:** `BackSpace`, `Delete`, or `KP_Delete` (`<`).
-- **All Clear (`AC`):** `A` or `C` (case-insensitive).
+- **All Clear (`AC`):** `A`, `C` (case-insensitive) or `Escape`.
+- **Scientific mode:** `(`, `)`, `^` (power) and `!` (factorial).
 - **Temporary `2nd` modifier:** Hold `Shift_L` or `Shift_R` in Scientific mode.
 
 > [!NOTE]
@@ -61,5 +80,6 @@ ck-calc [-session <session_id>] [Xt options...]
 
 ## Current limitations
 
-- Sign toggle (`+/-`) and percent (`%`) operate in **Basic** mode only; in **Scientific** mode use unary `-` and explicit division in expressions.
+- Function names cannot be typed on the keyboard; use the keypad for them.
+- In **Basic** mode `%` after `+` or `-` takes the percentage of the first operand (`200 + 10 %` adds 20); in a **Scientific** formula `%` always means "divided by 100".
 - Window dimensions are fixed to each mode's keypad metrics (maximize and manual resize decorations are disabled).

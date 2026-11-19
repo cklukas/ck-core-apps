@@ -1,7 +1,9 @@
 #include "formula_eval.h"
 
 #include <ctype.h>
+#include <float.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,20 +17,59 @@ static void skip_spaces(const char **ptr)
     }
 }
 
+/* Grammar, loosest binding first:
+ *   expression := term (('+' | '-') term)*
+ *   term       := unary (('*' | '/') unary | implied-product)*
+ *   unary      := ('+' | '-') unary | power
+ *   power      := postfix ('^' unary)?
+ *   postfix    := primary ('!' | '%')*
+ *   primary    := number | constant | function '(' expression ')' | '(' expression ')'
+ * So -2^2 is -(2^2), 2^-3 is allowed, and 2^3^2 is 2^(3^2). A value followed
+ * directly by a parenthesis, a constant or a function is an implied product:
+ * 2pi, 3(4+1), 2sin(1). */
 static double parse_expression(const char **ptr, TrigMode mode, bool *ok);
-static double parse_term(const char **ptr, TrigMode mode, bool *ok);
-static double parse_power(const char **ptr, TrigMode mode, bool *ok);
+static double parse_unary(const char **ptr, TrigMode mode, bool *ok);
 
+/* A number is digits with an optional fraction and an optional exponent
+ * written with an upper-case E ("1.5E-3"). A lower-case e is the constant,
+ * so "2e+3" means 2*e + 3 and never two thousand. The text is always in the
+ * C notation with '.', whatever the display shows. */
 static double parse_number(const char **ptr, bool *ok)
 {
     if (!ptr || !*ptr || !ok) return 0.0;
-    char *end = NULL;
-    double value = strtod(*ptr, &end);
-    if (end == *ptr) {
+    const char *p = *ptr;
+    bool digits = false;
+    while (isdigit((unsigned char)*p)) { p++; digits = true; }
+    if (*p == '.') {
+        p++;
+        while (isdigit((unsigned char)*p)) { p++; digits = true; }
+    }
+    if (!digits) {
         *ok = false;
         return 0.0;
     }
-    *ptr = end;
+    if (*p == 'E') {
+        const char *q = p + 1;
+        if (*q == '+' || *q == '-') q++;
+        if (isdigit((unsigned char)*q)) {
+            while (isdigit((unsigned char)*q)) q++;
+            p = q;
+        }
+    }
+    char buf[80];
+    size_t len = (size_t)(p - *ptr);
+    if (len >= sizeof(buf)) {
+        *ok = false;
+        return 0.0;
+    }
+    memcpy(buf, *ptr, len);
+    buf[len] = '\0';
+    double value = strtod(buf, NULL);
+    if (!isfinite(value)) {
+        *ok = false;
+        return 0.0;
+    }
+    *ptr = p;
     return value;
 }
 
@@ -73,6 +114,15 @@ static double radians_to_mode(double value, TrigMode mode)
     }
 }
 
+/* sin, cos and tan of an angle that is a multiple of a quarter turn only up
+ * to rounding come out as a few 1e-16 instead of zero. Anything below the
+ * rounding error of the angle itself is that noise, not a result. */
+static double trig_clean(double result, double radians)
+{
+    double noise = DBL_EPSILON * (fabs(radians) > 1.0 ? fabs(radians) : 1.0);
+    return fabs(result) < noise ? 0.0 : result;
+}
+
 static double apply_function(const char *name, double arg, TrigMode mode, bool *ok)
 {
     if (!name || !ok) return 0.0;
@@ -94,11 +144,11 @@ static double apply_function(const char *name, double arg, TrigMode mode, bool *
     } else if (strcmp(name, "exp") == 0) {
         result = exp(arg);
     } else if (strcmp(name, "sin") == 0) {
-        result = sin(angle_to_radians(arg, mode));
+        result = trig_clean(sin(angle_to_radians(arg, mode)), angle_to_radians(arg, mode));
     } else if (strcmp(name, "cos") == 0) {
-        result = cos(angle_to_radians(arg, mode));
+        result = trig_clean(cos(angle_to_radians(arg, mode)), angle_to_radians(arg, mode));
     } else if (strcmp(name, "tan") == 0) {
-        result = tan(angle_to_radians(arg, mode));
+        result = trig_clean(tan(angle_to_radians(arg, mode)), angle_to_radians(arg, mode));
     } else if (strcmp(name, "asin") == 0) {
         if (arg < -1.0 || arg > 1.0) { *ok = false; return 0.0; }
         result = radians_to_mode(asin(arg), mode);
@@ -108,19 +158,19 @@ static double apply_function(const char *name, double arg, TrigMode mode, bool *
     } else if (strcmp(name, "atan") == 0) {
         result = radians_to_mode(atan(arg), mode);
     } else if (strcmp(name, "sinh") == 0) {
-        result = sinh(angle_to_radians(arg, mode));
+        result = sinh(arg);
     } else if (strcmp(name, "cosh") == 0) {
-        result = cosh(angle_to_radians(arg, mode));
+        result = cosh(arg);
     } else if (strcmp(name, "tanh") == 0) {
-        result = tanh(angle_to_radians(arg, mode));
+        result = tanh(arg);
     } else if (strcmp(name, "asinh") == 0) {
-        result = radians_to_mode(asinh(arg), mode);
+        result = asinh(arg);
     } else if (strcmp(name, "acosh") == 0) {
         if (arg < 1.0) { *ok = false; return 0.0; }
-        result = radians_to_mode(acosh(arg), mode);
+        result = acosh(arg);
     } else if (strcmp(name, "atanh") == 0) {
         if (arg <= -1.0 || arg >= 1.0) { *ok = false; return 0.0; }
-        result = radians_to_mode(atanh(arg), mode);
+        result = atanh(arg);
     } else if (strcmp(name, "inv") == 0) {
         if (arg == 0.0) { *ok = false; return 0.0; }
         result = 1.0 / arg;
@@ -141,7 +191,7 @@ static double apply_factorial(double value, bool *ok)
     if (value < 0.0) { *ok = false; return 0.0; }
     double rounded = floor(value + 0.5);
     if (fabs(value - rounded) > 1e-9) { *ok = false; return 0.0; }
-    if (rounded > 20.0) { *ok = false; return 0.0; }
+    if (rounded > 170.0) { *ok = false; return 0.0; }   /* 171! exceeds a double */
     double result = 1.0;
     for (int i = 2; i <= (int)rounded; ++i) {
         result *= (double)i;
@@ -215,22 +265,14 @@ static double parse_postfix(const char **ptr, TrigMode mode, bool *ok)
             if (!*ok) return 0.0;
             continue;
         }
+        if (**ptr == '%') {
+            (*ptr)++;
+            value /= 100.0;
+            continue;
+        }
         break;
     }
     return value;
-}
-
-static double parse_unary(const char **ptr, TrigMode mode, bool *ok)
-{
-    if (!ptr || !*ptr || !ok) return 0.0;
-    skip_spaces(ptr);
-    if (**ptr == '+' || **ptr == '-') {
-        char sign = **ptr;
-        (*ptr)++;
-        double value = parse_unary(ptr, mode, ok);
-        return (sign == '-') ? -value : value;
-    }
-    return parse_postfix(ptr, mode, ok);
 }
 
 static double safe_pow(double base, double exp, bool *ok)
@@ -247,32 +289,48 @@ static double safe_pow(double base, double exp, bool *ok)
     }
     return result;
 }
-
 static double parse_power(const char **ptr, TrigMode mode, bool *ok)
 {
     if (!ptr || !*ptr || !ok) return 0.0;
-    double base = parse_unary(ptr, mode, ok);
+    double base = parse_postfix(ptr, mode, ok);
     if (!*ok) return 0.0;
     skip_spaces(ptr);
     if (**ptr == '^') {
         (*ptr)++;
-        double exponent = parse_power(ptr, mode, ok);
+        double exponent = parse_unary(ptr, mode, ok);
         if (!*ok) return 0.0;
         base = safe_pow(base, exponent, ok);
     }
     return base;
 }
-
+static double parse_unary(const char **ptr, TrigMode mode, bool *ok)
+{
+    if (!ptr || !*ptr || !ok) return 0.0;
+    skip_spaces(ptr);
+    if (**ptr == '+' || **ptr == '-') {
+        char sign = **ptr;
+        (*ptr)++;
+        double value = parse_unary(ptr, mode, ok);
+        return (sign == '-') ? -value : value;
+    }
+    return parse_power(ptr, mode, ok);
+}
 static double parse_term(const char **ptr, TrigMode mode, bool *ok)
 {
     if (!ptr || !*ptr || !ok) return 0.0;
-    double value = parse_power(ptr, mode, ok);
+    double value = parse_unary(ptr, mode, ok);
     while (*ok) {
         skip_spaces(ptr);
         char op = **ptr;
+        if (op == '(' || isalpha((unsigned char)op)) {
+            double rhs = parse_power(ptr, mode, ok);   /* implied product */
+            if (!*ok) break;
+            value *= rhs;
+            continue;
+        }
         if (op != '*' && op != '/') break;
         (*ptr)++;
-        double rhs = parse_power(ptr, mode, ok);
+        double rhs = parse_unary(ptr, mode, ok);
         if (!*ok) break;
         if (op == '*') {
             value *= rhs;
@@ -286,7 +344,6 @@ static double parse_term(const char **ptr, TrigMode mode, bool *ok)
     }
     return value;
 }
-
 static double parse_expression(const char **ptr, TrigMode mode, bool *ok)
 {
     if (!ptr || !*ptr || !ok) return 0.0;
@@ -359,6 +416,49 @@ bool formula_backspace(FormulaCtx *ctx)
     return true;
 }
 
+bool formula_wrap(FormulaCtx *ctx, const char *prefix, const char *suffix)
+{
+    if (!ctx || !prefix || !suffix) return false;
+    size_t pre = strlen(prefix);
+    size_t suf = strlen(suffix);
+    if (ctx->len + pre + suf >= sizeof(ctx->buffer)) return false;
+    memmove(ctx->buffer + pre, ctx->buffer, ctx->len);
+    memcpy(ctx->buffer, prefix, pre);
+    memcpy(ctx->buffer + pre + ctx->len, suffix, suf);
+    ctx->len += pre + suf;
+    ctx->buffer[ctx->len] = '\0';
+    return true;
+}
+/* True when the text is "-(" ... ")" with that parenthesis closing at the very end. */
+static bool is_negated_group(const FormulaCtx *ctx)
+{
+    if (ctx->len < 3 || ctx->buffer[0] != '-' || ctx->buffer[1] != '(' ||
+        ctx->buffer[ctx->len - 1] != ')') {
+        return false;
+    }
+    int depth = 0;
+    for (size_t i = 1; i < ctx->len; ++i) {
+        if (ctx->buffer[i] == '(') depth++;
+        if (ctx->buffer[i] == ')' && --depth == 0) return i == ctx->len - 1;
+    }
+    return false;
+}
+bool formula_toggle_sign(FormulaCtx *ctx)
+{
+    if (!ctx || ctx->len == 0) return false;
+    if (is_negated_group(ctx)) {
+        memmove(ctx->buffer, ctx->buffer + 2, ctx->len - 3);
+        ctx->len -= 3;
+        ctx->buffer[ctx->len] = '\0';
+        return true;
+    }
+    return formula_wrap(ctx, "-(", ")");
+}
+void formula_format_value(double value, char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    snprintf(out, out_size, "%.12G", value);
+}
 bool formula_evaluate(const FormulaCtx *ctx, double *out_value, TrigMode mode)
 {
     if (!ctx || !out_value) return false;
@@ -367,7 +467,7 @@ bool formula_evaluate(const FormulaCtx *ctx, double *out_value, TrigMode mode)
     bool ok = true;
     double value = parse_expression(&ptr, mode, &ok);
     skip_spaces(&ptr);
-    if (!ok || *ptr != '\0') return false;
+    if (!ok || *ptr != '\0' || !isfinite(value)) return false;
     *out_value = value;
     return true;
 }

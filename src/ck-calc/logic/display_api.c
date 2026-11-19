@@ -10,6 +10,7 @@
 
 #include "../app_state.h"
 #include "formula_eval.h"
+#include "calc_state.h"
 
 static void update_display(AppState *app)
 {
@@ -26,7 +27,7 @@ static void format_number(AppState *app, double value, char *out, size_t out_len
     if (!app || !out || out_len == 0) return;
 
     char tmp[128];
-    snprintf(tmp, sizeof(tmp), "%.12g", value);
+    snprintf(tmp, sizeof(tmp), "%.12G", value);
 
     const char *exp_part = strchr(tmp, 'e');
     if (!exp_part) exp_part = strchr(tmp, 'E');
@@ -123,7 +124,7 @@ static double current_input(AppState *app)
     char buf[128];
     size_t bpos = 0;
     for (const char *p = app->display; *p && bpos + 1 < sizeof(buf); ++p) {
-        if (app->show_thousands && *p == app->thousands_char) continue;
+        if (*p == app->thousands_char) continue;
         if (*p == app->decimal_char && app->decimal_char != '.') {
             buf[bpos++] = '.';
             continue;
@@ -197,23 +198,12 @@ void ck_calc_ensure_keyboard_focus(AppState *app)
 void ck_calc_reformat_display(AppState *app)
 {
     if (!app || app->calc_state.error_state) return;
-
-    size_t len = strlen(app->display);
-    if (len > 0 && app->display[len - 1] == app->decimal_char) {
-        double val = current_input(app);
-        char tmp[MAX_DISPLAY_LEN];
-        format_number(app, val, tmp, sizeof(tmp));
-        size_t used = strlen(tmp);
-        if (used + 1 < sizeof(app->display)) {
-            memcpy(app->display, tmp, used);
-            app->display[used] = app->decimal_char;
-            app->display[used + 1] = '\0';
-            update_display(app);
-        }
-        return;
-    }
-
-    double val = current_input(app);
-    ck_calc_set_display_from_double(app, val);
-    app->calc_state.entering_new = false;
+    /* Regroup the text itself. Converting it to a number and back would
+     * drop what the user has typed but a number does not hold: the zero in
+     * "1.0" on the way to "1.05", or digits beyond the display precision. */
+    char tmp[MAX_DISPLAY_LEN];
+    calc_regroup_number_text(app->display, app->decimal_char, app->thousands_char,
+                             app->show_thousands, tmp, sizeof(tmp));
+    memcpy(app->display, tmp, sizeof(app->display));
+    update_display(app);
 }

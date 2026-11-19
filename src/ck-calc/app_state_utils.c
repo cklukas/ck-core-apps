@@ -18,6 +18,12 @@ void ck_calc_init_locale_settings(AppState *app)
     app->thousands_char = (lc && lc->thousands_sep && lc->thousands_sep[0])
                               ? lc->thousands_sep[0]
                               : ',';
+    if (app->thousands_char == app->decimal_char) {
+        app->thousands_char = (app->decimal_char == ',') ? '.' : ',';
+    }
+    /* The locale only decides what the display shows. Every conversion
+     * between text and numbers inside the program uses the C notation. */
+    setlocale(LC_NUMERIC, "C");
 }
 
 void ck_calc_load_view_state(AppState *app)

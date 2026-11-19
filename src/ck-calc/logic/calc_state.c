@@ -1,6 +1,7 @@
 #include "calc_state.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 void calc_state_init(CalcState *state)
 {
@@ -64,4 +65,49 @@ bool calc_state_apply_operation(CalcState *state, char op, double rhs, double *o
 
     *out = result;
     return true;
+}
+
+double calc_state_percent(const CalcState *state, double value)
+{
+    if (state && state->has_pending_value &&
+        (state->pending_op == '+' || state->pending_op == '-')) {
+        return state->stored_value * value / 100.0;
+    }
+    return value / 100.0;
+}
+
+void calc_regroup_number_text(const char *in, char decimal_char, char thousands_char,
+                              bool group, char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    if (!in) return;
+
+    char digits[128];
+    size_t ndigits = 0;
+    const char *p = in;
+    size_t pos = 0;
+    if (*p == '-' || *p == '+') {
+        if (pos + 1 < out_size) out[pos++] = *p;
+        p++;
+    }
+    /* integer digits, dropping any grouping already present */
+    while (*p && *p != decimal_char && *p != 'E' && *p != 'e') {
+        if (*p != thousands_char && ndigits + 1 < sizeof(digits)) {
+            digits[ndigits++] = *p;
+        }
+        p++;
+    }
+    for (size_t i = 0; i < ndigits && pos + 1 < out_size; ++i) {
+        out[pos++] = digits[i];
+        size_t left = ndigits - 1 - i;
+        if (group && left > 0 && left % 3 == 0 && pos + 1 < out_size) {
+            out[pos++] = thousands_char;
+        }
+    }
+    /* fraction and exponent, verbatim */
+    while (*p && pos + 1 < out_size) {
+        out[pos++] = *p++;
+    }
+    out[pos] = '\0';
 }

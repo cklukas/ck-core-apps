@@ -18,6 +18,7 @@
 #include "../../shared/session_utils.h"
 #include "../../shared/about_dialog.h"
 #include "../logic/display_api.h"
+#include "../logic/formula_mode.h"
 #include "../app_state_utils.h"
 
 static Widget g_about_shell = NULL;
@@ -139,7 +140,13 @@ void menu_handlers_cb_toggle_thousands(Widget w, XtPointer client_data, XtPointe
     if (app->session_data) {
         session_data_set_int(app->session_data, "show_thousands", app->show_thousands ? 1 : 0);
     }
-    ck_calc_reformat_display(app);
+    if (app->mode != 1) {
+        ck_calc_reformat_display(app);
+    } else if (app->formula_showing_result) {
+        ck_calc_set_display_from_double(app, app->formula_last_result);
+    } else {
+        formula_mode_update_display(app);   /* a formula is shown ungrouped */
+    }
     ck_calc_ensure_keyboard_focus(app);
 }
 

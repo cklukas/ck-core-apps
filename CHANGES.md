@@ -2,6 +2,43 @@
 
 ## 2026-11-19
 
+- Add **`ck-video`** Windows 95-style FFmpeg multimedia video player with
+  100% edge-to-edge center-cropped live desktop icons and on-demand HD–4K
+  seamless Plasma demo generation with formula-driven atmospheric audio
+  (`src/ck-video/`, `data/applications/ck-video.desktop`,
+  `data/icons/generate-video-icons.py`, `tests/ck_video_test.c`,
+  `docs/tools/ck-video.md`, `Makefile`, `scripts/build-native.sh`,
+  `.github/workflows/build.yml`, `ckdocs.yml`, `docs/apps.md`,
+  `docs/dynamic-icons.md`, `docs/build.md`):
+  - **FFmpeg playback & X11 `MIT-SHM` engine (`src/ck-video/`):** Decode
+    `.mp4`, `.mkv`, `.webm`, `.mov`, `.avi`, `.m4v`, `.mpg`, `.ogv`, `.flv`,
+    `.ts`, and `.wmv` via `libavformat`, `libavcodec`, `libswscale`, and
+    `libswresample` with X11 `MIT-SHM` (`XShmPutImage`) + off-screen `Pixmap`
+    viewport rendering, PipeWire/PulseAudio (`libpulse-simple`) and ALSA PCM
+    output (plus headless fallback), single-click video viewport Play/Pause
+    toggle, timeline scrubber, fine/coarse seek,
+    paused 1-frame step (`.`), `0.25×`–`2.0×` playback speed, gapless EOF
+    looping, A–B repeat, `50%`/`100%`/`200%`/`Fit` zoom, `Auto DAR` / `16:9` /
+    `4:3` / `Stretch` aspect modes, Fullscreen (`F` / `F11` / **Fullscreen**
+    button), Minimal Chrome (`Ctrl+H`), multi-audio & `.srt`/`.vtt`/embedded
+    subtitle track selection, PNG frame export & X11 `image/png` clipboard
+    copy, folder Prev/Next, single-instance `_CK_VIDEO_SINGLETON` IPC, and CDE
+    `-session` save/restore.
+  - **Full-bleed dynamic desktop icon (`32×32`–`96×96`):** Query
+    `WM_ICON_SIZE` and publish `~15 FPS` (`66 ms`) aspect-fill center-cropped
+    `WM_HINTS` icon pixmaps while playing minimized (or under `dtwm`
+    open-window icons) so live video fills the entire icon edge-to-edge without
+    letterbox bars, freezing at `0%` CPU when paused and reverting to the
+    symbolic CRT/filmstrip icon when stopped.
+  - **Seamless HD–4K Plasma Demo with quiet esoteric wind soundtrack:**
+    **File → Play Demo Video** (`720p`, `1080p`, `1440p`, `4K`, or
+    `--demo <preset>`) encodes an exact 1-cycle `240`-frame (`8.000 s` at
+    `30 fps`, `sequence_id = 0`) `ck-plasma` animation into `~/Videos/` across
+    up to 6 worker threads paired with a quiet (`-18.4 dBFS` peak) `48 kHz`
+    stereo esoteric wind soundscape modulated by the 8-iteration plasma wave
+    field (sweeping silk-breeze gusts, gliding hollow-canyon wind formants,
+    and 2-pass circular velvet canyon reverb with zero pitched oscillators or
+    constant hum).
 - Add **`ck-pkg-install`** on-demand multi-distro Motif package installer and
   installed-prefix deployment support for **`ck-browser`**
   (`src/ck-pkg-install/`, `tests/ck_pkg_install_test.c`,

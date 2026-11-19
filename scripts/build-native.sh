@@ -93,6 +93,11 @@ $output/bin/ck-nibbles
 $output/bin/ck-mines
 $output/bin/ck-plasma-1
 "
+if pkg-config --exists libavformat libavcodec libswscale libswresample libavutil; then
+    native_targets="$native_targets
+$output/bin/ck-video
+"
+fi
 make -j4 -C "$apps_source" CC="$cc_bin" CXX="$cxx_bin" BUILD_DIR="$output" \
     MOTIF_PREFIX="$work/motif-prefix" CDE_PREFIX="$cde_prefix" \
     CDE_SRC_INC="$cde_source/cde/include" check $native_targets

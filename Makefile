@@ -50,6 +50,12 @@ ifeq ($(CURL_HEADER),)
   $(warning libcurl dev headers not found. Install: sudo apt-get install libcurl4-openssl-dev)
 endif
 
+VIDEO_CFLAGS := $(shell pkg-config --cflags libavformat libavcodec libswscale libswresample libavutil 2>/dev/null)
+VIDEO_LIBS := $(shell pkg-config --libs libavformat libavcodec libswscale libswresample libavutil 2>/dev/null)
+ifeq ($(VIDEO_LIBS),)
+  $(warning FFmpeg dev headers not found; skipping default ck-video build. Install: sudo apt-get install libavcodec-dev libavformat-dev libswscale-dev libswresample-dev libavutil-dev)
+endif
+
 $(CEF_WRAPPER_LIB): $(CEF_WRAPPER_OBJS)
 	$(AR) rcs $@ $^
 
@@ -80,9 +86,10 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-browser \
             $(BIN_DIR)/ck-nibbles \
             $(BIN_DIR)/ck-mines \
-            $(BIN_DIR)/ck-plasma-1
+            $(BIN_DIR)/ck-plasma-1 \
+            $(if $(VIDEO_LIBS),$(BIN_DIR)/ck-video,)
 
-.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-browser check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-sound ck-midi ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-video-assets uninstall-video-assets install-browser check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-sound ck-midi ck-video ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -133,7 +140,9 @@ CK_CALC_LOGIC := src/ck-calc/logic/ddnum.c src/ck-calc/logic/formula_eval.c \
                  src/ck-calc/logic/history.c src/ck-calc/logic/constants.c \
                  src/ck-calc/logic/display_markup.c
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test
+VIDEO_TEST_TARGET := $(if $(VIDEO_LIBS),$(BUILD_DIR)/ck-video-test,)
+
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(VIDEO_TEST_TARGET)
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -153,6 +162,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-view-test
 	$(BUILD_DIR)/ck-pdf-test
 	$(BUILD_DIR)/ck-midi-test
+	@if test -n "$(VIDEO_TEST_TARGET)"; then $(BUILD_DIR)/ck-video-test; fi
 	$(BUILD_DIR)/ck-pkg-install-test
 
 $(BUILD_DIR)/ck-pkg-install-test: tests/ck_pkg_install_test.c src/ck-pkg-install/ck-pkg-backend.c src/ck-pkg-install/ck-pkg-backend.h
@@ -222,12 +232,28 @@ $(BUILD_DIR)/ck-midi-test: tests/ck_midi_test.c $(CK_MIDI_SHARED_SRCS) $(CK_MIDI
 		$(CK_MIDI_SHARED_SRCS) src/shared/config_utils.c \
 		-o $@ $(FLUIDSYNTH_LIBS) -lasound -lpthread -lm
 
+CK_VIDEO_CORE_SRCS := src/ck-video/video_engine.c \
+                      src/ck-video/video_icon_layout.c \
+                      src/ck-video/plasma_video_gen.c \
+                      src/demos/plasma/plasma_renderer.c
+CK_VIDEO_CORE_HDRS := src/ck-video/video_engine.h \
+                      src/ck-video/video_icon_layout.h \
+                      src/ck-video/plasma_video_gen.h \
+                      src/demos/plasma/plasma_renderer.h
+
+$(BUILD_DIR)/ck-video-test: tests/ck_video_test.c $(CK_VIDEO_CORE_SRCS) $(CK_VIDEO_CORE_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(VIDEO_CFLAGS) $(PULSE_SIMPLE_CFLAGS) tests/ck_video_test.c \
+		$(CK_VIDEO_CORE_SRCS) \
+		-o $@ $(if $(VIDEO_LIBS),$(VIDEO_LIBS),-lavformat -lavcodec -lswscale -lswresample -lavutil) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) -lasound -lpthread -lm
+
 ck-about: $(BIN_DIR)/ck-about
 ck-load: $(BIN_DIR)/ck-load
 ck-tasks: $(BIN_DIR)/ck-tasks
 ck-mixer: $(BIN_DIR)/ck-mixer
 ck-sound: $(BIN_DIR)/ck-sound
 ck-midi: $(BIN_DIR)/ck-midi
+ck-video: $(BIN_DIR)/ck-video
 ck-clock: $(BIN_DIR)/ck-clock
 ck-calc: $(BIN_DIR)/ck-calc
 ck-character-map: $(BIN_DIR)/ck-character-map
@@ -300,6 +326,10 @@ $(BIN_DIR)/ck-sound: src/ck-sound/ck-sound.c src/ck-sound/icons/ck-sound.l.pm sr
 # ck-midi
 $(BIN_DIR)/ck-midi: src/ck-midi/ck-midi.c src/ck-midi/icons/ck-midi.l.pm src/ck-midi/icons/ck-midi.m.pm $(CK_MIDI_SHARED_SRCS) $(CK_MIDI_SHARED_HDRS) src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR) $(BUILD_DIR)/share/ck-core/midi/.staged
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(FLUIDSYNTH_CFLAGS) src/ck-midi/ck-midi.c $(CK_MIDI_SHARED_SRCS) src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(FLUIDSYNTH_LIBS) -lasound -lpthread -lm
+
+# ck-video
+$(BIN_DIR)/ck-video: src/ck-video/ck-video.c src/ck-video/icons/ck-video.l.pm src/ck-video/icons/ck-video.m.pm $(CK_VIDEO_CORE_SRCS) $(CK_VIDEO_CORE_HDRS) src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(VIDEO_CFLAGS) $(PULSE_SIMPLE_CFLAGS) src/ck-video/ck-video.c $(CK_VIDEO_CORE_SRCS) src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(VIDEO_LIBS),$(VIDEO_LIBS),-lavformat -lavcodec -lswscale -lswresample -lavutil) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) -lXext -lpng -lasound -lpthread -lm
 
 # ck-clock (does not depend on CDE, only Motif/X11 + cairo)
 $(BIN_DIR)/ck-clock: src/ck-clock/ck-clock.c src/ck-clock/ck-clock-time.c src/ck-clock/ck-clock-calendar.c | $(BIN_DIR)
@@ -543,6 +573,15 @@ uninstall-midi-assets:
 	$(RM) "$(MIDI_DEMO_DEST)/canyon-horizon.mid" "$(MIDI_DEMO_DEST)/bach-prelude-c.mid"
 	$(RM) "$(DESKTOP_DEST)/ck-midi.desktop" "$(DESKTOP_DEST)/ck-sound.desktop" "$(DESKTOP_DEST)/ck-mixer.desktop"
 	$(RM) "$(SOUNDFONT_DEST)/TimGM6mb.sf2" "$(SOUNDFONT_DEST)/TimGM6mb.COPYING"
+
+install-video-assets:
+	install -d "$(MIDI_ICON_DEST)" "$(DESKTOP_DEST)"
+	install -m 644 src/ck-video/icons/ck-video.m.pm src/ck-video/icons/ck-video.l.pm "$(MIDI_ICON_DEST)/"
+	install -m 644 data/applications/ck-video.desktop "$(DESKTOP_DEST)/"
+
+uninstall-video-assets:
+	$(RM) "$(MIDI_ICON_DEST)/ck-video.m.pm" "$(MIDI_ICON_DEST)/ck-video.l.pm"
+	$(RM) "$(DESKTOP_DEST)/ck-video.desktop"
 
 BROWSER_LIB_DEST := $(DESTDIR)$(PREFIX)/lib/ck-browser
 

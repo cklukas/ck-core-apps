@@ -6,7 +6,7 @@ description: Complete directory of desktop utilities, live companions, browser, 
 
 # Application catalogue
 
-`ck-core-apps` builds **21 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
+`ck-core-apps` builds **22 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
 
 ## Desktop tools
 
@@ -25,6 +25,7 @@ description: Complete directory of desktop utilities, live companions, browser, 
 | [`ck-mixer`](tools/ck-mixer.md) | PipeWire / PulseAudio (`libpulse`) and ALSA mixer covering default output/mic routing, live mic level meter, per-app streams, and Bluetooth audio profiles. | `~/.config/ck-core/ck-mixer.view` + session geometry |
 | [`ck-sound`](tools/ck-sound.md) | Windows 95 *Multimedia Properties*-style Sound & MIDI Control Panel for General MIDI hardware/FluidSynth routing, SoundFont downloads, and virtual synth port management. | `~/.config/ck-core/midi.conf` + CDE session |
 | [`ck-midi`](tools/ck-midi.md) | Single-instance General MIDI player (`.mid`, `.midi`, `.kar`, `.rmi`) with collapsible 16-channel Mute/Solo monitor, dynamic desktop icons, and `--daemon` virtual synth mode. | `~/.config/ck-core/ck-midi.view` + CDE session |
+| [`ck-video`](tools/ck-video.md) | Single-instance FFmpeg multimedia video player (`.mp4`, `.mkv`, `.webm`, `.mov`, `.avi`) with 100% edge-to-edge center-cropped live minimized desktop icons, on-demand HD–4K seamless Plasma demo with atmospheric audio, subtitles, and PNG frame capture. | `~/.config/ck-core/ck-video.conf` + CDE session |
 | [`ck-tasks`](tools/ck-tasks.md) | Actionable multi-tab system monitor with process `SIGTERM`/`SIGKILL`/`renice`, live Cairo CPU/RAM/per-core history plots, `/proc/net/dev` RX/TX throughput meters, `systemd` service Start/Stop/Restart, and AT-SPI2 `CkTable` semantic table access. | CDE session (`geometry`, active tab) |
 | [`ck-magnifier`](tools/ck-magnifier.md) | Full-screen cursor-tracking X11 screen magnifier (`100%`–`400%`) using `XComposite` off-screen window pixmaps and click-through `XFixes` input shapes (`Super+=` / `Super+-` / `Super+0`). | Singleton X11 IPC (`_CK_MAGNIFIER_OWNER`, `_CK_MAGNIFIER_ZOOM`) |
 

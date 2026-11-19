@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Video Player
+GenericName=Multimedia Video Player
+Comment=Play MP4, MKV, WebM, MOV, AVI, and MPEG videos with live desktop icon playback
+Exec=ck-video %f
+Icon=Fpvideo
+Terminal=false
+Categories=AudioVideo;Video;Player;Motif;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;video/x-flv;video/mp2t;video/x-ms-wmv;
+StartupWMClass=CkVideo

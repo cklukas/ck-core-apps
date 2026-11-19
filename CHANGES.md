@@ -42,9 +42,11 @@
     built-in **Test MIDI** progression, opt-in `"CK Core Synth"` virtual MIDI
     port daemon toggle, and master ALSA audio controls.
   - **`ck-midi` General MIDI Player:** Single-instance (`_CK_MIDI_SINGLETON`)
-    player with compact default layout, **Show Channels** / **Hide Channels**
-    transport toggle (`Ctrl+M`, plus automatic reveal on vertical window
-    expansion and window height resizing), flicker-free double-buffered
+    player with compact default layout enforced as the `WM_NORMAL_HINTS` minimum
+    window height, **Show Channels** / **Hide Channels** transport toggle
+    (`Ctrl+M`, automatic channel reveal on vertical window expansion, and
+    automatic channel hide + snap back to compact default height whenever
+    resized too small to render all 16 channels), flicker-free double-buffered
     `XmStringDraw` + `XCopyArea` 4-line status readout and two-layer 16-channel
     GM velocity/patch monitor with per-channel Mute/Solo toggles and idle
     dirty-state gating on both X11 and Wayland, Track Info & Lyrics viewer,

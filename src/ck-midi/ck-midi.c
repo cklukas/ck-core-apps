@@ -102,9 +102,15 @@ typedef struct {
     int chan_mute_x;
     int chan_solo_x;
     Dimension compact_h;
+    Dimension min_chan_win_h;
     Dimension expanded_h;
     Dimension saved_expanded_h;
     uint64_t ignore_configure_until_ms;
+    int pending_programmatic_h;
+    XtIntervalId resize_snap_timer;
+    int last_cfg_h;
+    bool in_user_resize;
+    bool resize_started_with_channels;
     bool show_channels;
     bool chan_static_valid;
     bool chan_cache_valid;
@@ -1078,6 +1084,36 @@ static void update_channels_button_label(bool show)
     XmStringFree(xs);
 }
 
+static void apply_window_height(Dimension target_h)
+{
+    if (!g_app.toplevel || !XtIsRealized(g_app.toplevel) || target_h == 0) return;
+    Display *dpy = XtDisplay(g_app.toplevel);
+    Window win = XtWindow(g_app.toplevel);
+    Window root_ret = None;
+    int gx = 0, gy = 0;
+    unsigned int cur_w = 580, cur_h = 0, gbw = 0, gdepth = 0;
+    if (!XGetGeometry(dpy, win, &root_ret, &gx, &gy, &cur_w, &cur_h, &gbw, &gdepth) || cur_w < 540u) {
+        cur_w = 580u;
+    }
+
+    Dimension xt_h = 0;
+    XtVaGetValues(g_app.toplevel, XmNheight, &xt_h, NULL);
+
+    g_app.pending_programmatic_h = (int)target_h;
+    g_app.ignore_configure_until_ms = monotonic_ms() + 350ULL;
+    XtVaSetValues(g_app.toplevel, XmNallowShellResize, True, NULL);
+    if (xt_h == target_h && cur_h != (unsigned int)target_h) {
+        XtVaSetValues(g_app.toplevel, XmNheight, (Dimension)(target_h + 1), NULL);
+    }
+    XtVaSetValues(g_app.toplevel,
+                  XmNwidth, (Dimension)cur_w,
+                  XmNheight, target_h,
+                  NULL);
+    XResizeWindow(dpy, win, cur_w, (unsigned int)target_h);
+    XFlush(dpy);
+    XtVaSetValues(g_app.toplevel, XmNallowShellResize, False, NULL);
+}
+
 static void set_channel_monitor_visible(bool show, bool resize_window)
 {
     g_app.show_channels = show;
@@ -1105,35 +1141,69 @@ static void set_channel_monitor_visible(bool show, bool resize_window)
         }
     }
 
-    if (resize_window && g_app.toplevel && XtIsRealized(g_app.toplevel) && g_app.compact_h > 0) {
-        Display *dpy = XtDisplay(g_app.toplevel);
-        Window win = XtWindow(g_app.toplevel);
-        Dimension cur_w = 0;
-        XtVaGetValues(g_app.toplevel, XmNwidth, &cur_w, NULL);
-        if (cur_w < 540) cur_w = 580;
-
+    if (resize_window && g_app.compact_h > 0) {
         Dimension target_h = g_app.compact_h;
         if (show) {
             target_h = (g_app.saved_expanded_h >= g_app.expanded_h)
                        ? g_app.saved_expanded_h
                        : g_app.expanded_h;
         }
-
-        g_app.ignore_configure_until_ms = monotonic_ms() + 350ULL;
-        XtVaSetValues(g_app.toplevel,
-                      XmNallowShellResize, True,
-                      XmNwidth, cur_w,
-                      XmNheight, target_h,
-                      NULL);
-        XResizeWindow(dpy, win, (unsigned int)cur_w, (unsigned int)target_h);
-        XFlush(dpy);
-        XtVaSetValues(g_app.toplevel, XmNallowShellResize, False, NULL);
+        apply_window_height(target_h);
     }
 
     if (show) {
         draw_channel_monitor(true);
     }
     config_write_int(CK_MIDI_VIEW_CONF, "show_channels", show ? 1 : 0);
+}
+
+static void resize_snap_timer_cb(XtPointer client_data, XtIntervalId *id)
+{
+    (void)client_data;
+    (void)id;
+    g_app.resize_snap_timer = 0;
+    if (!g_app.toplevel || !XtIsRealized(g_app.toplevel) || g_app.compact_h == 0) return;
+
+    Display *dpy = XtDisplay(g_app.toplevel);
+    Window win = XtWindow(g_app.toplevel);
+
+    /* Wait until the user releases all mouse buttons before snapping window size */
+    Window root_ret = None, child_ret = None;
+    int rx = 0, ry = 0, wx = 0, wy = 0;
+    unsigned int mask = 0;
+    if (XQueryPointer(dpy, DefaultRootWindow(dpy), &root_ret, &child_ret,
+                      &rx, &ry, &wx, &wy, &mask) &&
+        (mask & (Button1Mask | Button2Mask | Button3Mask)) != 0) {
+        g_app.resize_snap_timer = XtAppAddTimeOut(g_app.app_ctx, 75, resize_snap_timer_cb, NULL);
+        return;
+    }
+
+    bool started_expanded = g_app.resize_started_with_channels;
+    g_app.in_user_resize = false;
+
+    Window g_root = None;
+    int gx = 0, gy = 0;
+    unsigned int gw = 0, gh = 0, gbw = 0, gdepth = 0;
+    if (!XGetGeometry(dpy, win, &g_root, &gx, &gy, &gw, &gh, &gbw, &gdepth)) {
+        return;
+    }
+
+    int min_chan_h = g_app.min_chan_win_h > 0 ? (int)g_app.min_chan_win_h : (int)g_app.expanded_h;
+    if ((int)gh < min_chan_h) {
+        if (!started_expanded && (int)gh >= (int)g_app.compact_h + 96) {
+            /* User pulled compact window downward intentionally: snap open to full channel height */
+            g_app.saved_expanded_h = 0;
+            set_channel_monitor_visible(true, true);
+        } else {
+            /* Height is too small for proper 16-channel rendering: disable channels & snap to compact_h */
+            g_app.saved_expanded_h = 0;
+            if (g_app.show_channels) {
+                set_channel_monitor_visible(false, true);
+            } else if (gh != (unsigned int)g_app.compact_h || gw < 540u) {
+                apply_window_height(g_app.compact_h);
+            }
+        }
+    }
 }
 
 static void on_toggle_channels_cb(Widget w, XtPointer client_data, XtPointer call_data)
@@ -1318,23 +1388,47 @@ static void toplevel_event_handler(Widget w, XtPointer client_data, XEvent *even
     } else if (event->type == ConfigureNotify &&
                g_app.toplevel && event->xconfigure.window == XtWindow(g_app.toplevel)) {
         int new_h = event->xconfigure.height;
+        if (new_h == g_app.last_cfg_h) {
+            return;
+        }
+        g_app.last_cfg_h = new_h;
         if (g_app.compact_h > 0) {
-            if (monotonic_ms() < g_app.ignore_configure_until_ms) {
+            int min_chan_h = g_app.min_chan_win_h > 0 ? (int)g_app.min_chan_win_h : (int)g_app.expanded_h;
+            if (monotonic_ms() < g_app.ignore_configure_until_ms &&
+                (new_h == g_app.pending_programmatic_h || new_h == g_app.pending_programmatic_h + 1)) {
                 if (g_app.show_channels && new_h >= (int)g_app.expanded_h) {
                     g_app.saved_expanded_h = (Dimension)new_h;
                 }
             } else {
-                /* Automatically reveal 16-Channel GM Monitor when user expands window
-                 * vertically, and collapse cleanly if shrunk back to compact height. */
-                if (!g_app.show_channels && new_h >= (int)g_app.compact_h + 48) {
+                if (!g_app.in_user_resize) {
+                    g_app.in_user_resize = true;
+                    g_app.resize_started_with_channels = g_app.show_channels;
+                }
+
+                if (new_h >= min_chan_h) {
                     if (new_h >= (int)g_app.expanded_h) {
                         g_app.saved_expanded_h = (Dimension)new_h;
                     }
-                    set_channel_monitor_visible(true, false);
-                } else if (g_app.show_channels && new_h <= (int)g_app.compact_h + 24) {
-                    set_channel_monitor_visible(false, false);
-                } else if (g_app.show_channels && new_h >= (int)g_app.expanded_h) {
-                    g_app.saved_expanded_h = (Dimension)new_h;
+                    if (!g_app.show_channels) {
+                        set_channel_monitor_visible(true, false);
+                    }
+                } else {
+                    /* Height is too small to render all 16 channels properly: auto-disable
+                     * channel view immediately and schedule snap to compact_h once released. */
+                    if (g_app.show_channels) {
+                        g_app.saved_expanded_h = 0;
+                        set_channel_monitor_visible(false, false);
+                    }
+                }
+
+                if (g_app.resize_snap_timer != 0) {
+                    XtRemoveTimeOut(g_app.resize_snap_timer);
+                    g_app.resize_snap_timer = 0;
+                }
+                if (new_h != (int)g_app.compact_h && new_h < min_chan_h) {
+                    g_app.resize_snap_timer = XtAppAddTimeOut(g_app.app_ctx, 180, resize_snap_timer_cb, NULL);
+                } else {
+                    g_app.in_user_resize = false;
                 }
             }
         }
@@ -1391,6 +1485,10 @@ static void on_quit_cb(Widget w, XtPointer client_data, XtPointer call_data)
     if (g_app.ui_timer != 0) {
         XtRemoveTimeOut(g_app.ui_timer);
         g_app.ui_timer = 0;
+    }
+    if (g_app.resize_snap_timer != 0) {
+        XtRemoveTimeOut(g_app.resize_snap_timer);
+        g_app.resize_snap_timer = 0;
     }
     if (g_app.engine) {
         ck_midi_engine_destroy(g_app.engine);
@@ -1471,6 +1569,7 @@ int main(int argc, char **argv)
                                        XmNtitle, "MIDI Player",
                                        XmNiconName, "MIDI Player",
                                        XmNallowShellResize, False,
+                                       XmNwmTimeout, 60,
                                        XmNminWidth, 540,
                                        XmNminHeight, 210,
                                        NULL);
@@ -1822,23 +1921,31 @@ int main(int argc, char **argv)
         if (comp < 215) comp = 215;
         g_app.compact_h = (Dimension)comp;
         g_app.expanded_h = (Dimension)(comp + g_app.chan_min_h + 18);
+        int min_row_h = (int)g_app.lcd_line_h + 3;
+        if (min_row_h < 18) min_row_h = 18;
+        g_app.min_chan_win_h = (Dimension)(comp + 16 * min_row_h + 26);
+        if (g_app.min_chan_win_h > g_app.expanded_h) {
+            g_app.min_chan_win_h = g_app.expanded_h;
+        }
 
         XtVaSetValues(g_app.toplevel,
                       XmNminWidth, 540,
                       XmNminHeight, (int)g_app.compact_h,
                       NULL);
 
+        XSizeHints sh;
+        long supplied = 0;
+        memset(&sh, 0, sizeof(sh));
+        if (!XGetWMNormalHints(dpy, XtWindow(g_app.toplevel), &sh, &supplied)) {
+            memset(&sh, 0, sizeof(sh));
+        }
+        sh.flags |= PMinSize;
+        sh.min_width = 540;
+        sh.min_height = (int)g_app.compact_h;
+        XSetWMNormalHints(dpy, XtWindow(g_app.toplevel), &sh);
+
         if (!restored_session_geom) {
-            Dimension init_w = 580;
-            Dimension init_h = g_app.show_channels ? g_app.expanded_h : g_app.compact_h;
-            g_app.ignore_configure_until_ms = monotonic_ms() + 350ULL;
-            XtVaSetValues(g_app.toplevel,
-                          XmNallowShellResize, True,
-                          XmNwidth, init_w,
-                          XmNheight, init_h,
-                          NULL);
-            XResizeWindow(dpy, XtWindow(g_app.toplevel), (unsigned int)init_w, (unsigned int)init_h);
-            XtVaSetValues(g_app.toplevel, XmNallowShellResize, False, NULL);
+            apply_window_height(g_app.show_channels ? g_app.expanded_h : g_app.compact_h);
         }
     }
     {

@@ -237,6 +237,19 @@ static void test_soundfont_catalog_and_icon_layout(const char *work_dir)
     assert(folded[2] >= 78 && folded[2] <= 79);
     assert(folded[3] >= 25 && folded[3] <= 26);
 
+    /* System bell / MIDI pitch & tone synthesis check */
+    assert(ck_midi_hz_to_note(440) == 69); /* A4 */
+    assert(ck_midi_hz_to_note(262) == 60); /* C4 */
+    assert(ck_midi_hz_to_note(880) == 81); /* A5 */
+    int16_t bell_pcm[44100 * 2];
+    size_t bframes = ck_midi_synthesize_bell_pcm(75, 440, 100, 44100, bell_pcm, 44100);
+    assert(bframes == 4410);
+    int64_t energy = 0;
+    for (size_t i = 0; i < bframes * 2; ++i) {
+        energy += (int64_t)bell_pcm[i] * (int64_t)bell_pcm[i];
+    }
+    assert(energy > 1000000LL);
+
     /* Headless engine lifecycle check */
     setenv("CK_MIDI_FORCE_HEADLESS", "1", 1);
     CkMidiEngine *eng = ck_midi_engine_create(&cfg);

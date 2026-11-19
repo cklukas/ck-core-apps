@@ -45,9 +45,12 @@ Every catalog download streams to a temporary `.part` file over `libcurl` with a
 
 ```sh
 ck-sound [--tab midi|audio] [-session <session_id>] [Xt options...]
+ck-sound --bell [vol_pct] [pitch_hz] [duration_ms] [tone|midi] [gm_program]
 ```
 
+- **Headless system bell & General MIDI chime (`--bell`):** Used by CDE Style Manager (**Beep** dialog **Test** button and live sliders) and by `dtwm-wayland` / `dtwm` (`XkbBellNotify` and `xdg_system_bell_v1`) to render either a click-free raised-cosine tone or a General MIDI note (via external ALSA MIDI / `"CK Core Synth"` or built-in FluidSynth SoundFont synthesis) from `~/.dt/beep.conf`, streamed directly over PipeWire / PulseAudio (`libpulse-simple`) or ALSA PCM.
 - **Configuration files:**
   - `~/.config/ck-core/midi.conf`: `output_mode`, `alsa_port`, `alsa_port_name`, `soundfont`, `gain`, `reverb`, `chorus`, `virtual_port`.
   - `~/.config/ck-core/soundfonts.list`: custom `.sf2` / `.sf3` file paths added via **Add Custom...**.
+  - `~/.dt/beep.conf`: CDE Style Manager system bell settings (`mode=tone|midi`, `gm_program`, `volume`, `pitch`, `duration_ms`).
 - **CDE session support:** Saves and restores window geometry (`x`, `y`, `w`, `h`) and the active notebook tab (`page`) via `DtSessionSavePath` / `DtSessionRestorePath`.

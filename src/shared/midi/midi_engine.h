@@ -77,4 +77,14 @@ bool ck_midi_daemon_is_running(int *out_pid);
 bool ck_midi_daemon_set_enabled(bool enable, const char *ck_midi_bin_hint);
 void ck_midi_daemon_signal_reload(void);
 
+/* System Bell / MIDI Chime synthesis helpers (used by ck-sound --bell & CDE Style Manager) */
+int ck_midi_hz_to_note(int pitch_hz);
+size_t ck_midi_synthesize_bell_pcm(int volume_pct, int pitch_hz, int duration_ms,
+                                   int sample_rate, int16_t *out_stereo_pcm, size_t max_frames);
+bool ck_midi_play_alsa_seq_bell(const CkMidiConfig *cfg, int gm_program,
+                                int note, int velocity, int duration_ms);
+size_t ck_midi_render_fluidsynth_bell_pcm(const CkMidiConfig *cfg, int gm_program,
+                                          int note, int velocity, int duration_ms,
+                                          int sample_rate, int16_t *out_stereo_pcm, size_t max_frames);
+
 #endif /* CK_MIDI_ENGINE_H */

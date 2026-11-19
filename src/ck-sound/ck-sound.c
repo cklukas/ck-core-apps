@@ -29,8 +29,10 @@
 #include <Xm/ToggleB.h>
 
 #include <alsa/asoundlib.h>
+#include <ctype.h>
 #include <curl/curl.h>
 #include <limits.h>
+#include <pulse/simple.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -837,7 +839,7 @@ static void on_open_midi_player_cb(Widget w, XtPointer client_data, XtPointer ca
 static void on_open_dtstyle_cb(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w; (void)client_data; (void)call_data;
-    spawn_detached("dtstyle", NULL);
+    spawn_detached("dtstyle", "-beep");
 }
 
 static void on_about_cb(Widget w, XtPointer client_data, XtPointer call_data)
@@ -1252,8 +1254,166 @@ static void build_audio_page(Widget notebook, const char *card_summary)
     XtAddCallback(btn_bell, XmNactivateCallback, on_open_dtstyle_cb, NULL);
 }
 
+static bool play_stereo_pcm_sink(const int16_t *stereo_pcm, size_t frames, int sample_rate)
+{
+    if (!stereo_pcm || frames == 0) return false;
+
+    /* 1. Try PulseAudio / PipeWire-Pulse first */
+    static const pa_sample_spec ss_template = {
+        .format = PA_SAMPLE_S16LE,
+        .rate = 44100,
+        .channels = 2,
+    };
+    pa_sample_spec ss = ss_template;
+    ss.rate = (uint32_t)sample_rate;
+
+    int pa_err = 0;
+    pa_simple *pa = pa_simple_new(NULL, "CDE System Bell", PA_STREAM_PLAYBACK,
+                                  NULL, "System Bell", &ss, NULL, NULL, &pa_err);
+    if (pa) {
+        size_t byte_len = frames * 2 * sizeof(int16_t);
+        bool ok = (pa_simple_write(pa, stereo_pcm, byte_len, &pa_err) == 0);
+        if (ok) pa_simple_drain(pa, &pa_err);
+        pa_simple_free(pa);
+        if (ok) return true;
+    }
+
+    /* 2. Fallback to ALSA PCM default */
+    snd_pcm_t *pcm = NULL;
+    if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) >= 0 && pcm) {
+        if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                               2, (unsigned int)sample_rate, 1, 60000) >= 0) {
+            snd_pcm_sframes_t written = snd_pcm_writei(pcm, stereo_pcm, (snd_pcm_uframes_t)frames);
+            if (written < 0) {
+                snd_pcm_recover(pcm, (int)written, 1);
+                written = snd_pcm_writei(pcm, stereo_pcm, (snd_pcm_uframes_t)frames);
+            }
+            snd_pcm_drain(pcm);
+            snd_pcm_close(pcm);
+            return written > 0;
+        }
+        snd_pcm_close(pcm);
+    }
+    return false;
+}
+
+static void load_dt_beep_defaults(bool *out_midi, int *out_gm_prog,
+                                  int *out_vol, int *out_pitch, int *out_dur_ms)
+{
+    *out_midi = false;
+    *out_gm_prog = 14; /* Tubular Bells */
+    *out_vol = 50;
+    *out_pitch = 400;
+    *out_dur_ms = 100;
+
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return;
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/.dt/beep.conf", home);
+    FILE *fp = fopen(path, "r");
+    if (!fp) return;
+
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+        char *p = line;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p == '#' || *p == '\0') continue;
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = p;
+        char *v = eq + 1;
+        char *end = v + strlen(v);
+        while (end > v && isspace((unsigned char)end[-1])) *--end = '\0';
+        if (strcasecmp(k, "mode") == 0) {
+            *out_midi = (strcasecmp(v, "midi") == 0);
+        } else if (strcasecmp(k, "gm_program") == 0) {
+            int g = atoi(v);
+            if (g >= 0 && g <= 127) *out_gm_prog = g;
+        } else if (strcasecmp(k, "volume") == 0) {
+            int vol = atoi(v);
+            if (vol >= 0 && vol <= 100) *out_vol = vol;
+        } else if (strcasecmp(k, "pitch") == 0) {
+            int hz = atoi(v);
+            if (hz >= 50 && hz <= 9000) *out_pitch = hz;
+        } else if (strcasecmp(k, "duration_ms") == 0) {
+            int d = atoi(v);
+            if (d >= 30 && d <= 2000) *out_dur_ms = d;
+        }
+    }
+    fclose(fp);
+}
+
+static int run_cli_system_bell(int argc, char **argv)
+{
+    bool use_midi = false;
+    int gm_prog = 14;
+    int vol_pct = 50;
+    int pitch_hz = 400;
+    int dur_ms = 100;
+    load_dt_beep_defaults(&use_midi, &gm_prog, &vol_pct, &pitch_hz, &dur_ms);
+
+    /* Positional overrides after --bell: [vol_pct] [pitch_hz] [dur_ms] [tone|midi] [gm_program] */
+    if (argc >= 3 && argv[2][0] != '\0') vol_pct = atoi(argv[2]);
+    if (argc >= 4 && argv[3][0] != '\0') pitch_hz = atoi(argv[3]);
+    if (argc >= 5 && argv[4][0] != '\0') dur_ms = atoi(argv[4]);
+    if (argc >= 6 && argv[5][0] != '\0') use_midi = (strcasecmp(argv[5], "midi") == 0);
+    if (argc >= 7 && argv[6][0] != '\0') gm_prog = atoi(argv[6]);
+
+    if (vol_pct <= 0) return 0;
+    if (vol_pct > 100) vol_pct = 100;
+    if (pitch_hz < 50) pitch_hz = 50;
+    if (pitch_hz > 9000) pitch_hz = 9000;
+    if (dur_ms < 40) dur_ms = 40;
+    if (dur_ms > 2000) dur_ms = 2000;
+    if (gm_prog < 0) gm_prog = 0;
+    if (gm_prog > 127) gm_prog = 127;
+
+    const int sample_rate = 44100;
+    const size_t max_frames = (size_t)sample_rate * 3; /* up to 3.0s */
+    int16_t *pcm = calloc(max_frames * 2, sizeof(int16_t));
+    if (!pcm) return 1;
+
+    if (use_midi) {
+        CkMidiConfig cfg;
+        ck_midi_config_load(&cfg);
+        int note = ck_midi_hz_to_note(pitch_hz);
+        int vel = (vol_pct * 127 + 50) / 100;
+        if (vel < 1) vel = 1;
+        if (vel > 127) vel = 127;
+
+        /* 1. Live ALSA Sequencer hardware or running "CK Core Synth" daemon */
+        if (ck_midi_play_alsa_seq_bell(&cfg, gm_prog, note, vel, dur_ms)) {
+            free(pcm);
+            return 0;
+        }
+
+        /* 2. Direct FluidSynth SoundFont note render */
+        size_t midi_frames = ck_midi_render_fluidsynth_bell_pcm(&cfg, gm_prog, note, vel, dur_ms,
+                                                                sample_rate, pcm, max_frames);
+        if (midi_frames > 0) {
+            play_stereo_pcm_sink(pcm, midi_frames, sample_rate);
+            free(pcm);
+            return 0;
+        }
+        /* If no SoundFont is installed yet, fall back gracefully to classic tone */
+    }
+
+    size_t tone_frames = ck_midi_synthesize_bell_pcm(vol_pct, pitch_hz, dur_ms,
+                                                     sample_rate, pcm, max_frames);
+    if (tone_frames > 0) {
+        play_stereo_pcm_sink(pcm, tone_frames, sample_rate);
+    }
+    free(pcm);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && strcmp(argv[1], "--bell") == 0) {
+        return run_cli_system_bell(argc, argv);
+    }
+
     memset(&g_app, 0, sizeof(g_app));
     g_app.initial_page = 1;
 

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MIDI Player
+GenericName=General MIDI Player
+Comment=Play Standard MIDI (.mid, .midi, .kar, .rmi) music via hardware MIDI or FluidSynth
+Exec=ck-midi %f
+Icon=Fpmidi
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Player;Music;Motif;
+MimeType=audio/midi;audio/x-midi;
+StartupWMClass=CkMidi

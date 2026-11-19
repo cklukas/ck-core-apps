@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Audio Mixer
+GenericName=Volume Control
+Comment=Configure PipeWire, PulseAudio, and ALSA playback and recording levels
+Exec=ck-mixer
+Icon=Dtaudio
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;Motif;
+StartupWMClass=CkMixer

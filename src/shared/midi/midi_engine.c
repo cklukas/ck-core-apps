@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fluidsynth.h>
 #include <limits.h>
+#include <math.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -1137,4 +1138,221 @@ int ck_midi_run_virtual_daemon(void)
     delete_fluid_settings(settings);
     snd_seq_close(seq);
     return 0;
+}
+
+/* ---------- System Bell / MIDI Chime Synthesis ---------- */
+
+int ck_midi_hz_to_note(int pitch_hz)
+{
+    if (pitch_hz < 32) pitch_hz = 32;
+    if (pitch_hz > 12000) pitch_hz = 12000;
+    double semis = 69.0 + 12.0 * log2((double)pitch_hz / 440.0);
+    int note = (int)lround(semis);
+    if (note < 24) note = 24;
+    if (note > 108) note = 108;
+    return note;
+}
+
+size_t ck_midi_synthesize_bell_pcm(int volume_pct, int pitch_hz, int duration_ms,
+                                   int sample_rate, int16_t *out_stereo_pcm, size_t max_frames)
+{
+    if (!out_stereo_pcm || max_frames == 0 || volume_pct <= 0 || sample_rate <= 0)
+        return 0;
+    if (volume_pct > 100) volume_pct = 100;
+    if (pitch_hz < 50) pitch_hz = 50;
+    if (pitch_hz > 9000) pitch_hz = 9000;
+    if (duration_ms < 30) duration_ms = 30;
+    if (duration_ms > 2000) duration_ms = 2000;
+
+    size_t frames = (size_t)((int64_t)sample_rate * duration_ms / 1000);
+    if (frames > max_frames) frames = max_frames;
+    if (frames == 0) return 0;
+
+    size_t attack_frames = (size_t)(sample_rate * 6 / 1000);
+    size_t release_frames = (size_t)(sample_rate * 16 / 1000);
+    if (attack_frames + release_frames > frames) {
+        attack_frames = frames / 4;
+        release_frames = frames / 2;
+    }
+
+    const double two_pi = 6.28318530717958647692;
+    const double w = two_pi * (double)pitch_hz / (double)sample_rate;
+    const double peak = 24000.0 * ((double)volume_pct / 100.0);
+
+    for (size_t i = 0; i < frames; ++i) {
+        double env = 1.0;
+        if (attack_frames > 0 && i < attack_frames) {
+            env = 0.5 * (1.0 - cos(3.14159265358979323846 * (double)i / (double)attack_frames));
+        } else if (release_frames > 0 && i + release_frames >= frames) {
+            size_t rem = frames - 1 - i;
+            env = 0.5 * (1.0 - cos(3.14159265358979323846 * (double)rem / (double)release_frames));
+        }
+        double sig = 0.88 * sin(w * (double)i) + 0.12 * sin(3.0 * w * (double)i);
+        double val = peak * env * sig;
+        if (val > 32767.0) val = 32767.0;
+        if (val < -32768.0) val = -32768.0;
+        int16_t s = (int16_t)lrint(val);
+        out_stereo_pcm[i * 2] = s;
+        out_stereo_pcm[i * 2 + 1] = s;
+    }
+    return frames;
+}
+
+bool ck_midi_play_alsa_seq_bell(const CkMidiConfig *cfg, int gm_program,
+                                int note, int velocity, int duration_ms)
+{
+    if (!cfg || velocity <= 0) return false;
+    CkAlsaMidiPort ports[CK_MAX_ALSA_MIDI_PORTS];
+    int nports = ck_midi_list_alsa_ports(ports, CK_MAX_ALSA_MIDI_PORTS);
+    int idx = select_alsa_port_index(cfg, ports, nports);
+
+    /* Also use the running "CK Core Synth" virtual daemon if active in Auto/FluidSynth mode */
+    if (idx < 0 && cfg->output_mode != CK_MIDI_OUT_ALSA_SEQ) {
+        for (int i = 0; i < nports; ++i) {
+            if (strcmp(ports[i].client_name, "CK Core Synth") == 0) {
+                idx = i;
+                break;
+            }
+        }
+    }
+    if (idx < 0) return false;
+
+    snd_seq_t *seq = NULL;
+    if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_OUTPUT, 0) < 0 || !seq)
+        return false;
+    snd_seq_set_client_name(seq, "CK System Bell");
+    int sport = snd_seq_create_simple_port(seq, "Bell",
+                                           SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ,
+                                           SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION);
+    if (sport < 0 || snd_seq_connect_to(seq, sport, ports[idx].client, ports[idx].port) < 0) {
+        snd_seq_close(seq);
+        return false;
+    }
+
+    if (gm_program < 0) gm_program = 0;
+    if (gm_program > 127) gm_program = 127;
+    if (note < 0) note = 0;
+    if (note > 127) note = 127;
+    if (velocity > 127) velocity = 127;
+    if (duration_ms < 40) duration_ms = 40;
+    if (duration_ms > 2000) duration_ms = 2000;
+
+    snd_seq_event_t ev;
+    snd_seq_ev_clear(&ev);
+    snd_seq_ev_set_source(&ev, sport);
+    snd_seq_ev_set_subs(&ev);
+    snd_seq_ev_set_direct(&ev);
+    snd_seq_ev_set_pgmchange(&ev, 0, gm_program);
+    snd_seq_event_output_direct(seq, &ev);
+
+    snd_seq_ev_clear(&ev);
+    snd_seq_ev_set_source(&ev, sport);
+    snd_seq_ev_set_subs(&ev);
+    snd_seq_ev_set_direct(&ev);
+    snd_seq_ev_set_noteon(&ev, 0, note, velocity);
+    snd_seq_event_output_direct(seq, &ev);
+    snd_seq_drain_output(seq);
+
+    struct timespec ts = {
+        .tv_sec = duration_ms / 1000,
+        .tv_nsec = (long)(duration_ms % 1000) * 1000000L,
+    };
+    nanosleep(&ts, NULL);
+
+    snd_seq_ev_clear(&ev);
+    snd_seq_ev_set_source(&ev, sport);
+    snd_seq_ev_set_subs(&ev);
+    snd_seq_ev_set_direct(&ev);
+    snd_seq_ev_set_noteoff(&ev, 0, note, 0);
+    snd_seq_event_output_direct(seq, &ev);
+    snd_seq_drain_output(seq);
+
+    /* Allow natural reverb/decay before disconnecting when using CK Core Synth */
+    struct timespec tail_ts = { .tv_sec = 0, .tv_nsec = 60000000L };
+    nanosleep(&tail_ts, NULL);
+
+    snd_seq_disconnect_to(seq, sport, ports[idx].client, ports[idx].port);
+    snd_seq_close(seq);
+    return true;
+}
+
+size_t ck_midi_render_fluidsynth_bell_pcm(const CkMidiConfig *cfg, int gm_program,
+                                          int note, int velocity, int duration_ms,
+                                          int sample_rate, int16_t *out_stereo_pcm, size_t max_frames)
+{
+    if (!cfg || !out_stereo_pcm || max_frames == 0 || velocity <= 0 || sample_rate <= 0)
+        return 0;
+
+    silence_fluidsynth_logs_once();
+    char sf_path[1024];
+    if (!ck_soundfont_resolve_active_path(cfg, sf_path, sizeof(sf_path)))
+        return 0;
+
+    fluid_settings_t *settings = new_fluid_settings();
+    if (!settings) return 0;
+
+    double gain = (double)cfg->gain_percent / 100.0;
+    if (gain < 0.2) gain = 0.2;
+    if (gain > 2.0) gain = 2.0;
+    fluid_settings_setnum(settings, "synth.gain", gain);
+    fluid_settings_setnum(settings, "synth.sample-rate", (double)sample_rate);
+    fluid_settings_setint(settings, "synth.polyphony", 32);
+    fluid_settings_setint(settings, "synth.reverb.active", cfg->reverb ? 1 : 0);
+    fluid_settings_setint(settings, "synth.chorus.active", 0);
+
+    fluid_synth_t *synth = new_fluid_synth(settings);
+    if (!synth) {
+        delete_fluid_settings(settings);
+        return 0;
+    }
+    if (fluid_synth_sfload(synth, sf_path, 1) == FLUID_FAILED) {
+        delete_fluid_synth(synth);
+        delete_fluid_settings(settings);
+        return 0;
+    }
+
+    if (gm_program < 0) gm_program = 0;
+    if (gm_program > 127) gm_program = 127;
+    if (note < 0) note = 0;
+    if (note > 127) note = 127;
+    if (velocity > 127) velocity = 127;
+    if (duration_ms < 40) duration_ms = 40;
+    if (duration_ms > 2000) duration_ms = 2000;
+
+    size_t on_frames = (size_t)((int64_t)sample_rate * duration_ms / 1000);
+    size_t tail_frames = (size_t)(sample_rate * 220 / 1000);
+    if (on_frames > max_frames) {
+        on_frames = max_frames;
+        tail_frames = 0;
+    } else if (on_frames + tail_frames > max_frames) {
+        tail_frames = max_frames - on_frames;
+    }
+
+    fluid_synth_program_change(synth, 0, gm_program);
+    fluid_synth_noteon(synth, 0, note, velocity);
+    if (on_frames > 0) {
+        fluid_synth_write_s16(synth, (int)on_frames,
+                              out_stereo_pcm, 0, 2,
+                              out_stereo_pcm, 1, 2);
+    }
+    fluid_synth_noteoff(synth, 0, note);
+    if (tail_frames > 0) {
+        int16_t *tail_dst = out_stereo_pcm + on_frames * 2;
+        fluid_synth_write_s16(synth, (int)tail_frames,
+                              tail_dst, 0, 2,
+                              tail_dst, 1, 2);
+        /* Smooth 15ms fade-out at end of tail so bell decay never clicks */
+        size_t fade = (size_t)(sample_rate * 15 / 1000);
+        if (fade > tail_frames) fade = tail_frames;
+        for (size_t i = 0; i < fade; ++i) {
+            double g = (double)i / (double)fade;
+            size_t idx = (tail_frames - 1 - i) * 2;
+            tail_dst[idx] = (int16_t)lrint((double)tail_dst[idx] * g);
+            tail_dst[idx + 1] = (int16_t)lrint((double)tail_dst[idx + 1] * g);
+        }
+    }
+
+    delete_fluid_synth(synth);
+    delete_fluid_settings(settings);
+    return on_frames + tail_frames;
 }

@@ -31,7 +31,11 @@
   - **Out-of-Git SoundFont staging & install rules:** `./download_soundfont.sh`
     (`make stage-soundfont`) fetches and SHA-256-verifies `TimGM6mb.sf2` into
     `third_party/soundfonts/`, and `make install-midi-assets` installs the
-    `ck-sound`/`ck-midi` symbolic icons, demo `.mid` files, and staged SoundFont.
+    `ck-sound`/`ck-midi` symbolic icons, demo `.mid` files, XDG `.desktop`
+    entries (`ck-midi.desktop`, `ck-sound.desktop`, `ck-mixer.desktop`), and
+    staged SoundFont; `ck-sound --bell` renders audible classic tone or General
+    MIDI note system bells (`~/.dt/beep.conf`) for `dtstyle`, `dtwm-wayland`,
+    and `dtwm`.
 - Add `ck-magnifier` X11 full-screen magnifier and `CkTable` AT-SPI2 semantic
   table accessibility for **WP-20** (`src/ck-magnifier/ck-magnifier.c`,
   `src/shared/ck-table/ck_table.c`, `src/shared/table/table_widget.{h,c}`,

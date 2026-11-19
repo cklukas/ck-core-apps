@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Sound & MIDI
+GenericName=Sound & MIDI Settings
+Comment=Configure General MIDI output routing, SoundFont banks, virtual MIDI port, and master audio
+Exec=ck-sound
+Icon=Fpsound
+Terminal=false
+Categories=Settings;HardwareSettings;Motif;
+StartupWMClass=CkSound

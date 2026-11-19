@@ -101,6 +101,8 @@ CAIRO_CFLAGS := $(shell pkg-config --cflags cairo 2>/dev/null)
 CAIRO_LIBS := $(shell pkg-config --libs cairo 2>/dev/null)
 PULSE_CFLAGS := $(shell pkg-config --cflags libpulse 2>/dev/null)
 PULSE_LIBS := $(shell pkg-config --libs libpulse 2>/dev/null)
+PULSE_SIMPLE_CFLAGS := $(shell pkg-config --cflags libpulse-simple 2>/dev/null)
+PULSE_SIMPLE_LIBS := $(shell pkg-config --libs libpulse-simple 2>/dev/null)
 VIEW_CFLAGS := $(shell pkg-config --cflags gdk-pixbuf-2.0 librsvg-2.0 libwebp cairo 2>/dev/null)
 VIEW_LIBS := $(shell pkg-config --libs gdk-pixbuf-2.0 librsvg-2.0 libwebp cairo 2>/dev/null)
 PDF_CFLAGS := $(shell pkg-config --cflags poppler-glib cairo 2>/dev/null)
@@ -285,7 +287,7 @@ $(BUILD_DIR)/share/ck-core/midi/.staged: assets/midi/canyon-horizon.mid assets/m
 
 # ck-sound
 $(BIN_DIR)/ck-sound: src/ck-sound/ck-sound.c src/ck-sound/icons/ck-sound.l.pm src/ck-sound/icons/ck-sound.m.pm $(CK_MIDI_SHARED_SRCS) $(CK_MIDI_SHARED_HDRS) src/shared/midi/soundfont_download.c src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR) $(BUILD_DIR)/share/ck-core/midi/.staged
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(FLUIDSYNTH_CFLAGS) $(CURL_CFLAGS) src/ck-sound/ck-sound.c $(CK_MIDI_SHARED_SRCS) src/shared/midi/soundfont_download.c src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(FLUIDSYNTH_LIBS) $(if $(CURL_LIBS),$(CURL_LIBS),-lcurl) -lasound -lpthread -lm
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(FLUIDSYNTH_CFLAGS) $(PULSE_SIMPLE_CFLAGS) $(CURL_CFLAGS) src/ck-sound/ck-sound.c $(CK_MIDI_SHARED_SRCS) src/shared/midi/soundfont_download.c src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(FLUIDSYNTH_LIBS) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) $(if $(CURL_LIBS),$(CURL_LIBS),-lcurl) -lasound -lpthread -lm
 
 # ck-midi
 $(BIN_DIR)/ck-midi: src/ck-midi/ck-midi.c src/ck-midi/icons/ck-midi.l.pm src/ck-midi/icons/ck-midi.m.pm $(CK_MIDI_SHARED_SRCS) $(CK_MIDI_SHARED_HDRS) src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR) $(BUILD_DIR)/share/ck-core/midi/.staged
@@ -503,12 +505,14 @@ uninstall-toolbar-icons:
 MIDI_ICON_DEST := $(DESTDIR)$(PREFIX)/share/ck-core/icons
 MIDI_DEMO_DEST := $(DESTDIR)$(PREFIX)/share/ck-core/midi
 SOUNDFONT_DEST := $(DESTDIR)$(PREFIX)/share/ck-core/soundfonts
+DESKTOP_DEST := $(DESTDIR)$(PREFIX)/share/applications
 
 install-midi-assets:
-	install -d "$(MIDI_ICON_DEST)" "$(MIDI_DEMO_DEST)"
+	install -d "$(MIDI_ICON_DEST)" "$(MIDI_DEMO_DEST)" "$(DESKTOP_DEST)"
 	install -m 644 src/ck-sound/icons/ck-sound.m.pm src/ck-sound/icons/ck-sound.l.pm "$(MIDI_ICON_DEST)/"
 	install -m 644 src/ck-midi/icons/ck-midi.m.pm src/ck-midi/icons/ck-midi.l.pm "$(MIDI_ICON_DEST)/"
 	install -m 644 assets/midi/*.mid "$(MIDI_DEMO_DEST)/"
+	install -m 644 data/applications/ck-midi.desktop data/applications/ck-sound.desktop data/applications/ck-mixer.desktop "$(DESKTOP_DEST)/"
 	@if test -f third_party/soundfonts/TimGM6mb.sf2; then \
 		install -d "$(SOUNDFONT_DEST)"; \
 		install -m 644 third_party/soundfonts/TimGM6mb.sf2 "$(SOUNDFONT_DEST)/TimGM6mb.sf2"; \
@@ -521,4 +525,5 @@ uninstall-midi-assets:
 	$(RM) "$(MIDI_ICON_DEST)/ck-sound.m.pm" "$(MIDI_ICON_DEST)/ck-sound.l.pm"
 	$(RM) "$(MIDI_ICON_DEST)/ck-midi.m.pm" "$(MIDI_ICON_DEST)/ck-midi.l.pm"
 	$(RM) "$(MIDI_DEMO_DEST)/canyon-horizon.mid" "$(MIDI_DEMO_DEST)/bach-prelude-c.mid"
+	$(RM) "$(DESKTOP_DEST)/ck-midi.desktop" "$(DESKTOP_DEST)/ck-sound.desktop" "$(DESKTOP_DEST)/ck-mixer.desktop"
 	$(RM) "$(SOUNDFONT_DEST)/TimGM6mb.sf2" "$(SOUNDFONT_DEST)/TimGM6mb.COPYING"

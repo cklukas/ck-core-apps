@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <limits.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <pulse/pulseaudio.h>
@@ -65,19 +66,125 @@ static void safe_copy(char *dst, size_t dst_sz, const char *src) {
     dst[len] = '\0';
 }
 
+static const char *normalize_power_profile(const char *raw) {
+    if (!raw || !raw[0]) return "balanced";
+    if (strcasecmp(raw, "power-saver") == 0 || strcasecmp(raw, "low-power") == 0 ||
+        strcasecmp(raw, "quiet") == 0) {
+        return "power-saver";
+    }
+    if (strcasecmp(raw, "performance") == 0) {
+        return "performance";
+    }
+    return "balanced";
+}
+
+static void power_policy_conf_path(char *out, size_t out_sz) {
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && xdg[0]) {
+        char d1[1024];
+        snprintf(d1, sizeof(d1), "%.960s/ck-core", xdg);
+        mkdir(xdg, 0755);
+        mkdir(d1, 0755);
+        snprintf(out, out_sz, "%.980s/power-policy.conf", d1);
+        return;
+    }
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) home = "/var/tmp";
+    char d0[1024], d1[1088];
+    snprintf(d0, sizeof(d0), "%.960s/.config", home);
+    snprintf(d1, sizeof(d1), "%.1000s/ck-core", d0);
+    mkdir(d0, 0755);
+    mkdir(d1, 0755);
+    snprintf(out, out_sz, "%.1024s/power-policy.conf", d1);
+}
+
+void ck_status_power_load_policy(CkPowerPolicy *policy) {
+    if (!policy) return;
+    memset(policy, 0, sizeof(*policy));
+    safe_copy(policy->power_profile, sizeof(policy->power_profile), "balanced");
+    policy->ac_suspend_sec = 0;      /* Never */
+    policy->bat_suspend_sec = 900;   /* 15 min */
+    safe_copy(policy->lid_action, sizeof(policy->lid_action), "docked-clamshell");
+
+    char path[PATH_MAX];
+    power_policy_conf_path(path, sizeof(path));
+    FILE *fp = fopen(path, "r");
+    if (!fp) return;
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        char *p = line;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (!*p || *p == '#') continue;
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char *k = p;
+        const char *v = eq + 1;
+        if (strcmp(k, "power_profile") == 0) {
+            safe_copy(policy->power_profile, sizeof(policy->power_profile),
+                      normalize_power_profile(v));
+        } else if (strcmp(k, "ac_suspend_sec") == 0) {
+            int s = atoi(v);
+            if (s < 0) s = 0;
+            if (s > 86400) s = 86400;
+            policy->ac_suspend_sec = s;
+        } else if (strcmp(k, "bat_suspend_sec") == 0) {
+            int s = atoi(v);
+            if (s < 0) s = 0;
+            if (s > 86400) s = 86400;
+            policy->bat_suspend_sec = s;
+        } else if (strcmp(k, "lid_action") == 0) {
+            if (strcmp(v, "docked-clamshell") == 0 || strcmp(v, "suspend") == 0 ||
+                strcmp(v, "lock") == 0 || strcmp(v, "nothing") == 0) {
+                safe_copy(policy->lid_action, sizeof(policy->lid_action), v);
+            }
+        }
+    }
+    fclose(fp);
+}
+
+bool ck_status_power_save_policy(const CkPowerPolicy *policy) {
+    if (!policy) return false;
+    char path[PATH_MAX], tmp[PATH_MAX + 32];
+    power_policy_conf_path(path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.%d.tmp", path, (int)getpid());
+    FILE *fp = fopen(tmp, "w");
+    if (!fp) return false;
+    fprintf(fp, "power_profile=%s\n", normalize_power_profile(policy->power_profile));
+    fprintf(fp, "ac_suspend_sec=%d\n", policy->ac_suspend_sec);
+    fprintf(fp, "bat_suspend_sec=%d\n", policy->bat_suspend_sec);
+    fprintf(fp, "lid_action=%s\n",
+            policy->lid_action[0] ? policy->lid_action : "docked-clamshell");
+    if (fclose(fp) != 0) {
+        unlink(tmp);
+        return false;
+    }
+    if (rename(tmp, path) != 0) {
+        unlink(tmp);
+        return false;
+    }
+    return true;
+}
+
 /* -------------------------------------------------------------------------
  * 1. Battery & Power Supply (/sys/class/power_supply + platform_profile)
  * ------------------------------------------------------------------------- */
-static void poll_battery(CkBatteryState *bat) {
+static void poll_battery(CkBatteryState *bat, const CkPowerPolicy *policy) {
     memset(bat, 0, sizeof(*bat));
     bat->capacity_pct = -1;
     bat->minutes_remaining = -1;
     safe_copy(bat->status_text, sizeof(bat->status_text), "AC Power");
-    safe_copy(bat->power_profile, sizeof(bat->power_profile), "balanced");
+    safe_copy(bat->power_profile, sizeof(bat->power_profile),
+              (policy && policy->power_profile[0]) ? policy->power_profile : "balanced");
 
     char pprof[64];
-    if (read_trimmed_line("/sys/firmware/acpi/platform_profile", pprof, sizeof(pprof)) && pprof[0]) {
-        safe_copy(bat->power_profile, sizeof(bat->power_profile), pprof);
+    const char *pprof_env = getenv("CK_POWER_PROFILE_SYSFS");
+    if (pprof_env && pprof_env[0] && read_trimmed_line(pprof_env, pprof, sizeof(pprof)) && pprof[0]) {
+        safe_copy(bat->power_profile, sizeof(bat->power_profile), normalize_power_profile(pprof));
+    } else if (read_trimmed_line("/sys/firmware/acpi/platform_profile", pprof, sizeof(pprof)) && pprof[0]) {
+        safe_copy(bat->power_profile, sizeof(bat->power_profile), normalize_power_profile(pprof));
     }
 
     char ps_dir[512];
@@ -262,6 +369,221 @@ static bool dbus_set_bool_prop(DBusConnection *conn, const char *dest, const cha
         return false;
     }
     dbus_message_unref(reply);
+    return true;
+}
+
+static bool dbus_get_string_prop(DBusConnection *conn, const char *dest, const char *path,
+                                 const char *iface, const char *prop, char *out_val, size_t out_sz) {
+    if (!conn || !out_val || out_sz == 0) return false;
+    out_val[0] = '\0';
+    DBusMessage *msg = dbus_message_new_method_call(dest, path, "org.freedesktop.DBus.Properties", "Get");
+    if (!msg) return false;
+    dbus_message_append_args(msg, DBUS_TYPE_STRING, &iface, DBUS_TYPE_STRING, &prop, DBUS_TYPE_INVALID);
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 350, &err);
+    dbus_message_unref(msg);
+    if (!reply) {
+        dbus_error_free(&err);
+        return false;
+    }
+    DBusMessageIter it, sub;
+    bool ok = false;
+    if (dbus_message_iter_init(reply, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+        dbus_message_iter_recurse(&it, &sub);
+        if (dbus_message_iter_get_arg_type(&sub) == DBUS_TYPE_STRING) {
+            const char *s = NULL;
+            dbus_message_iter_get_basic(&sub, &s);
+            if (s && s[0]) {
+                safe_copy(out_val, out_sz, s);
+                ok = true;
+            }
+        }
+    }
+    dbus_message_unref(reply);
+    return ok;
+}
+
+static bool dbus_set_string_prop(DBusConnection *conn, const char *dest, const char *path,
+                                 const char *iface, const char *prop, const char *val) {
+    if (!conn || !val) return false;
+    DBusMessage *msg = dbus_message_new_method_call(dest, path, "org.freedesktop.DBus.Properties", "Set");
+    if (!msg) return false;
+    DBusMessageIter it, sub;
+    dbus_message_iter_init_append(msg, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &iface);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &prop);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &sub);
+    dbus_message_iter_append_basic(&sub, DBUS_TYPE_STRING, &val);
+    dbus_message_iter_close_container(&it, &sub);
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 600, &err);
+    dbus_message_unref(msg);
+    if (!reply) {
+        dbus_error_free(&err);
+        return false;
+    }
+    dbus_message_unref(reply);
+    return true;
+}
+
+static void poll_power_profiles_dbus(CkBatteryState *bat) {
+    if (!bat) return;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(hw_dbus_type(), &err);
+    dbus_error_free(&err);
+    if (!conn) return;
+
+    char active[64] = {0};
+    if (dbus_get_string_prop(conn,
+                             "org.freedesktop.UPower.PowerProfiles",
+                             "/org/freedesktop/UPower/PowerProfiles",
+                             "org.freedesktop.UPower.PowerProfiles",
+                             "ActiveProfile", active, sizeof(active)) ||
+        dbus_get_string_prop(conn,
+                             "net.hadess.PowerProfiles",
+                             "/net/hadess/PowerProfiles",
+                             "net.hadess.PowerProfiles",
+                             "ActiveProfile", active, sizeof(active))) {
+        safe_copy(bat->power_profile, sizeof(bat->power_profile), normalize_power_profile(active));
+    }
+    dbus_connection_unref(conn);
+}
+
+static bool write_sysfs_string(const char *path, const char *val) {
+    if (!path || !path[0] || !val) return false;
+    int fd = open(path, O_WRONLY | O_TRUNC | O_CREAT, 0644);
+    if (fd < 0) fd = open(path, O_WRONLY);
+    if (fd < 0) return false;
+    size_t len = strlen(val);
+    ssize_t wr = write(fd, val, len);
+    if (wr == (ssize_t)len) {
+        ssize_t nl_wr = write(fd, "\n", 1);
+        (void)nl_wr;
+    }
+    close(fd);
+    return wr == (ssize_t)len;
+}
+
+bool ck_status_power_set_profile(CkStatusModel *model, const char *profile) {
+    const char *norm = normalize_power_profile(profile);
+    bool applied = false;
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(hw_dbus_type(), &err);
+    dbus_error_free(&err);
+    if (conn) {
+        if (dbus_set_string_prop(conn,
+                                 "org.freedesktop.UPower.PowerProfiles",
+                                 "/org/freedesktop/UPower/PowerProfiles",
+                                 "org.freedesktop.UPower.PowerProfiles",
+                                 "ActiveProfile", norm)) {
+            applied = true;
+        } else if (dbus_set_string_prop(conn,
+                                        "net.hadess.PowerProfiles",
+                                        "/net/hadess/PowerProfiles",
+                                        "net.hadess.PowerProfiles",
+                                        "ActiveProfile", norm)) {
+            applied = true;
+        }
+        dbus_connection_unref(conn);
+    }
+
+    const char *pprof_env = getenv("CK_POWER_PROFILE_SYSFS");
+    if (pprof_env && pprof_env[0]) {
+        if (write_sysfs_string(pprof_env, norm)) applied = true;
+    } else if (!applied) {
+        if (write_sysfs_string("/sys/firmware/acpi/platform_profile", norm)) {
+            applied = true;
+        } else if (strcmp(norm, "power-saver") == 0 &&
+                   write_sysfs_string("/sys/firmware/acpi/platform_profile", "low-power")) {
+            applied = true;
+        }
+    }
+
+    if (model) {
+        safe_copy(model->battery.power_profile, sizeof(model->battery.power_profile), norm);
+        safe_copy(model->power_policy.power_profile, sizeof(model->power_policy.power_profile), norm);
+        ck_status_power_save_policy(&model->power_policy);
+    }
+    return applied;
+}
+
+bool ck_status_power_invoke_suspend(void) {
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(hw_dbus_type(), &err);
+    dbus_error_free(&err);
+    if (!conn) return false;
+
+    DBusMessage *msg = dbus_message_new_method_call(
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+        "Suspend"
+    );
+    if (!msg) {
+        dbus_connection_unref(conn);
+        return false;
+    }
+    dbus_bool_t interactive = TRUE;
+    dbus_message_append_args(msg, DBUS_TYPE_BOOLEAN, &interactive, DBUS_TYPE_INVALID);
+    dbus_error_init(&err);
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 1500, &err);
+    dbus_error_free(&err);
+    dbus_message_unref(msg);
+    bool ok = false;
+    if (reply) {
+        dbus_message_unref(reply);
+        ok = true;
+    }
+    dbus_connection_unref(conn);
+    return ok;
+}
+
+bool ck_status_power_poll_upower_lid(bool *out_lid_present, bool *out_lid_closed) {
+    if (out_lid_present) *out_lid_present = false;
+    if (out_lid_closed) *out_lid_closed = false;
+
+    const char *lid_file = getenv("CK_LID_STATE_FILE");
+    if (lid_file && lid_file[0]) {
+        char buf[64];
+        if (read_trimmed_line(lid_file, buf, sizeof(buf)) && buf[0]) {
+            if (out_lid_present) *out_lid_present = true;
+            bool closed = (strcasecmp(buf, "closed") == 0 || strcmp(buf, "1") == 0 ||
+                           strcasecmp(buf, "on") == 0);
+            if (out_lid_closed) *out_lid_closed = closed;
+            return true;
+        }
+    }
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(hw_dbus_type(), &err);
+    dbus_error_free(&err);
+    if (!conn) return false;
+
+    bool present = false;
+    bool closed = false;
+    bool got_closed = dbus_get_bool_prop(conn,
+                                         "org.freedesktop.UPower",
+                                         "/org/freedesktop/UPower",
+                                         "org.freedesktop.UPower",
+                                         "LidIsClosed", &closed);
+    bool got_pres = dbus_get_bool_prop(conn,
+                                       "org.freedesktop.UPower",
+                                       "/org/freedesktop/UPower",
+                                       "org.freedesktop.UPower",
+                                       "LidIsPresent", &present);
+    dbus_connection_unref(conn);
+    if (!got_closed && !got_pres) return false;
+    if (!got_pres) present = true;
+    if (out_lid_present) *out_lid_present = present;
+    if (out_lid_closed) *out_lid_closed = closed;
     return true;
 }
 
@@ -1767,7 +2089,10 @@ static void poll_updates(CkUpdateState *upd) {
 
 void ck_status_hw_poll(CkStatusModel *model) {
     if (!model) return;
-    poll_battery(&model->battery);
+    ck_status_power_load_policy(&model->power_policy);
+    poll_battery(&model->battery, &model->power_policy);
+    poll_power_profiles_dbus(&model->battery);
+    ck_status_power_poll_upower_lid(&model->upower_lid_present, &model->upower_lid_closed);
     poll_system_load(&model->load);
     poll_updates(&model->updates);
     poll_network(&model->net);

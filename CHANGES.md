@@ -2,6 +2,31 @@
 
 ## 2026-11-19
 
+- Add **`ck-admin`** System Administration console and interactive power
+  profiles, idle auto-suspend, and laptop lid/clamshell policy in
+  **`ck-status`** (**WP-18**, `src/ck-admin/`, `src/ck-status/`,
+  `data/applications/ck-admin.desktop`, `tests/ck_admin_test.c`,
+  `tests/ck_status_test.c`, `Makefile`, `ckdocs.yml`, `docs/apps.md`,
+  `docs/tools/ck-admin.md`, `docs/companions/ck-status.md`):
+  - Add `ck-admin` (`XmTabStack` with `-session` save/restore and `--tab
+    default-apps|datetime|firmware`) managing XDG Default Applications in
+    `~/.config/mimeapps.list` (`[Default Applications]` and `[Added
+    Associations]` for Web Browser, Mail Client, File Manager, Text Editor, PDF
+    Viewer, and Image Viewer), Date/Time & NTP via `org.freedesktop.timedate1`
+    (`SetTimezone`, `SetNTP`), and hardware firmware status/updates via
+    `org.freedesktop.fwupd` (`DaemonVersion`, `GetDevices`, `GetReleases`,
+    `RefreshMetadata`).
+  - Extend `ck-status` (*Power & Battery* tab and `--daemon` service) with
+    interactive **Power Saver** / **Balanced** / **Performance** switching over
+    `org.freedesktop.UPower.PowerProfiles` (`net.hadess.PowerProfiles` and
+    `/sys/firmware/acpi/platform_profile` fallbacks), separate **On AC** and
+    **On Battery** idle auto-suspend selectors, and **Laptop Lid Close** policy
+    (*Suspend on Battery / Clamshell when Docked*, *Always Suspend*, *Lock
+    Screen Only*, *Do Nothing*) persisted in
+    `~/.config/ck-core/power-policy.conf`—enforcing X11 idle auto-suspend
+    (`XScreenSaverQueryInfo`), UPower lid clamshell vs. `login1.Manager.Suspend`
+    decisions, and session-startup X11 Night Light / VRR RandR restoration
+    alongside `dtwm-wayland`.
 - Add the icons of the sound control panel and the MIDI player
   (`src/ck-sound/icons/ck-sound.{m,l}.pm`, `src/ck-midi/icons/ck-midi.{m,l}.pm`)
   and the generator that draws them and their CDE counterparts

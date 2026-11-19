@@ -44,8 +44,15 @@ typedef struct {
     char bat_name[32];
     char model_name[64];
     char status_text[32];
-    char power_profile[32]; /* low-power, balanced, performance, or n/a */
+    char power_profile[32]; /* power-saver, balanced, performance, or n/a */
 } CkBatteryState;
+
+typedef struct {
+    char power_profile[32]; /* "power-saver", "balanced", "performance" */
+    int  ac_suspend_sec;    /* 0 (Never), 900 (15m), 1800 (30m), 3600 (60m) */
+    int  bat_suspend_sec;   /* 0 (Never), 300 (5m), 600 (10m), 900 (15m), 1800 (30m) */
+    char lid_action[32];    /* "docked-clamshell", "suspend", "lock", "nothing" */
+} CkPowerPolicy;
 
 typedef struct {
     char ssid[64];
@@ -194,6 +201,9 @@ typedef struct {
 
 typedef struct {
     CkBatteryState battery;
+    CkPowerPolicy power_policy;
+    bool upower_lid_present;
+    bool upower_lid_closed;
     CkSystemLoadState load;
     CkUpdateState updates;
     CkNetState net;
@@ -240,6 +250,11 @@ typedef struct {
 
 /* Hardware & system state polling / actions (ck-status-hw.c) */
 void ck_status_hw_poll(CkStatusModel *model);
+void ck_status_power_load_policy(CkPowerPolicy *policy);
+bool ck_status_power_save_policy(const CkPowerPolicy *policy);
+bool ck_status_power_set_profile(CkStatusModel *model, const char *profile);
+bool ck_status_power_invoke_suspend(void);
+bool ck_status_power_poll_upower_lid(bool *out_lid_present, bool *out_lid_closed);
 bool ck_status_net_set_wifi_enabled(CkStatusModel *model, bool enabled);
 bool ck_status_net_activate_saved(const char *conn_path, const char *device_path, const char *specific_obj);
 bool ck_status_net_deactivate_active(const char *active_conn_path);

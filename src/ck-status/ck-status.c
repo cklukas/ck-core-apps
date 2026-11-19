@@ -16,6 +16,8 @@
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/extensions/Xrandr.h>
+#include <X11/extensions/scrnsaver.h>
 #include <cairo/cairo.h>
 #include <cairo/cairo-xlib.h>
 
@@ -37,7 +39,9 @@
 #include <Xm/ToggleB.h>
 #include <Xm/ToggleBG.h>
 
+#include <ctype.h>
 #include <dbus/dbus.h>
+#include <limits.h>
 #include <math.h>
 #include <signal.h>
 #include <stdio.h>
@@ -45,6 +49,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 extern void ck_status_set_raise_callback(void (*cb)(const char *tab, void *userdata));
@@ -110,6 +115,29 @@ typedef struct {
     /* Power tab widgets */
     Widget pwr_canvas;
     Widget pwr_detail_lbl;
+    Widget pwr_prof_btns[3];
+    Widget pwr_ac_opt;
+    Widget pwr_ac_items[4];
+    Widget pwr_bat_opt;
+    Widget pwr_bat_items[5];
+    Widget pwr_lid_opt;
+    Widget pwr_lid_items[4];
+
+    /* X11 Power / Lid / Display Ergonomics runtime state */
+    bool is_wayland_session;
+    bool x11_lid_initialized;
+    bool x11_lid_closed;
+    bool x11_idle_suspend_fired;
+    char x11_clamshell_output[64];
+    bool x11_clamshell_via_prop;
+    RROutput x11_clamshell_rrout;
+    RRCrtc   x11_clamshell_crtc;
+    RRMode   x11_clamshell_mode;
+    int      x11_clamshell_x;
+    int      x11_clamshell_y;
+    Rotation x11_clamshell_rot;
+    time_t   x11_ergo_mtime;
+    int      x11_ergo_last_min;
 
     /* Network & VPN tab widgets */
     Widget net_detail_lbl;
@@ -189,6 +217,11 @@ typedef struct {
     Atom atom_state;
     Atom atom_ipc;
     Atom atom_utf8;
+    Atom atom_power_last_action;
+    Atom atom_night_light_state;
+    Atom atom_wayland_outputs;
+    Atom atom_wm_request;
+    Atom atom_x11_topology;
 } CkStatusApp;
 
 static CkStatusApp g_app = {0};
@@ -1745,22 +1778,30 @@ static void publish_status_state(void) {
     const CkStatusModel *m = &g_app.model;
     char json[12288];
     char ssid_e[128], mp_t[256], mp_a[256], mp_st[64], sec_id[192], bt_lbl[192];
+    char pprof_e[64], lid_e[64];
     json_esc(m->net.ssid, ssid_e, sizeof(ssid_e));
     json_esc(m->mpris.title, mp_t, sizeof(mp_t));
     json_esc(m->mpris.artist, mp_a, sizeof(mp_a));
     json_esc(m->mpris.playback_status, mp_st, sizeof(mp_st));
     json_esc(g_app.active_secret_req.conn_id, sec_id, sizeof(sec_id));
     json_esc(g_app.active_bt_req.device_label, bt_lbl, sizeof(bt_lbl));
+    json_esc(m->battery.power_profile, pprof_e, sizeof(pprof_e));
+    json_esc(m->power_policy.lid_action, lid_e, sizeof(lid_e));
 
     size_t off = 0;
     off += (size_t)snprintf(
         json + off, sizeof(json) - off,
-        "{\"tab\":\"%s\",\"wifi_enabled\":%s,\"active_ssid\":\"%s\","
+        "{\"tab\":\"%s\",\"power_profile\":\"%s\",\"ac_suspend_sec\":%d,\"bat_suspend_sec\":%d,\"lid_action\":\"%s\","
+        "\"wifi_enabled\":%s,\"active_ssid\":\"%s\","
         "\"wifi_dlg_open\":%s,\"secret_dlg_open\":%s,\"secret_conn\":\"%s\","
         "\"bt_powered\":%s,\"bt_discovering\":%s,\"bt_dlg_open\":%s,\"bt_dlg_device\":\"%s\",\"bt_dlg_passkey\":%u,"
         "\"mpris_available\":%s,\"mpris_status\":\"%s\",\"mpris_title\":\"%s\",\"mpris_artist\":\"%s\","
         "\"aps\":[",
         tab_name_slug(g_app.current_tab),
+        pprof_e,
+        m->power_policy.ac_suspend_sec,
+        m->power_policy.bat_suspend_sec,
+        lid_e,
         m->net.wifi_enabled ? "true" : "false",
         ssid_e,
         g_app.wifi_dlg_open ? "true" : "false",
@@ -1949,6 +1990,51 @@ static void refresh_all_ui(void) {
         );
     }
     set_label_text(g_app.pwr_detail_lbl, pwr);
+
+    /* Sync Power Profile radio buttons & Policy OptionMenus */
+    const char *prof_keys[3] = {"power-saver", "balanced", "performance"};
+    int active_prof_idx = 1;
+    for (int i = 0; i < 3; ++i) {
+        if (strcasecmp(m->battery.power_profile, prof_keys[i]) == 0) {
+            active_prof_idx = i;
+            break;
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (g_app.pwr_prof_btns[i]) {
+            XmToggleButtonSetState(g_app.pwr_prof_btns[i], (i == active_prof_idx), False);
+        }
+    }
+    if (g_app.pwr_ac_opt) {
+        static const int ac_vals[4] = {0, 900, 1800, 3600};
+        int sel = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (m->power_policy.ac_suspend_sec == ac_vals[i]) { sel = i; break; }
+        }
+        if (g_app.pwr_ac_items[sel]) {
+            XtVaSetValues(g_app.pwr_ac_opt, XmNmenuHistory, g_app.pwr_ac_items[sel], NULL);
+        }
+    }
+    if (g_app.pwr_bat_opt) {
+        static const int bat_vals[5] = {0, 300, 600, 900, 1800};
+        int sel = 3;
+        for (int i = 0; i < 5; ++i) {
+            if (m->power_policy.bat_suspend_sec == bat_vals[i]) { sel = i; break; }
+        }
+        if (g_app.pwr_bat_items[sel]) {
+            XtVaSetValues(g_app.pwr_bat_opt, XmNmenuHistory, g_app.pwr_bat_items[sel], NULL);
+        }
+    }
+    if (g_app.pwr_lid_opt) {
+        static const char *lid_vals[4] = {"docked-clamshell", "suspend", "lock", "nothing"};
+        int sel = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (strcasecmp(m->power_policy.lid_action, lid_vals[i]) == 0) { sel = i; break; }
+        }
+        if (g_app.pwr_lid_items[sel]) {
+            XtVaSetValues(g_app.pwr_lid_opt, XmNmenuHistory, g_app.pwr_lid_items[sel], NULL);
+        }
+    }
 
     /* Network & VPN tab */
     char net_txt[512];
@@ -2349,6 +2435,540 @@ static void about_cb(Widget w, XtPointer client_data, XtPointer call_data) {
 
 static CkStatusTab parse_tab_arg(const char *s);
 
+/* -------------------------------------------------------------------------
+ * WP-18: Power Policy UI Callbacks, Wayland Sync & X11 Ergonomics / Lid / Idle
+ * ------------------------------------------------------------------------- */
+static bool detect_wayland_session_root(void) {
+    if (!g_app.dpy) return false;
+    if (!g_app.atom_wayland_outputs) {
+        g_app.atom_wayland_outputs = XInternAtom(g_app.dpy, "_DT_WAYLAND_OUTPUTS", False);
+    }
+    Atom actual = None;
+    int fmt = 0;
+    unsigned long nitems = 0, rem = 0;
+    unsigned char *data = NULL;
+    bool is_wl = false;
+    if (XGetWindowProperty(g_app.dpy, DefaultRootWindow(g_app.dpy),
+                           g_app.atom_wayland_outputs, 0, 64, False, AnyPropertyType,
+                           &actual, &fmt, &nitems, &rem, &data) == Success && data) {
+        if (actual != None && nitems > 0) is_wl = true;
+        XFree(data);
+    }
+    return is_wl;
+}
+
+static void notify_wayland_power_policy_reload(void) {
+    if (!g_app.dpy || !g_app.is_wayland_session) return;
+    if (!g_app.atom_wm_request) g_app.atom_wm_request = XInternAtom(g_app.dpy, "_DT_WM_REQUEST", False);
+    if (!g_app.atom_utf8) g_app.atom_utf8 = XInternAtom(g_app.dpy, "UTF8_STRING", False);
+    const char *req = "f.reload_power_policy";
+    XChangeProperty(g_app.dpy, DefaultRootWindow(g_app.dpy),
+                    g_app.atom_wm_request, g_app.atom_utf8, 8, PropModeReplace,
+                    (const unsigned char *)req, (int)strlen(req));
+    XFlush(g_app.dpy);
+}
+
+static void publish_x11_power_action(const char *msg) {
+    if (!g_app.dpy || !msg) return;
+    if (!g_app.atom_power_last_action) {
+        g_app.atom_power_last_action = XInternAtom(g_app.dpy, "_DT_POWER_POLICY_LAST_ACTION", False);
+    }
+    if (!g_app.atom_utf8) g_app.atom_utf8 = XInternAtom(g_app.dpy, "UTF8_STRING", False);
+    XChangeProperty(g_app.dpy, DefaultRootWindow(g_app.dpy),
+                    g_app.atom_power_last_action, g_app.atom_utf8, 8, PropModeReplace,
+                    (const unsigned char *)msg, (int)strlen(msg));
+    XFlush(g_app.dpy);
+}
+
+static void x11_kelvin_to_rgb(int temp_k, double *out_r, double *out_g, double *out_b) {
+    if (temp_k < 2700) temp_k = 2700;
+    if (temp_k > 6500) temp_k = 6500;
+    if (temp_k >= 6500) {
+        *out_r = 1.0; *out_g = 1.0; *out_b = 1.0;
+        return;
+    }
+    double t = (double)temp_k / 100.0;
+    double ref_t = 65.0;
+    double g_raw = (99.4708025861 * log(t) - 161.1195681661) / 255.0;
+    double g_ref = (99.4708025861 * log(ref_t) - 161.1195681661) / 255.0;
+    double b_raw = (t <= 19.0) ? 0.0 : (138.5177312231 * log(t - 10.0) - 305.0447927307) / 255.0;
+    double b_ref = (138.5177312231 * log(ref_t - 10.0) - 305.0447927307) / 255.0;
+    double g = (g_ref > 0.01) ? (g_raw / g_ref) : 1.0;
+    double b = (b_ref > 0.01) ? (b_raw / b_ref) : 1.0;
+    if (g < 0.50) g = 0.50;
+    if (g > 1.0) g = 1.0;
+    if (b < 0.20) b = 0.20;
+    if (b > 1.0) b = 1.0;
+    if (b >= g) b = g - 0.02;
+    *out_r = 1.0; *out_g = g; *out_b = b;
+}
+
+static void apply_x11_display_ergonomics(bool force) {
+    if (!g_app.dpy || g_app.is_wayland_session || g_app.gauge_mode) return;
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return;
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/.dt/display_ergonomics.conf", home);
+    struct stat sb;
+    if (stat(path, &sb) != 0) return;
+
+    int now_min = 0;
+    const char *ov_min = getenv("CK_NIGHT_LIGHT_TEST_MINUTES");
+    if (ov_min && ov_min[0]) {
+        now_min = atoi(ov_min);
+        if (now_min < 0) now_min = 0;
+        if (now_min > 1439) now_min = 1439;
+    } else {
+        time_t now = time(NULL);
+        struct tm ltm;
+        if (localtime_r(&now, &ltm)) now_min = ltm.tm_hour * 60 + ltm.tm_min;
+    }
+    if (!force && sb.st_mtime == g_app.x11_ergo_mtime && now_min == g_app.x11_ergo_last_min) {
+        return;
+    }
+    g_app.x11_ergo_mtime = sb.st_mtime;
+    g_app.x11_ergo_last_min = now_min;
+
+    bool nl_en = false;
+    char nl_mode[24] = "off";
+    int nl_temp = 4000, nl_start = 1200, nl_end = 360;
+    struct { char name[64]; int val; } vrr_rules[16];
+    int vrr_cnt = 0;
+
+    FILE *fp = fopen(path, "r");
+    if (!fp) return;
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char *k = line, *v = eq + 1;
+        if (strcmp(k, "night_light_enabled") == 0) nl_en = (atoi(v) != 0);
+        else if (strcmp(k, "night_light_mode") == 0) snprintf(nl_mode, sizeof(nl_mode), "%s", v);
+        else if (strcmp(k, "night_light_temp") == 0) nl_temp = atoi(v);
+        else if (strcmp(k, "night_light_start_min") == 0) nl_start = atoi(v);
+        else if (strcmp(k, "night_light_end_min") == 0) nl_end = atoi(v);
+        else if (strncmp(k, "vrr.", 4) == 0 && k[4] && vrr_cnt < 16) {
+            snprintf(vrr_rules[vrr_cnt].name, sizeof(vrr_rules[0].name), "%.63s", k + 4);
+            vrr_rules[vrr_cnt].val = atoi(v) != 0 ? 1 : 0;
+            vrr_cnt++;
+        }
+    }
+    fclose(fp);
+
+    bool active = false;
+    if (nl_en && strcmp(nl_mode, "off") != 0) {
+        if (strcmp(nl_mode, "always") == 0) active = true;
+        else {
+            int sm = (strcmp(nl_mode, "sunset") == 0) ? (19 * 60 + 30) : nl_start;
+            int em = (strcmp(nl_mode, "sunset") == 0) ? (6 * 60 + 30) : nl_end;
+            sm = ((sm % 1440) + 1440) % 1440;
+            em = ((em % 1440) + 1440) % 1440;
+            active = (sm == em) ? true :
+                     (sm > em ? (now_min >= sm || now_min < em) : (now_min >= sm && now_min < em));
+        }
+    }
+
+    double mr = 1.0, mg = 1.0, mb = 1.0;
+    if (active) x11_kelvin_to_rgb(nl_temp, &mr, &mg, &mb);
+
+    int ev_base = 0, err_base = 0;
+    bool any_vrr = false;
+    Window root = DefaultRootWindow(g_app.dpy);
+    if (XRRQueryExtension(g_app.dpy, &ev_base, &err_base)) {
+        XRRScreenResources *sr = XRRGetScreenResourcesCurrent(g_app.dpy, root);
+        if (sr) {
+            for (int c = 0; c < sr->ncrtc; ++c) {
+                int gsz = XRRGetCrtcGammaSize(g_app.dpy, sr->crtcs[c]);
+                if (gsz > 1) {
+                    XRRCrtcGamma *gm = XRRAllocGamma(gsz);
+                    if (gm) {
+                        for (int i = 0; i < gsz; ++i) {
+                            double u = (double)i / (double)(gsz - 1);
+                            gm->red[i]   = (unsigned short)(u * 65535.0 * mr + 0.5);
+                            gm->green[i] = (unsigned short)(u * 65535.0 * mg + 0.5);
+                            gm->blue[i]  = (unsigned short)(u * 65535.0 * mb + 0.5);
+                        }
+                        XRRSetCrtcGamma(g_app.dpy, sr->crtcs[c], gm);
+                        XRRFreeGamma(gm);
+                    }
+                }
+            }
+            Atom a_vr = XInternAtom(g_app.dpy, "VariableRefresh", False);
+            Atom a_fb = XInternAtom(g_app.dpy, "_DT_VRR_ENABLED", False);
+            for (int o = 0; o < sr->noutput; ++o) {
+                XRROutputInfo *oi = XRRGetOutputInfo(g_app.dpy, sr, sr->outputs[o]);
+                if (!oi) continue;
+                for (int r = 0; r < vrr_cnt; ++r) {
+                    if (oi->name && strcmp(oi->name, vrr_rules[r].name) == 0) {
+                        long v32 = vrr_rules[r].val;
+                        if (v32) any_vrr = true;
+                        XRRChangeOutputProperty(g_app.dpy, sr->outputs[o], a_fb, XA_INTEGER, 32,
+                                                PropModeReplace, (const unsigned char *)&v32, 1);
+                        int nprops = 0;
+                        Atom *props = XRRListOutputProperties(g_app.dpy, sr->outputs[o], &nprops);
+                        if (props) {
+                            for (int p = 0; p < nprops; ++p) {
+                                if (props[p] == a_vr) {
+                                    XRRChangeOutputProperty(g_app.dpy, sr->outputs[o], a_vr, XA_INTEGER, 32,
+                                                            PropModeReplace, (const unsigned char *)&v32, 1);
+                                    break;
+                                }
+                            }
+                            XFree(props);
+                        }
+                    }
+                }
+                XRRFreeOutputInfo(oi);
+            }
+            XRRFreeScreenResources(sr);
+        }
+    }
+
+    if (!g_app.atom_night_light_state) {
+        g_app.atom_night_light_state = XInternAtom(g_app.dpy, "_DT_NIGHT_LIGHT_STATE", False);
+    }
+    if (!g_app.atom_utf8) g_app.atom_utf8 = XInternAtom(g_app.dpy, "UTF8_STRING", False);
+    char nls[256];
+    snprintf(nls, sizeof(nls),
+             "enabled=%d active=%d mode=%s temp=%d r_permille=%d g_permille=%d b_permille=%d vrr=%d",
+             nl_en ? 1 : 0, active ? 1 : 0, nl_mode, nl_temp,
+             (int)(mr * 1000.0 + 0.5), (int)(mg * 1000.0 + 0.5), (int)(mb * 1000.0 + 0.5),
+             any_vrr ? 1 : 0);
+    XChangeProperty(g_app.dpy, root, g_app.atom_night_light_state, g_app.atom_utf8, 8,
+                    PropModeReplace, (const unsigned char *)nls, (int)strlen(nls));
+    XFlush(g_app.dpy);
+}
+
+static bool is_internal_panel_x11(const char *name) {
+    if (!name) return false;
+    return strncasecmp(name, "eDP", 3) == 0 ||
+           strncasecmp(name, "LVDS", 4) == 0 ||
+           strncasecmp(name, "DSI", 3) == 0;
+}
+
+static void trigger_x11_screen_lock(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (fork() == 0) {
+            setsid();
+            execlp("dtaction", "dtaction", "LockDisplay", (char *)NULL);
+            execl("/usr/dt/bin/dtaction", "dtaction", "LockDisplay", (char *)NULL);
+            execlp("xset", "xset", "s", "activate", (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    } else if (pid > 0) {
+        int st = 0;
+        (void)waitpid(pid, &st, 0);
+    }
+}
+
+static void handle_x11_lid_transition(bool closed) {
+    if (!g_app.dpy || g_app.is_wayland_session || g_app.gauge_mode) return;
+    ck_status_hw_poll(&g_app.model);
+    g_app.x11_lid_closed = closed;
+
+    bool on_battery = g_app.model.battery.present && !g_app.model.battery.ac_online;
+    Window root = DefaultRootWindow(g_app.dpy);
+    if (!g_app.atom_x11_topology) {
+        g_app.atom_x11_topology = XInternAtom(g_app.dpy, "_DT_X11_OUTPUT_TOPOLOGY", False);
+    }
+    if (!g_app.atom_utf8) g_app.atom_utf8 = XInternAtom(g_app.dpy, "UTF8_STRING", False);
+
+    if (!closed) {
+        if (g_app.x11_clamshell_output[0]) {
+            if (g_app.x11_clamshell_via_prop) {
+                Atom actual = None; int fmt = 0; unsigned long nitems = 0, rem = 0;
+                unsigned char *data = NULL;
+                if (XGetWindowProperty(g_app.dpy, root, g_app.atom_x11_topology, 0, 256, False,
+                                       AnyPropertyType, &actual, &fmt, &nitems, &rem, &data) == Success && data) {
+                    char topo[512], out_topo[512] = {0};
+                    size_t cp = nitems < sizeof(topo) - 1 ? (size_t)nitems : sizeof(topo) - 1;
+                    memcpy(topo, data, cp); topo[cp] = '\0';
+                    XFree(data);
+                    char *sv = NULL;
+                    bool first = true;
+                    for (char *tok = strtok_r(topo, ",", &sv); tok; tok = strtok_r(NULL, ",", &sv)) {
+                        char *col = strchr(tok, ':');
+                        if (col) *col = '\0';
+                        int st = col ? atoi(col + 1) : 1;
+                        if (strcmp(tok, g_app.x11_clamshell_output) == 0) st = 1;
+                        size_t cur = strlen(out_topo);
+                        snprintf(out_topo + cur, sizeof(out_topo) - cur, "%s%s:%d",
+                                 first ? "" : ",", tok, st);
+                        first = false;
+                    }
+                    XChangeProperty(g_app.dpy, root, g_app.atom_x11_topology, g_app.atom_utf8, 8,
+                                    PropModeReplace, (const unsigned char *)out_topo, (int)strlen(out_topo));
+                }
+            } else if (g_app.x11_clamshell_crtc != None && g_app.x11_clamshell_rrout != None) {
+                XRRScreenResources *sr = XRRGetScreenResourcesCurrent(g_app.dpy, root);
+                if (sr) {
+                    RROutput outs[1] = { g_app.x11_clamshell_rrout };
+                    XRRSetCrtcConfig(g_app.dpy, sr, g_app.x11_clamshell_crtc, CurrentTime,
+                                     g_app.x11_clamshell_x, g_app.x11_clamshell_y,
+                                     g_app.x11_clamshell_mode, g_app.x11_clamshell_rot, outs, 1);
+                    XRRFreeScreenResources(sr);
+                }
+            }
+            char msg[256];
+            snprintf(msg, sizeof(msg),
+                     "reason=lid-open action=restore-panel enabled_output=%s on_battery=%d",
+                     g_app.x11_clamshell_output, on_battery ? 1 : 0);
+            g_app.x11_clamshell_output[0] = '\0';
+            g_app.x11_clamshell_via_prop = false;
+            publish_x11_power_action(msg);
+        }
+        return;
+    }
+
+    /* Inspect X11 output topology (_DT_X11_OUTPUT_TOPOLOGY if set, else RandR CRTCs) */
+    int enabled_cnt = 0;
+    char prop_topo[512] = {0};
+    char prop_internal[64] = {0};
+    bool has_prop_topo = false;
+    {
+        Atom actual = None; int fmt = 0; unsigned long nitems = 0, rem = 0;
+        unsigned char *data = NULL;
+        if (XGetWindowProperty(g_app.dpy, root, g_app.atom_x11_topology, 0, 256, False,
+                               AnyPropertyType, &actual, &fmt, &nitems, &rem, &data) == Success && data) {
+            if (actual != None && nitems > 0) {
+                size_t cp = nitems < sizeof(prop_topo) - 1 ? (size_t)nitems : sizeof(prop_topo) - 1;
+                memcpy(prop_topo, data, cp); prop_topo[cp] = '\0';
+                has_prop_topo = true;
+            }
+            XFree(data);
+        }
+    }
+
+    RROutput rr_internal_out = None;
+    RRCrtc   rr_internal_crtc = None;
+    RRMode   rr_internal_mode = None;
+    int      rr_internal_x = 0, rr_internal_y = 0;
+    Rotation rr_internal_rot = RR_Rotate_0;
+    char     rr_internal_name[64] = {0};
+
+    if (has_prop_topo) {
+        char copy[512];
+        snprintf(copy, sizeof(copy), "%s", prop_topo);
+        char *sv = NULL;
+        char first_en[64] = {0};
+        for (char *tok = strtok_r(copy, ",", &sv); tok; tok = strtok_r(NULL, ",", &sv)) {
+            char *col = strchr(tok, ':');
+            int st = col ? atoi(col + 1) : 1;
+            if (col) *col = '\0';
+            if (st > 0) {
+                enabled_cnt++;
+                if (!first_en[0]) snprintf(first_en, sizeof(first_en), "%s", tok);
+                if (!prop_internal[0] && is_internal_panel_x11(tok)) {
+                    snprintf(prop_internal, sizeof(prop_internal), "%s", tok);
+                }
+            }
+        }
+        if (!prop_internal[0]) snprintf(prop_internal, sizeof(prop_internal), "%s", first_en);
+    } else {
+        int ev_b = 0, er_b = 0;
+        if (XRRQueryExtension(g_app.dpy, &ev_b, &er_b)) {
+            XRRScreenResources *sr = XRRGetScreenResourcesCurrent(g_app.dpy, root);
+            if (sr) {
+                for (int o = 0; o < sr->noutput; ++o) {
+                    XRROutputInfo *oi = XRRGetOutputInfo(g_app.dpy, sr, sr->outputs[o]);
+                    if (!oi) continue;
+                    if (oi->connection == RR_Connected && oi->crtc != None) {
+                        XRRCrtcInfo *ci = XRRGetCrtcInfo(g_app.dpy, sr, oi->crtc);
+                        if (ci && ci->mode != None) {
+                            enabled_cnt++;
+                            bool pick = (rr_internal_out == None) ||
+                                        (!is_internal_panel_x11(rr_internal_name) && is_internal_panel_x11(oi->name));
+                            if (pick) {
+                                rr_internal_out = sr->outputs[o];
+                                rr_internal_crtc = oi->crtc;
+                                rr_internal_mode = ci->mode;
+                                rr_internal_x = ci->x;
+                                rr_internal_y = ci->y;
+                                rr_internal_rot = ci->rotation;
+                                snprintf(rr_internal_name, sizeof(rr_internal_name), "%s",
+                                         oi->name ? oi->name : "OUT-0");
+                            }
+                        }
+                        if (ci) XRRFreeCrtcInfo(ci);
+                    }
+                    XRRFreeOutputInfo(oi);
+                }
+                XRRFreeScreenResources(sr);
+            }
+        }
+        if (enabled_cnt == 0) enabled_cnt = 1;
+    }
+
+    const char *lid_act = g_app.model.power_policy.lid_action;
+    if (strcmp(lid_act, "nothing") == 0) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "reason=lid-close action=none outputs=%d on_battery=%d",
+                 enabled_cnt, on_battery ? 1 : 0);
+        publish_x11_power_action(msg);
+        return;
+    }
+    if (strcmp(lid_act, "lock") == 0) {
+        trigger_x11_screen_lock();
+        char msg[256];
+        snprintf(msg, sizeof(msg), "reason=lid-close action=lock outputs=%d on_battery=%d",
+                 enabled_cnt, on_battery ? 1 : 0);
+        publish_x11_power_action(msg);
+        return;
+    }
+    if (strcmp(lid_act, "suspend") == 0) {
+        bool ok = ck_status_power_invoke_suspend();
+        char msg[256];
+        snprintf(msg, sizeof(msg), "reason=lid-close action=suspend dbus=%d outputs=%d on_battery=%d",
+                 ok ? 1 : 0, enabled_cnt, on_battery ? 1 : 0);
+        publish_x11_power_action(msg);
+        return;
+    }
+
+    /* Default: "docked-clamshell" */
+    if (enabled_cnt >= 2) {
+        if (has_prop_topo && prop_internal[0]) {
+            char copy[512], out_topo[512] = {0};
+            snprintf(copy, sizeof(copy), "%s", prop_topo);
+            char *sv = NULL;
+            bool first = true;
+            for (char *tok = strtok_r(copy, ",", &sv); tok; tok = strtok_r(NULL, ",", &sv)) {
+                char *col = strchr(tok, ':');
+                int st = col ? atoi(col + 1) : 1;
+                if (col) *col = '\0';
+                if (strcmp(tok, prop_internal) == 0) st = 0;
+                size_t cur = strlen(out_topo);
+                snprintf(out_topo + cur, sizeof(out_topo) - cur, "%s%s:%d",
+                         first ? "" : ",", tok, st);
+                first = false;
+            }
+            XChangeProperty(g_app.dpy, root, g_app.atom_x11_topology, g_app.atom_utf8, 8,
+                            PropModeReplace, (const unsigned char *)out_topo, (int)strlen(out_topo));
+            snprintf(g_app.x11_clamshell_output, sizeof(g_app.x11_clamshell_output), "%s", prop_internal);
+            g_app.x11_clamshell_via_prop = true;
+        } else if (rr_internal_crtc != None) {
+            XRRScreenResources *sr = XRRGetScreenResourcesCurrent(g_app.dpy, root);
+            if (sr) {
+                XRRSetCrtcConfig(g_app.dpy, sr, rr_internal_crtc, CurrentTime,
+                                 0, 0, None, RR_Rotate_0, NULL, 0);
+                XRRFreeScreenResources(sr);
+            }
+            snprintf(g_app.x11_clamshell_output, sizeof(g_app.x11_clamshell_output), "%s", rr_internal_name);
+            g_app.x11_clamshell_via_prop = false;
+            g_app.x11_clamshell_rrout = rr_internal_out;
+            g_app.x11_clamshell_crtc = rr_internal_crtc;
+            g_app.x11_clamshell_mode = rr_internal_mode;
+            g_app.x11_clamshell_x = rr_internal_x;
+            g_app.x11_clamshell_y = rr_internal_y;
+            g_app.x11_clamshell_rot = rr_internal_rot;
+        }
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "reason=lid-close action=clamshell disabled_output=%s outputs=%d on_battery=%d",
+                 g_app.x11_clamshell_output, enabled_cnt, on_battery ? 1 : 0);
+        publish_x11_power_action(msg);
+        return;
+    }
+
+    if (on_battery) {
+        bool ok = ck_status_power_invoke_suspend();
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "reason=lid-close action=suspend dbus=%d outputs=%d on_battery=1",
+                 ok ? 1 : 0, enabled_cnt);
+        publish_x11_power_action(msg);
+    } else {
+        trigger_x11_screen_lock();
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "reason=lid-close action=lock outputs=%d on_battery=0", enabled_cnt);
+        publish_x11_power_action(msg);
+    }
+}
+
+static void check_x11_idle_suspend(int override_idle_sec) {
+    if (!g_app.dpy || g_app.is_wayland_session || g_app.gauge_mode) return;
+    ck_status_power_load_policy(&g_app.model.power_policy);
+    bool on_battery = g_app.model.battery.present && !g_app.model.battery.ac_online;
+    int limit_sec = on_battery ? g_app.model.power_policy.bat_suspend_sec
+                               : g_app.model.power_policy.ac_suspend_sec;
+    if (limit_sec <= 0) return;
+
+    int idle_sec = override_idle_sec;
+    if (idle_sec < 0) {
+        int ev_b = 0, er_b = 0;
+        if (XScreenSaverQueryExtension(g_app.dpy, &ev_b, &er_b)) {
+            XScreenSaverInfo *ssi = XScreenSaverAllocInfo();
+            if (ssi) {
+                if (XScreenSaverQueryInfo(g_app.dpy, DefaultRootWindow(g_app.dpy), ssi)) {
+                    idle_sec = (int)(ssi->idle / 1000UL);
+                }
+                XFree(ssi);
+            }
+        }
+    }
+    if (idle_sec < 0) return;
+
+    if (override_idle_sec < 0 && idle_sec < limit_sec) {
+        g_app.x11_idle_suspend_fired = false;
+        return;
+    }
+
+    if (idle_sec >= limit_sec && (!g_app.x11_idle_suspend_fired || override_idle_sec >= 0)) {
+        g_app.x11_idle_suspend_fired = true;
+        bool ok = ck_status_power_invoke_suspend();
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "reason=idle action=suspend dbus=%d idle_sec=%d limit_sec=%d on_battery=%d",
+                 ok ? 1 : 0, idle_sec, limit_sec, on_battery ? 1 : 0);
+        publish_x11_power_action(msg);
+    }
+}
+
+static void pwr_profile_radio_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
+    if (cbs && !cbs->set) {
+        XmToggleButtonSetState(w, True, False);
+        return;
+    }
+    const char *prof = (const char *)client_data;
+    if (!prof) return;
+    ck_status_power_set_profile(&g_app.model, prof);
+    ck_status_hw_poll(&g_app.model);
+    refresh_all_ui();
+}
+
+static void pwr_ac_suspend_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)call_data;
+    g_app.model.power_policy.ac_suspend_sec = (int)(intptr_t)client_data;
+    ck_status_power_save_policy(&g_app.model.power_policy);
+    notify_wayland_power_policy_reload();
+    publish_status_state();
+}
+
+static void pwr_bat_suspend_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)call_data;
+    g_app.model.power_policy.bat_suspend_sec = (int)(intptr_t)client_data;
+    ck_status_power_save_policy(&g_app.model.power_policy);
+    notify_wayland_power_policy_reload();
+    publish_status_state();
+}
+
+static void pwr_lid_action_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)call_data;
+    const char *act = (const char *)client_data;
+    if (!act) return;
+    snprintf(g_app.model.power_policy.lid_action,
+             sizeof(g_app.model.power_policy.lid_action), "%s", act);
+    ck_status_power_save_policy(&g_app.model.power_policy);
+    notify_wayland_power_policy_reload();
+    publish_status_state();
+}
+
 static void handle_status_ipc(const char *cmd) {
     if (!cmd || !cmd[0]) return;
     if (strncmp(cmd, "tab:", 4) == 0) {
@@ -2442,6 +3062,57 @@ static void handle_status_ipc(const char *cmd) {
         usleep(50000);
         ck_status_hw_poll(&g_app.model);
         refresh_all_ui();
+    } else if (strncmp(cmd, "set-power-profile:", 18) == 0) {
+        ck_status_power_set_profile(&g_app.model, cmd + 18);
+        ck_status_hw_poll(&g_app.model);
+        refresh_all_ui();
+    } else if (strncmp(cmd, "set-power-policy:", 17) == 0) {
+        char buf[256];
+        snprintf(buf, sizeof(buf), "%.255s", cmd + 17);
+        char *sv = NULL;
+        char *ac_s = strtok_r(buf, ":", &sv);
+        char *bat_s = strtok_r(NULL, ":", &sv);
+        char *lid_s = strtok_r(NULL, ":", &sv);
+        if (ac_s) g_app.model.power_policy.ac_suspend_sec = atoi(ac_s);
+        if (bat_s) g_app.model.power_policy.bat_suspend_sec = atoi(bat_s);
+        if (lid_s && lid_s[0]) {
+            snprintf(g_app.model.power_policy.lid_action,
+                     sizeof(g_app.model.power_policy.lid_action), "%s", lid_s);
+        }
+        ck_status_power_save_policy(&g_app.model.power_policy);
+        notify_wayland_power_policy_reload();
+        ck_status_hw_poll(&g_app.model);
+        refresh_all_ui();
+    } else if (strncmp(cmd, "simulate-lid:", 13) == 0) {
+        bool closed = (strcasecmp(cmd + 13, "closed") == 0 || strcmp(cmd + 13, "1") == 0);
+        if (g_app.is_wayland_session) {
+            if (!g_app.atom_wm_request) g_app.atom_wm_request = XInternAtom(g_app.dpy, "_DT_WM_REQUEST", False);
+            if (!g_app.atom_utf8) g_app.atom_utf8 = XInternAtom(g_app.dpy, "UTF8_STRING", False);
+            char req[64];
+            snprintf(req, sizeof(req), "f.simulate_lid %s", closed ? "closed" : "open");
+            XChangeProperty(g_app.dpy, DefaultRootWindow(g_app.dpy),
+                            g_app.atom_wm_request, g_app.atom_utf8, 8, PropModeReplace,
+                            (const unsigned char *)req, (int)strlen(req));
+            XFlush(g_app.dpy);
+        } else {
+            handle_x11_lid_transition(closed);
+        }
+    } else if (strncmp(cmd, "check-idle-suspend:", 19) == 0) {
+        int sec = atoi(cmd + 19);
+        if (g_app.is_wayland_session) {
+            if (!g_app.atom_wm_request) g_app.atom_wm_request = XInternAtom(g_app.dpy, "_DT_WM_REQUEST", False);
+            if (!g_app.atom_utf8) g_app.atom_utf8 = XInternAtom(g_app.dpy, "UTF8_STRING", False);
+            char req[64];
+            snprintf(req, sizeof(req), "f.check_idle_suspend %d", sec);
+            XChangeProperty(g_app.dpy, DefaultRootWindow(g_app.dpy),
+                            g_app.atom_wm_request, g_app.atom_utf8, 8, PropModeReplace,
+                            (const unsigned char *)req, (int)strlen(req));
+            XFlush(g_app.dpy);
+        } else {
+            check_x11_idle_suspend(sec);
+        }
+    } else if (strcmp(cmd, "apply-x11-ergonomics") == 0) {
+        apply_x11_display_ergonomics(true);
     }
 }
 
@@ -2477,6 +3148,18 @@ static void periodic_timer_cb(XtPointer client_data, XtIntervalId *id) {
     (void)client_data; (void)id;
     ck_status_dbus_step();
     ck_status_hw_poll(&g_app.model);
+    if (!g_app.gauge_mode && !g_app.is_wayland_session) {
+        apply_x11_display_ergonomics(false);
+        if (g_app.model.upower_lid_present) {
+            if (!g_app.x11_lid_initialized) {
+                g_app.x11_lid_initialized = true;
+                g_app.x11_lid_closed = g_app.model.upower_lid_closed;
+            } else if (g_app.model.upower_lid_closed != g_app.x11_lid_closed) {
+                handle_x11_lid_transition(g_app.model.upower_lid_closed);
+            }
+        }
+        check_x11_idle_suspend(-1);
+    }
     refresh_all_ui();
     XtAppAddTimeOut(g_app.app_ctx, 3000UL, periodic_timer_cb, NULL);
 }
@@ -2595,6 +3278,7 @@ static void build_console_ui(void) {
     add_menu_item(panel_pd, "Audio Mixer (ck-mixer)", spawn_cmd_cb, (XtPointer)"ck-mixer");
     add_menu_item(panel_pd, "Microphone & Input Level (ck-mixer)", spawn_cmd_cb, (XtPointer)"ck-mixer --tab inputs");
     add_menu_item(panel_pd, "Display & Monitors (dtstyle)", spawn_cmd_cb, (XtPointer)"dtstyle");
+    add_menu_item(panel_pd, "System Administration (ck-admin)", spawn_cmd_cb, (XtPointer)"ck-admin");
 
     Widget help_pd = XmCreatePulldownMenu(mbar, "helpPD", NULL, 0);
     Widget help_cas = XtVaCreateManagedWidget("Help", xmCascadeButtonWidgetClass, mbar, XmNsubMenuId, help_pd, NULL);
@@ -2794,15 +3478,146 @@ static void build_console_ui(void) {
         XmNtopAttachment, XmATTACH_FORM,
         XmNleftAttachment, XmATTACH_FORM,
         XmNrightAttachment, XmATTACH_FORM,
-        XmNheight, 64, NULL
+        XmNheight, 60, NULL
     );
     XtAddCallback(g_app.pwr_canvas, XmNexposeCallback, draw_power_gauge_cb, NULL);
     XtAddCallback(g_app.pwr_canvas, XmNresizeCallback, draw_power_gauge_cb, NULL);
     g_app.pwr_detail_lbl = XtVaCreateManagedWidget(
         "pwrDetail", xmLabelWidgetClass, p2,
-        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.pwr_canvas, XmNtopOffset, 12,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.pwr_canvas, XmNtopOffset, 8,
         XmNleftAttachment, XmATTACH_FORM, XmNalignment, XmALIGNMENT_BEGINNING, NULL
     );
+
+    Widget pwr_pol_frame = XtVaCreateManagedWidget(
+        "pwrPolicyFrame", xmFrameWidgetClass, p2,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.pwr_detail_lbl, XmNtopOffset, 8,
+        XmNleftAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_FORM,
+        XmNbottomAttachment, XmATTACH_FORM,
+        XmNshadowType, XmSHADOW_ETCHED_IN, NULL
+    );
+    XtVaCreateManagedWidget(
+        "pwrPolicyTitle", xmLabelWidgetClass, pwr_pol_frame,
+        XmNchildType, XmFRAME_TITLE_CHILD,
+        XmNlabelString, XmStringCreateLocalized("Power Profile, Idle Auto-Suspend & Laptop Lid Policy"),
+        NULL
+    );
+    Widget pwr_pol_rc = XtVaCreateManagedWidget(
+        "pwrPolicyRC", xmRowColumnWidgetClass, pwr_pol_frame,
+        XmNorientation, XmVERTICAL,
+        XmNspacing, 6,
+        XmNmarginWidth, 10,
+        XmNmarginHeight, 8,
+        NULL
+    );
+
+    /* Power Profile segmented/radio selector */
+    Widget prof_row = XtVaCreateManagedWidget(
+        "pwrProfRow", xmRowColumnWidgetClass, pwr_pol_rc,
+        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 8, NULL
+    );
+    XtVaCreateManagedWidget(
+        "pwrProfLbl", xmLabelWidgetClass, prof_row,
+        XmNlabelString, XmStringCreateLocalized("Power Profile:   "), NULL
+    );
+    static const char *prof_labels[3] = {"Power Saver", "Balanced", "Performance"};
+    static const char *prof_ids[3]    = {"power-saver", "balanced", "performance"};
+    for (int i = 0; i < 3; ++i) {
+        XmString xs = XmStringCreateLocalized((char *)prof_labels[i]);
+        g_app.pwr_prof_btns[i] = XtVaCreateManagedWidget(
+            "pwrProfBtn", xmToggleButtonWidgetClass, prof_row,
+            XmNlabelString, xs,
+            XmNindicatorType, XmONE_OF_MANY,
+            NULL
+        );
+        XmStringFree(xs);
+        XtAddCallback(g_app.pwr_prof_btns[i], XmNvalueChangedCallback,
+                      pwr_profile_radio_cb, (XtPointer)prof_ids[i]);
+    }
+
+    /* Idle Auto-Suspend (AC + Battery) */
+    Widget idle_row = XtVaCreateManagedWidget(
+        "pwrIdleRow", xmRowColumnWidgetClass, pwr_pol_rc,
+        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 12, NULL
+    );
+    Widget ac_pd = XmCreatePulldownMenu(idle_row, "pwrAcPD", NULL, 0);
+    static const struct { const char *lbl; int sec; } ac_opts[4] = {
+        {"Never", 0}, {"15 min", 900}, {"30 min", 1800}, {"60 min", 3600}
+    };
+    for (int i = 0; i < 4; ++i) {
+        XmString xs = XmStringCreateLocalized((char *)ac_opts[i].lbl);
+        g_app.pwr_ac_items[i] = XtVaCreateManagedWidget(
+            "pwrAcItem", xmPushButtonGadgetClass, ac_pd, XmNlabelString, xs, NULL
+        );
+        XmStringFree(xs);
+        XtAddCallback(g_app.pwr_ac_items[i], XmNactivateCallback,
+                      pwr_ac_suspend_cb, (XtPointer)(intptr_t)ac_opts[i].sec);
+    }
+    {
+        Arg oa[4]; int on = 0;
+        XmString xl = XmStringCreateLocalized("Auto-Suspend (AC):");
+        XtSetArg(oa[on], XmNlabelString, xl); on++;
+        XtSetArg(oa[on], XmNsubMenuId, ac_pd); on++;
+        g_app.pwr_ac_opt = XmCreateOptionMenu(idle_row, "pwrAcOpt", oa, on);
+        XtManageChild(g_app.pwr_ac_opt);
+        XmStringFree(xl);
+    }
+
+    Widget bat_pd = XmCreatePulldownMenu(idle_row, "pwrBatPD", NULL, 0);
+    static const struct { const char *lbl; int sec; } bat_opts[5] = {
+        {"Never", 0}, {"5 min", 300}, {"10 min", 600}, {"15 min", 900}, {"30 min", 1800}
+    };
+    for (int i = 0; i < 5; ++i) {
+        XmString xs = XmStringCreateLocalized((char *)bat_opts[i].lbl);
+        g_app.pwr_bat_items[i] = XtVaCreateManagedWidget(
+            "pwrBatItem", xmPushButtonGadgetClass, bat_pd, XmNlabelString, xs, NULL
+        );
+        XmStringFree(xs);
+        XtAddCallback(g_app.pwr_bat_items[i], XmNactivateCallback,
+                      pwr_bat_suspend_cb, (XtPointer)(intptr_t)bat_opts[i].sec);
+    }
+    {
+        Arg oa[4]; int on = 0;
+        XmString xl = XmStringCreateLocalized("On Battery:");
+        XtSetArg(oa[on], XmNlabelString, xl); on++;
+        XtSetArg(oa[on], XmNsubMenuId, bat_pd); on++;
+        g_app.pwr_bat_opt = XmCreateOptionMenu(idle_row, "pwrBatOpt", oa, on);
+        XtManageChild(g_app.pwr_bat_opt);
+        XmStringFree(xl);
+    }
+
+    /* Laptop Lid Close Action */
+    Widget lid_row = XtVaCreateManagedWidget(
+        "pwrLidRow", xmRowColumnWidgetClass, pwr_pol_rc,
+        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 12, NULL
+    );
+    Widget lid_pd = XmCreatePulldownMenu(lid_row, "pwrLidPD", NULL, 0);
+    static const struct { const char *lbl; const char *id; } lid_opts[4] = {
+        {"Suspend on Battery / Clamshell when Docked", "docked-clamshell"},
+        {"Always Suspend", "suspend"},
+        {"Lock Screen Only", "lock"},
+        {"Do Nothing", "nothing"},
+    };
+    for (int i = 0; i < 4; ++i) {
+        XmString xs = XmStringCreateLocalized((char *)lid_opts[i].lbl);
+        g_app.pwr_lid_items[i] = XtVaCreateManagedWidget(
+            "pwrLidItem", xmPushButtonGadgetClass, lid_pd, XmNlabelString, xs, NULL
+        );
+        XmStringFree(xs);
+        XtAddCallback(g_app.pwr_lid_items[i], XmNactivateCallback,
+                      pwr_lid_action_cb, (XtPointer)lid_opts[i].id);
+    }
+    {
+        Arg oa[4]; int on = 0;
+        XmString xl = XmStringCreateLocalized("Laptop Lid Close:");
+        XtSetArg(oa[on], XmNlabelString, xl); on++;
+        XtSetArg(oa[on], XmNsubMenuId, lid_pd); on++;
+        g_app.pwr_lid_opt = XmCreateOptionMenu(lid_row, "pwrLidOpt", oa, on);
+        XtManageChild(g_app.pwr_lid_opt);
+        XmStringFree(xl);
+    }
+    make_push_btn(lid_row, "pwrAdminBtn", "System Admin (ck-admin)...",
+                  spawn_cmd_cb, (XtPointer)"ck-admin --tab firmware");
 
     /* --- Page 3: Network, Wi-Fi Onboarding & VPN --- */
     Widget p3 = g_app.tab_pages[CK_TAB_NETWORK];
@@ -2927,6 +3742,12 @@ static bool bus_name_has_owner(const char *name) {
     return owned != FALSE;
 }
 
+static int ignore_x11_error(Display *dpy, XErrorEvent *ev) {
+    (void)dpy;
+    (void)ev;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     signal(SIGCHLD, SIG_IGN);
 
@@ -2980,12 +3801,19 @@ int main(int argc, char **argv) {
     );
 
     g_app.dpy = XtDisplay(g_app.toplevel);
+    XSetErrorHandler(ignore_x11_error);
     g_app.screen_num = DefaultScreen(g_app.dpy);
     g_app.visual = DefaultVisual(g_app.dpy, g_app.screen_num);
     g_app.cmap = DefaultColormap(g_app.dpy, g_app.screen_num);
     g_app.depth = DefaultDepth(g_app.dpy, g_app.screen_num);
+    g_app.is_wayland_session = detect_wayland_session_root();
 
     ck_status_hw_poll(&g_app.model);
+    if (!g_app.gauge_mode && !g_app.is_wayland_session) {
+        g_app.x11_lid_initialized = g_app.model.upower_lid_present;
+        g_app.x11_lid_closed = g_app.model.upower_lid_closed;
+        apply_x11_display_ergonomics(true);
+    }
     if (!g_app.gauge_mode) {
         ck_status_set_raise_callback(on_dbus_raise_tab);
         ck_status_dbus_set_agent_callbacks(

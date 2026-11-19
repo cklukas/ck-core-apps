@@ -137,6 +137,33 @@ int main(void) {
     assert(model.net.signal_pct == 80);
     assert(model.bt.adapter_present == true);
 
+    /* WP-18: Power profile sysfs override & power-policy.conf persistence */
+    char pprof_file[700], lid_file[700];
+    snprintf(pprof_file, sizeof(pprof_file), "%s/platform_profile", work);
+    snprintf(lid_file, sizeof(lid_file), "%s/lid_state", work);
+    write_str_file(pprof_file, "low-power\n");
+    write_str_file(lid_file, "closed\n");
+    setenv("CK_POWER_PROFILE_SYSFS", pprof_file, 1);
+    setenv("CK_LID_STATE_FILE", lid_file, 1);
+
+    ck_status_hw_poll(&model);
+    assert(strcmp(model.battery.power_profile, "power-saver") == 0);
+    assert(model.upower_lid_present == true);
+    assert(model.upower_lid_closed == true);
+
+    assert(ck_status_power_set_profile(&model, "performance") == true);
+    model.power_policy.ac_suspend_sec = 1800;
+    model.power_policy.bat_suspend_sec = 600;
+    snprintf(model.power_policy.lid_action, sizeof(model.power_policy.lid_action), "docked-clamshell");
+    assert(ck_status_power_save_policy(&model.power_policy) == true);
+
+    CkStatusModel model2 = {0};
+    ck_status_hw_poll(&model2);
+    assert(strcmp(model2.battery.power_profile, "performance") == 0);
+    assert(model2.power_policy.ac_suspend_sec == 1800);
+    assert(model2.power_policy.bat_suspend_sec == 600);
+    assert(strcmp(model2.power_policy.lid_action, "docked-clamshell") == 0);
+
     /* Unread notification file contract for CDE Switch MONITOR_TYPE=file */
     char unread_file[700];
     snprintf(unread_file, sizeof(unread_file), "%s/.dt/notifications.unread", home);

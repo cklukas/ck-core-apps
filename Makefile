@@ -66,6 +66,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-character-map \
             $(BIN_DIR)/ck-grab \
             $(BIN_DIR)/ck-status \
+            $(BIN_DIR)/ck-admin \
             $(BIN_DIR)/ck-launch \
             $(BIN_DIR)/ck-polkit-agent \
             $(BIN_DIR)/ck-view \
@@ -77,7 +78,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-mines \
             $(BIN_DIR)/ck-plasma-1
 
-.PHONY: all clean install-toolbar-icons uninstall-toolbar-icons check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-launch ck-polkit-agent ck-view ck-pdf ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean install-toolbar-icons uninstall-toolbar-icons check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-launch ck-polkit-agent ck-view ck-pdf ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -108,14 +109,16 @@ CK_CALC_LOGIC := src/ck-calc/logic/ddnum.c src/ck-calc/logic/formula_eval.c \
                  src/ck-calc/logic/history.c src/ck-calc/logic/constants.c \
                  src/ck-calc/logic/display_markup.c
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
+		dbus-run-session -- $(BUILD_DIR)/ck-admin-test; \
 		dbus-run-session -- $(BUILD_DIR)/ck-mixer-pulse-test; \
 		dbus-run-session -- $(BUILD_DIR)/ck-tasks-test; \
 	else \
 		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-status-test; \
+		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-admin-test; \
 		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-mixer-pulse-test; \
 		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-tasks-test; \
 	fi
@@ -136,6 +139,12 @@ $(BUILD_DIR)/ck-status-test: tests/ck_status_test.c src/ck-status/ck-status-hw.c
 	$(CC) $(CFLAGS) $(DBUS_CFLAGS) $(PULSE_CFLAGS) tests/ck_status_test.c \
 		src/ck-status/ck-status-hw.c src/ck-status/ck-status-dbus.c \
 		-o $@ $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) $(if $(PULSE_LIBS),$(PULSE_LIBS),-lpulse)
+
+$(BUILD_DIR)/ck-admin-test: tests/ck_admin_test.c src/ck-admin/ck-admin-backend.c src/ck-admin/ck-admin.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DBUS_CFLAGS) tests/ck_admin_test.c \
+		src/ck-admin/ck-admin-backend.c \
+		-o $@ $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1)
 
 $(BUILD_DIR)/ck-mixer-pulse-test: tests/ck_mixer_pulse_test.c src/ck-mixer/ck-mixer-pulse.c src/ck-mixer/ck-mixer-pulse.h
 	@mkdir -p $(dir $@)
@@ -185,6 +194,7 @@ ck-calc: $(BIN_DIR)/ck-calc
 ck-character-map: $(BIN_DIR)/ck-character-map
 ck-grab: $(BIN_DIR)/ck-grab
 ck-status: $(BIN_DIR)/ck-status
+ck-admin: $(BIN_DIR)/ck-admin
 ck-launch: $(BIN_DIR)/ck-launch
 ck-polkit-agent: $(BIN_DIR)/ck-polkit-agent
 ck-view: $(BIN_DIR)/ck-view
@@ -333,7 +343,12 @@ $(BIN_DIR)/ck-grab: src/ck-grab/ck-grab.c src/ck-grab/ck-grab-wayland.c src/ck-g
 
 # ck-status
 $(BIN_DIR)/ck-status: src/ck-status/ck-status.c src/ck-status/ck-status-hw.c src/ck-status/ck-status-dbus.c src/ck-status/ck-status.h src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(DBUS_CFLAGS) $(CAIRO_CFLAGS) $(PULSE_CFLAGS) src/ck-status/ck-status.c src/ck-status/ck-status-hw.c src/ck-status/ck-status-dbus.c src/shared/session_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) $(if $(PULSE_LIBS),$(PULSE_LIBS),-lpulse) -lm
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(DBUS_CFLAGS) $(CAIRO_CFLAGS) $(PULSE_CFLAGS) src/ck-status/ck-status.c src/ck-status/ck-status-hw.c src/ck-status/ck-status-dbus.c src/shared/session_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) -lXrandr -lXss $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) $(if $(PULSE_LIBS),$(PULSE_LIBS),-lpulse) -lm
+
+# ck-admin
+$(BIN_DIR)/ck-admin: src/ck-admin/ck-admin.c src/ck-admin/ck-admin-backend.c src/ck-admin/ck-admin.h src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(DBUS_CFLAGS) src/ck-admin/ck-admin.c src/ck-admin/ck-admin-backend.c src/shared/session_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1)
+	ln -sf bin/ck-admin $(BUILD_DIR)/ck-admin
 
 # ck-launch
 LAUNCH_GEN_DIR := $(BUILD_DIR)/ck-launch-gen

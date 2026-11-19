@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CK-Core System Administration
+GenericName=System Administration
+Comment=Configure Default Applications, Date/Time & NTP, and Firmware Updates
+Exec=ck-admin
+Icon=Dtstyle
+Terminal=false
+Categories=Settings;System;Motif;
+StartupWMClass=CkAdmin

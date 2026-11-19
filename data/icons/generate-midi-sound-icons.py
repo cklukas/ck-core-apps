@@ -468,6 +468,18 @@ COPIES = [
 ]
 
 
+def dtsound_style_icon():
+    """Style Manager toolbar icons (DtColor.pm, DtBeep.pm, DtScrn.pm, ...) are
+    all 37 px tall so _DtCreateControl places every label on the same baseline."""
+    src = fpsound('m')
+    c = Canvas(44, 37)
+    for yy, row in enumerate(src.text()):
+        for xx, ch in enumerate(row):
+            if ch != ' ':
+                c.set(6 + xx, 3 + yy, ch)
+    return c
+
+
 def main(out):
     os.makedirs(out, exist_ok=True)
     icons = {}
@@ -482,6 +494,8 @@ def main(out):
     for name, size, filename, identifier in COPIES:
         with open(os.path.join(out, filename), 'w') as fh:
             fh.write(xpm(icons[name][size], identifier))
+    with open(os.path.join(out, 'DtSound.pm'), 'w') as fh:
+        fh.write(xpm(dtsound_style_icon(), 'DtSound'))
     preview(out, icons)
     return icons
 

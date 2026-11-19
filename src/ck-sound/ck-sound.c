@@ -250,7 +250,13 @@ static void rebuild_port_menu(void)
     for (int i = 0; i < g_app.port_count; ++i) {
         char name[32];
         snprintf(name, sizeof(name), "portItem%d", i);
-        XmString xs = XmStringCreateLocalized(g_app.ports[i].display_name);
+        char short_disp[48];
+        if (strlen(g_app.ports[i].display_name) > 42) {
+            snprintf(short_disp, sizeof(short_disp), "%.39s...", g_app.ports[i].display_name);
+        } else {
+            snprintf(short_disp, sizeof(short_disp), "%s", g_app.ports[i].display_name);
+        }
+        XmString xs = XmStringCreateLocalized(short_disp);
         Widget item = XtVaCreateManagedWidget(name, xmPushButtonWidgetClass,
                                               g_app.port_pulldown,
                                               XmNlabelString, xs,
@@ -304,11 +310,18 @@ static void update_sf_buttons_and_detail(void)
     ck_soundfont_format_size(e->size_bytes, sz, sizeof(sz));
     char detail[1280];
     if (installed) {
+        const char *shown_path = e->path;
+        char elided_path[80];
+        size_t plen = strlen(e->path);
+        if (plen > 56) {
+            snprintf(elided_path, sizeof(elided_path), "%.22s...%s", e->path, e->path + plen - 30);
+            shown_path = elided_path;
+        }
         snprintf(detail, sizeof(detail), "%s (%s, %s) - %s",
-                 e->filename, sz, e->license, e->path);
+                 e->filename, sz, e->license, shown_path);
     } else {
         snprintf(detail, sizeof(detail),
-                 "%s (~%s download, License: %s) - Click 'Download...' to install into ~/.local/share/ck-core/soundfonts",
+                 "%s (~%s download, %s) - Click 'Download...' to install",
                  e->filename, sz, e->license);
     }
     set_label_text(g_app.sf_detail_label, detail);
@@ -334,8 +347,8 @@ static void refresh_soundfont_list(void)
         char sz[32];
         ck_soundfont_format_size(e->size_bytes, sz, sizeof(sz));
         char row[320];
-        snprintf(row, sizeof(row), "%s %-34s  [%s - %s, %s]",
-                 is_active ? "[Active]" : "        ",
+        snprintf(row, sizeof(row), "%s%s  [%s - %s, %s]",
+                 is_active ? "[Active] " : "",
                  e->display_name,
                  ck_soundfont_status_label(e->status),
                  sz,
@@ -940,9 +953,9 @@ static void build_midi_page(Widget notebook)
 
     g_app.mode_pulldown = XmCreatePulldownMenu(out_form, "modePulldown", NULL, 0);
     const char *mode_labels[3] = {
-        "Auto (Use Hardware MIDI when connected, else Built-in Synth)",
+        "Auto (Hardware MIDI, else FluidSynth)",
         "Built-in Wavetable Synth (FluidSynth)",
-        "Specific ALSA / PipeWire MIDI Port"
+        "External ALSA / PipeWire MIDI Port"
     };
     for (int i = 0; i < 3; ++i) {
         XmString mxs = XmStringCreateLocalized((char *)mode_labels[i]);
@@ -966,17 +979,6 @@ static void build_midi_page(Widget notebook)
     XtManageChild(g_app.mode_option);
     XmStringFree(mode_lbl);
 
-    XmString ref_xs = XmStringCreateLocalized("Refresh Ports");
-    Widget btn_refresh = XtVaCreateManagedWidget("btnRefreshPorts", xmPushButtonWidgetClass, out_form,
-                                                 XmNlabelString, ref_xs,
-                                                 XmNtopAttachment, XmATTACH_WIDGET,
-                                                 XmNtopWidget, g_app.mode_option,
-                                                 XmNtopOffset, 6,
-                                                 XmNrightAttachment, XmATTACH_FORM,
-                                                 NULL);
-    XmStringFree(ref_xs);
-    XtAddCallback(btn_refresh, XmNactivateCallback, on_refresh_ports_cb, NULL);
-
     g_app.port_pulldown = XmCreatePulldownMenu(out_form, "portPulldown", NULL, 0);
     XmString port_lbl = XmStringCreateLocalized("MIDI Port:");
     on = 0;
@@ -984,21 +986,39 @@ static void build_midi_page(Widget notebook)
     XtSetArg(oargs[on], XmNsubMenuId, g_app.port_pulldown); on++;
     XtSetArg(oargs[on], XmNtopAttachment, XmATTACH_WIDGET); on++;
     XtSetArg(oargs[on], XmNtopWidget, g_app.mode_option); on++;
-    XtSetArg(oargs[on], XmNtopOffset, 4); on++;
+    XtSetArg(oargs[on], XmNtopOffset, 6); on++;
     XtSetArg(oargs[on], XmNleftAttachment, XmATTACH_FORM); on++;
     g_app.port_option = XmCreateOptionMenu(out_form, "portOption", oargs, on);
     XtManageChild(g_app.port_option);
     XmStringFree(port_lbl);
 
+    XmString ref_xs = XmStringCreateLocalized("Refresh Ports");
+    Widget btn_refresh = XtVaCreateManagedWidget("btnRefreshPorts", xmPushButtonWidgetClass, out_form,
+                                                 XmNlabelString, ref_xs,
+                                                 XmNmarginWidth, 10,
+                                                 XmNmarginHeight, 4,
+                                                 XmNtopAttachment, XmATTACH_OPPOSITE_WIDGET,
+                                                 XmNtopWidget, g_app.port_option,
+                                                 XmNbottomAttachment, XmATTACH_OPPOSITE_WIDGET,
+                                                 XmNbottomWidget, g_app.port_option,
+                                                 XmNleftAttachment, XmATTACH_WIDGET,
+                                                 XmNleftWidget, g_app.port_option,
+                                                 XmNleftOffset, 10,
+                                                 NULL);
+    XmStringFree(ref_xs);
+    XtAddCallback(btn_refresh, XmNactivateCallback, on_refresh_ports_cb, NULL);
+
     g_app.resolved_label = XtVaCreateManagedWidget("resolvedLabel", xmLabelWidgetClass, out_form,
                                                    XmNalignment, XmALIGNMENT_BEGINNING,
+                                                   XmNrecomputeSize, False,
                                                    XmNtopAttachment, XmATTACH_WIDGET,
                                                    XmNtopWidget, g_app.port_option,
-                                                   XmNtopOffset, 6,
+                                                   XmNtopOffset, 8,
                                                    XmNleftAttachment, XmATTACH_FORM,
                                                    XmNrightAttachment, XmATTACH_FORM,
                                                    XmNbottomAttachment, XmATTACH_FORM,
                                                    NULL);
+    set_label_text(g_app.resolved_label, "Active Route: ---");
 
     /* 3. Synth Options & Test Frame (anchored at bottom of MIDI page) */
     Widget syn_form = NULL;
@@ -1011,7 +1031,7 @@ static void build_midi_page(Widget notebook)
 
     Widget toggles_rc = XtVaCreateManagedWidget("synToggles", xmRowColumnWidgetClass, syn_form,
                                                 XmNorientation, XmHORIZONTAL,
-                                                XmNspacing, 14,
+                                                XmNspacing, 16,
                                                 XmNtopAttachment, XmATTACH_FORM,
                                                 XmNleftAttachment, XmATTACH_FORM,
                                                 NULL);
@@ -1051,21 +1071,19 @@ static void build_midi_page(Widget notebook)
                                                XmNvalue, g_app.cfg.gain_percent,
                                                XmNtopAttachment, XmATTACH_WIDGET,
                                                XmNtopWidget, toggles_rc,
-                                               XmNtopOffset, 4,
+                                               XmNtopOffset, 6,
                                                XmNleftAttachment, XmATTACH_FORM,
-                                               XmNrightAttachment, XmATTACH_WIDGET,
-                                               XmNrightWidget, g_app.btn_test_midi,
-                                               XmNrightOffset, 16,
+                                               XmNrightAttachment, XmATTACH_FORM,
                                                NULL);
     XmStringFree(gain_xs);
 
-    XmString dm_xs = XmStringCreateLocalized("Enable Virtual MIDI Port ('CK Core Synth') for external apps & games");
+    XmString dm_xs = XmStringCreateLocalized("Enable Virtual MIDI Port ('CK Core Synth') for external apps");
     g_app.toggle_daemon = XtVaCreateManagedWidget("toggleDaemon", xmToggleButtonWidgetClass, syn_form,
                                                   XmNlabelString, dm_xs,
                                                   XmNset, g_app.cfg.virtual_port ? True : False,
                                                   XmNtopAttachment, XmATTACH_WIDGET,
                                                   XmNtopWidget, g_app.scale_gain,
-                                                  XmNtopOffset, 4,
+                                                  XmNtopOffset, 6,
                                                   XmNleftAttachment, XmATTACH_FORM,
                                                   XmNbottomAttachment, XmATTACH_FORM,
                                                   NULL);
@@ -1077,54 +1095,69 @@ static void build_midi_page(Widget notebook)
     XtVaSetValues(sf_frame,
                   XmNtopAttachment, XmATTACH_WIDGET,
                   XmNtopWidget, out_frame,
-                  XmNtopOffset, 8,
+                  XmNtopOffset, 10,
                   XmNbottomAttachment, XmATTACH_WIDGET,
                   XmNbottomWidget, syn_frame,
-                  XmNbottomOffset, 8,
+                  XmNbottomOffset, 10,
                   XmNleftAttachment, XmATTACH_FORM,
                   XmNrightAttachment, XmATTACH_FORM,
                   NULL);
 
     Widget sf_btns = XtVaCreateManagedWidget("sfButtons", xmRowColumnWidgetClass, sf_form,
                                              XmNorientation, XmHORIZONTAL,
-                                             XmNspacing, 8,
+                                             XmNpacking, XmPACK_TIGHT,
+                                             XmNspacing, 10,
+                                             XmNmarginWidth, 0,
                                              XmNbottomAttachment, XmATTACH_FORM,
                                              XmNleftAttachment, XmATTACH_FORM,
-                                             XmNrightAttachment, XmATTACH_FORM,
                                              NULL);
 
     XmString b1 = XmStringCreateLocalized("Set Active");
     g_app.btn_sf_use = XtVaCreateManagedWidget("btnSfUse", xmPushButtonWidgetClass, sf_btns,
-                                               XmNlabelString, b1, NULL);
+                                               XmNlabelString, b1,
+                                               XmNmarginWidth, 12,
+                                               XmNmarginHeight, 4,
+                                               NULL);
     XmStringFree(b1);
     XtAddCallback(g_app.btn_sf_use, XmNactivateCallback, on_sf_use_cb, NULL);
 
     XmString b2 = XmStringCreateLocalized("Download...");
     g_app.btn_sf_download = XtVaCreateManagedWidget("btnSfDownload", xmPushButtonWidgetClass, sf_btns,
-                                                    XmNlabelString, b2, NULL);
+                                                    XmNlabelString, b2,
+                                                    XmNmarginWidth, 12,
+                                                    XmNmarginHeight, 4,
+                                                    NULL);
     XmStringFree(b2);
     XtAddCallback(g_app.btn_sf_download, XmNactivateCallback, on_sf_download_cb, NULL);
 
     XmString b3 = XmStringCreateLocalized("Add Custom...");
     g_app.btn_sf_add = XtVaCreateManagedWidget("btnSfAdd", xmPushButtonWidgetClass, sf_btns,
-                                               XmNlabelString, b3, NULL);
+                                               XmNlabelString, b3,
+                                               XmNmarginWidth, 12,
+                                               XmNmarginHeight, 4,
+                                               NULL);
     XmStringFree(b3);
     XtAddCallback(g_app.btn_sf_add, XmNactivateCallback, on_sf_add_cb, NULL);
 
     XmString b4 = XmStringCreateLocalized("Remove");
     g_app.btn_sf_remove = XtVaCreateManagedWidget("btnSfRemove", xmPushButtonWidgetClass, sf_btns,
-                                                  XmNlabelString, b4, NULL);
+                                                  XmNlabelString, b4,
+                                                  XmNmarginWidth, 12,
+                                                  XmNmarginHeight, 4,
+                                                  NULL);
     XmStringFree(b4);
     XtAddCallback(g_app.btn_sf_remove, XmNactivateCallback, on_sf_remove_cb, NULL);
 
     g_app.sf_detail_label = XtVaCreateManagedWidget("sfDetailLabel", xmLabelWidgetClass, sf_form,
                                                     XmNalignment, XmALIGNMENT_BEGINNING,
+                                                    XmNrecomputeSize, False,
                                                     XmNbottomAttachment, XmATTACH_WIDGET,
                                                     XmNbottomWidget, sf_btns,
-                                                    XmNbottomOffset, 6,
+                                                    XmNbottomOffset, 8,
                                                     XmNleftAttachment, XmATTACH_FORM,
                                                     XmNrightAttachment, XmATTACH_FORM,
                                                     NULL);
+    set_label_text(g_app.sf_detail_label, "Select a SoundFont bank above.");
 
     Arg largs[10];
     int ln = 0;
@@ -1133,12 +1166,13 @@ static void build_midi_page(Widget notebook)
     XtSetArg(largs[ln], XmNlistSizePolicy, XmCONSTANT); ln++;
     g_app.sf_list = XmCreateScrolledList(sf_form, "sfList", largs, ln);
     XtVaSetValues(XtParent(g_app.sf_list),
+                  XmNheight, 155,
                   XmNtopAttachment, XmATTACH_FORM,
                   XmNleftAttachment, XmATTACH_FORM,
                   XmNrightAttachment, XmATTACH_FORM,
                   XmNbottomAttachment, XmATTACH_WIDGET,
                   XmNbottomWidget, g_app.sf_detail_label,
-                  XmNbottomOffset, 6,
+                  XmNbottomOffset, 8,
                   NULL);
     XtManageChild(g_app.sf_list);
     XtAddCallback(g_app.sf_list, XmNbrowseSelectionCallback, on_sf_select_cb, NULL);
@@ -1425,12 +1459,19 @@ int main(int argc, char **argv)
     g_app.session_data = session_data_create(session_id);
     free(session_id);
 
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--tab") == 0 && i + 1 < argc) {
-            const char *t = argv[++i];
-            if (strcasecmp(t, "audio") == 0) g_app.initial_page = 2;
-            else g_app.initial_page = 1;
+    {
+        int out_argc = 1;
+        for (int i = 1; i < argc; ++i) {
+            if (strcmp(argv[i], "--tab") == 0 && i + 1 < argc) {
+                const char *t = argv[++i];
+                if (strcasecmp(t, "audio") == 0) g_app.initial_page = 2;
+                else g_app.initial_page = 1;
+                continue;
+            }
+            argv[out_argc++] = argv[i];
         }
+        argv[out_argc] = NULL;
+        argc = out_argc;
     }
 
     curl_global_init(CURL_GLOBAL_DEFAULT);
@@ -1444,8 +1485,10 @@ int main(int argc, char **argv)
                                        &argc, argv, NULL,
                                        XmNtitle, "Sound & MIDI",
                                        XmNiconName, "Sound & MIDI",
-                                       XmNwidth, 620,
-                                       XmNheight, 560,
+                                       XmNwidth, 740,
+                                       XmNheight, 700,
+                                       XmNminWidth, 680,
+                                       XmNminHeight, 650,
                                        NULL);
 
     if (session_load(g_app.toplevel, g_app.session_data)) {
@@ -1562,6 +1605,7 @@ int main(int argc, char **argv)
 
     g_app.status_label = XtVaCreateManagedWidget("statusLabel", xmLabelWidgetClass, bottom_bar,
                                                  XmNalignment, XmALIGNMENT_BEGINNING,
+                                                 XmNrecomputeSize, False,
                                                  XmNleftAttachment, XmATTACH_FORM,
                                                  XmNrightAttachment, XmATTACH_WIDGET,
                                                  XmNrightWidget, btn_ok,
@@ -1605,11 +1649,10 @@ int main(int argc, char **argv)
     refresh_soundfont_list();
     sync_master_audio_widgets();
 
+    XtRealizeWidget(g_app.toplevel);
     if (g_app.initial_page == 2) {
         XtVaSetValues(g_app.notebook, XmNcurrentPageNumber, 2, NULL);
     }
-
-    XtRealizeWidget(g_app.toplevel);
     {
         Display *dpy = XtDisplay(g_app.toplevel);
         int scount = 0;

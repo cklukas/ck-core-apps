@@ -1236,38 +1236,61 @@ int main(int argc, char **argv)
                                                XmNrightAttachment, XmATTACH_FORM,
                                                XmNrightOffset, 10,
                                                NULL);
-    Widget lcd_rc = XtVaCreateManagedWidget("lcdRc", xmRowColumnWidgetClass, lcd_frame,
-                                            XmNorientation, XmVERTICAL,
-                                            XmNpacking, XmPACK_TIGHT,
-                                            XmNspacing, 2,
-                                            XmNmarginWidth, 10,
-                                            XmNmarginHeight, 6,
-                                            XmNisAligned, False,
-                                            NULL);
+    Widget lcd_form = XtVaCreateManagedWidget("lcdForm", xmFormWidgetClass, lcd_frame,
+                                              XmNmarginWidth, 10,
+                                              XmNmarginHeight, 6,
+                                              NULL);
 
-    g_app.title_label = XtVaCreateManagedWidget("titleLabel", xmLabelWidgetClass, lcd_rc,
+    XmString init_l1 = XmStringCreateLocalized("No MIDI File Loaded");
+    g_app.title_label = XtVaCreateManagedWidget("titleLabel", xmLabelWidgetClass, lcd_form,
+                                                XmNlabelString, init_l1,
                                                 XmNalignment, XmALIGNMENT_BEGINNING,
                                                 XmNrecomputeSize, False,
+                                                XmNtopAttachment, XmATTACH_FORM,
+                                                XmNleftAttachment, XmATTACH_FORM,
+                                                XmNrightAttachment, XmATTACH_FORM,
                                                 NULL);
-    set_label_text(g_app.title_label, "No MIDI File Loaded");
+    XmStringFree(init_l1);
 
-    g_app.time_label = XtVaCreateManagedWidget("timeLabel", xmLabelWidgetClass, lcd_rc,
+    XmString init_l2 = XmStringCreateLocalized("00:00 / 00:00   |   --- BPM");
+    g_app.time_label = XtVaCreateManagedWidget("timeLabel", xmLabelWidgetClass, lcd_form,
+                                               XmNlabelString, init_l2,
                                                XmNalignment, XmALIGNMENT_BEGINNING,
                                                XmNrecomputeSize, False,
+                                               XmNtopAttachment, XmATTACH_WIDGET,
+                                               XmNtopWidget, g_app.title_label,
+                                               XmNtopOffset, 3,
+                                               XmNleftAttachment, XmATTACH_FORM,
+                                               XmNrightAttachment, XmATTACH_FORM,
                                                NULL);
-    set_label_text(g_app.time_label, "00:00 / 00:00   |   --- BPM");
+    XmStringFree(init_l2);
 
-    g_app.route_label = XtVaCreateManagedWidget("routeLabel", xmLabelWidgetClass, lcd_rc,
+    XmString init_l3 = XmStringCreateLocalized("Stopped");
+    g_app.route_label = XtVaCreateManagedWidget("routeLabel", xmLabelWidgetClass, lcd_form,
+                                                XmNlabelString, init_l3,
                                                 XmNalignment, XmALIGNMENT_BEGINNING,
                                                 XmNrecomputeSize, False,
+                                                XmNtopAttachment, XmATTACH_WIDGET,
+                                                XmNtopWidget, g_app.time_label,
+                                                XmNtopOffset, 3,
+                                                XmNleftAttachment, XmATTACH_FORM,
+                                                XmNrightAttachment, XmATTACH_FORM,
                                                 NULL);
-    set_label_text(g_app.route_label, "Stopped");
+    XmStringFree(init_l3);
 
-    g_app.lyric_label = XtVaCreateManagedWidget("lyricLabel", xmLabelWidgetClass, lcd_rc,
+    XmString init_l4 = XmStringCreateLocalized("Open a .mid file or choose File -> Play Demo");
+    g_app.lyric_label = XtVaCreateManagedWidget("lyricLabel", xmLabelWidgetClass, lcd_form,
+                                                XmNlabelString, init_l4,
                                                 XmNalignment, XmALIGNMENT_BEGINNING,
                                                 XmNrecomputeSize, False,
+                                                XmNtopAttachment, XmATTACH_WIDGET,
+                                                XmNtopWidget, g_app.route_label,
+                                                XmNtopOffset, 3,
+                                                XmNleftAttachment, XmATTACH_FORM,
+                                                XmNrightAttachment, XmATTACH_FORM,
+                                                XmNbottomAttachment, XmATTACH_FORM,
                                                 NULL);
-    set_label_text(g_app.lyric_label, "Ready");
+    XmStringFree(init_l4);
 
     /* Seek Scrubber Scale */
     g_app.seek_scale = XtVaCreateManagedWidget("seekScale", xmScaleWidgetClass, g_app.main_form,
@@ -1290,14 +1313,13 @@ int main(int argc, char **argv)
     /* Transport Controls Bar */
     Widget transport_rc = XtVaCreateManagedWidget("transportRc", xmRowColumnWidgetClass, g_app.main_form,
                                                   XmNorientation, XmHORIZONTAL,
-                                                  XmNspacing, 6,
+                                                  XmNpacking, XmPACK_TIGHT,
+                                                  XmNspacing, 8,
                                                   XmNtopAttachment, XmATTACH_WIDGET,
                                                   XmNtopWidget, g_app.seek_scale,
                                                   XmNtopOffset, 4,
                                                   XmNleftAttachment, XmATTACH_FORM,
                                                   XmNleftOffset, 10,
-                                                  XmNrightAttachment, XmATTACH_FORM,
-                                                  XmNrightOffset, 10,
                                                   NULL);
 
     struct { const char *name; const char *label; XtCallbackProc cb; } btns[] = {
@@ -1341,7 +1363,7 @@ int main(int argc, char **argv)
                                         NULL);
     g_app.chan_canvas = XtVaCreateManagedWidget("chanCanvas", xmDrawingAreaWidgetClass, g_app.chan_frame,
                                                 XmNheight, CHAN_CANVAS_H,
-                                                XmNwidth, 480,
+                                                XmNwidth, 540,
                                                 NULL);
     XtAddCallback(g_app.chan_canvas, XmNexposeCallback, on_chan_expose_cb, NULL);
     XtAddCallback(g_app.chan_canvas, XmNinputCallback, on_chan_input_cb, NULL);

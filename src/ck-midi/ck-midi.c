@@ -39,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../shared/about_dialog.h"
@@ -59,33 +60,60 @@
 #define CK_MIDI_RELOAD_ATOM    "_CK_MIDI_RELOAD_CONFIG"
 
 #define UI_TICK_MS      50
-#define CHAN_ROW_H      18
-#define CHAN_CANVAS_H   (16 * CHAN_ROW_H + 8)
 
 typedef struct {
     XtAppContext app_ctx;
     Widget toplevel;
     Widget main_form;
+    Widget transport_form;
 
-    /* Display & Transport widgets */
-    Widget title_label;
-    Widget time_label;
-    Widget route_label;
-    Widget lyric_label;
+    /* Flicker-free double-buffered 4-line readout & Transport widgets */
+    Widget lcd_canvas;
+    Pixmap lcd_backbuf;
+    Dimension lcd_buf_w;
+    Dimension lcd_buf_h;
+    GC lcd_gc;
+    XmRenderTable lcd_rt;
+    Dimension lcd_line_h;
+    Pixel lcd_bg;
+    Pixel lcd_fg;
+    char lcd_lines[4][256];
+    bool lcd_dirty;
+
     Widget seek_scale;
+    int last_seek_permille;
     Widget toggle_loop;
+    Widget btn_channels;
     Widget menu_toggle_channels;
     Widget menu_toggle_loop;
 
     /* Collapsible 16-Channel Monitor */
     Widget chan_frame;
     Widget chan_canvas;
+    Pixmap chan_static_buf;
     Pixmap chan_backbuf;
     Dimension chan_w;
     Dimension chan_h;
     GC chan_gc;
-    XFontStruct *chan_font;
+    int chan_row_h;
+    int chan_live_row_h;
+    int chan_min_h;
+    int chan_btn_w;
+    int chan_mute_x;
+    int chan_solo_x;
+    Dimension compact_h;
+    Dimension expanded_h;
+    Dimension saved_expanded_h;
+    uint64_t ignore_configure_until_ms;
     bool show_channels;
+    bool chan_static_valid;
+    bool chan_cache_valid;
+    Dimension prev_chan_w;
+    Dimension prev_chan_h;
+    uint8_t prev_chan_level[16];
+    uint8_t prev_chan_program[16];
+    bool prev_chan_muted[16];
+    bool prev_chan_solo[16];
 
     /* Theme colors */
     Pixel col_bg;
@@ -106,6 +134,15 @@ typedef struct {
     bool iconified;
     bool using_dyn_icon;
     Window dtwm_win;
+    unsigned int wm_poll_tick;
+    bool cached_open_win_icons;
+    int cached_wm_icon_w;
+    int cached_wm_icon_h;
+    bool icon_cache_valid;
+    int prev_icon_w;
+    int prev_icon_h;
+    char prev_icon_mmss[16];
+    int prev_icon_bars[8];
 
     /* Playback state */
     CkMidiConfig cfg;
@@ -129,12 +166,101 @@ typedef struct {
 
 static CkMidiApp g_app;
 
-static void set_label_text(Widget w, const char *text)
+enum {
+    LCD_LINE_TITLE = 0,
+    LCD_LINE_TIME  = 1,
+    LCD_LINE_ROUTE = 2,
+    LCD_LINE_LYRIC = 3
+};
+
+static bool store_lcd_line(int idx, const char *text)
 {
-    if (!w) return;
-    XmString xs = XmStringCreateLocalized((char *)(text ? text : ""));
-    XtVaSetValues(w, XmNlabelString, xs, NULL);
-    XmStringFree(xs);
+    if (idx < 0 || idx >= 4) return false;
+    char tmp[sizeof(g_app.lcd_lines[0])];
+    snprintf(tmp, sizeof(tmp), "%s", text ? text : "");
+    if (strcmp(g_app.lcd_lines[idx], tmp) == 0) {
+        return false;
+    }
+    memcpy(g_app.lcd_lines[idx], tmp, sizeof(tmp));
+    g_app.lcd_dirty = true;
+    return true;
+}
+
+static void draw_lcd_readout(void)
+{
+    if (!g_app.lcd_canvas || !XtIsRealized(g_app.lcd_canvas)) return;
+    Display *dpy = XtDisplay(g_app.lcd_canvas);
+    Window win = XtWindow(g_app.lcd_canvas);
+    int screen = DefaultScreen(dpy);
+
+    Dimension w = 0, h = 0;
+    XtVaGetValues(g_app.lcd_canvas, XmNwidth, &w, XmNheight, &h, NULL);
+    if (w < 60 || h < 20) return;
+
+    if (!g_app.lcd_gc) {
+        g_app.lcd_gc = XCreateGC(dpy, win, 0, NULL);
+    }
+
+    if (g_app.lcd_backbuf == None || w > g_app.lcd_buf_w || h > g_app.lcd_buf_h) {
+        Dimension alloc_w = w > 1024 ? w : 1024;
+        Dimension alloc_h = h > 256 ? h : 256;
+        Pixmap next_buf = XCreatePixmap(dpy, win, alloc_w, alloc_h,
+                                        (unsigned int)DefaultDepth(dpy, screen));
+        if (g_app.lcd_backbuf != None) {
+            XFreePixmap(dpy, g_app.lcd_backbuf);
+        }
+        g_app.lcd_backbuf = next_buf;
+        g_app.lcd_buf_w = alloc_w;
+        g_app.lcd_buf_h = alloc_h;
+    }
+
+    XSetForeground(dpy, g_app.lcd_gc, g_app.lcd_bg);
+    XFillRectangle(dpy, g_app.lcd_backbuf, g_app.lcd_gc, 0, 0, w, h);
+
+    XSetForeground(dpy, g_app.lcd_gc, g_app.lcd_fg);
+    XSetBackground(dpy, g_app.lcd_gc, g_app.lcd_bg);
+
+    int pad_x = 12;
+    int pad_y = 8;
+    int gap_y = 4;
+    int line_h = g_app.lcd_line_h > 0 ? (int)g_app.lcd_line_h : 18;
+    Dimension draw_w = w > (Dimension)(2 * pad_x) ? (Dimension)(w - 2 * pad_x) : 1;
+
+    XRectangle clip;
+    clip.x = (short)pad_x;
+    clip.y = 0;
+    clip.width = (unsigned short)draw_w;
+    clip.height = (unsigned short)h;
+
+    for (int i = 0; i < 4; ++i) {
+        if (!g_app.lcd_lines[i][0]) continue;
+        XmString xs = XmStringCreateLocalized(g_app.lcd_lines[i]);
+        Position y = (Position)(pad_y + i * (line_h + gap_y));
+        XmStringDraw(dpy, g_app.lcd_backbuf, g_app.lcd_rt, xs, g_app.lcd_gc,
+                     (Position)pad_x, y, draw_w,
+                     XmALIGNMENT_BEGINNING, XmSTRING_DIRECTION_L_TO_R, &clip);
+        XmStringFree(xs);
+    }
+
+    XCopyArea(dpy, g_app.lcd_backbuf, win, g_app.lcd_gc, 0, 0, w, h, 0, 0);
+    g_app.lcd_dirty = false;
+}
+
+static void on_lcd_expose_cb(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    draw_lcd_readout();
+}
+
+static uint64_t monotonic_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+    return 0;
 }
 
 static void format_mm_ss(uint64_t us, char *buf, size_t len)
@@ -369,7 +495,14 @@ static void render_dynamic_icon(const CkMidiLiveState *st)
     Window win = XtWindow(g_app.toplevel);
     int screen = DefaultScreen(dpy);
 
-    bool active = st->playing && (g_app.iconified || dtwm_shows_open_window_icons(dpy));
+    if (st->playing) {
+        if ((g_app.wm_poll_tick++ % 20u) == 0u || g_app.cached_wm_icon_w <= 0) {
+            g_app.cached_open_win_icons = dtwm_shows_open_window_icons(dpy);
+            query_wm_icon_size(dpy, &g_app.cached_wm_icon_w, &g_app.cached_wm_icon_h);
+        }
+    }
+
+    bool active = st->playing && (g_app.iconified || g_app.cached_open_win_icons);
     if (!active) {
         if (g_app.using_dyn_icon) {
             int idle_w = 48, idle_h = 48;
@@ -377,30 +510,45 @@ static void render_dynamic_icon(const CkMidiLiveState *st)
             about_set_window_icon_from_xpm(g_app.toplevel, idle_w <= 32 ? ck_midi_m_pm : ck_midi_l_pm);
             XtVaSetValues(g_app.toplevel, XmNiconName, "MIDI Player", NULL);
             g_app.using_dyn_icon = false;
+            g_app.icon_cache_valid = false;
         }
         return;
     }
 
-    int target_w = 48, target_h = 48;
-    query_wm_icon_size(dpy, &target_w, &target_h);
+    int target_w = g_app.cached_wm_icon_w > 0 ? g_app.cached_wm_icon_w : 48;
+    int target_h = g_app.cached_wm_icon_h > 0 ? g_app.cached_wm_icon_h : 48;
+
+    CkMidiIconLayout lay;
+    ck_midi_compute_icon_layout(target_w, target_h, &lay);
+
+    char mmss[16];
+    format_mm_ss(st->position_us, mmss, sizeof(mmss));
+
+    int bars_pct[8] = {0};
+    ck_midi_fold_channel_bars(st->channel_level, lay.bar_count, bars_pct);
+
+    if (g_app.using_dyn_icon && g_app.icon_cache_valid &&
+        g_app.prev_icon_w == target_w && g_app.prev_icon_h == target_h &&
+        strcmp(g_app.prev_icon_mmss, mmss) == 0 &&
+        memcmp(g_app.prev_icon_bars, bars_pct, sizeof(bars_pct)) == 0) {
+        return;
+    }
 
     if (!g_app.icon_gc) {
         g_app.icon_gc = XCreateGC(dpy, win, 0, NULL);
     }
     if (g_app.dyn_icon_pixmap == None || g_app.icon_w != target_w || g_app.icon_h != target_h) {
+        Pixmap next_pix = XCreatePixmap(dpy, win,
+                                        (unsigned int)target_w,
+                                        (unsigned int)target_h,
+                                        (unsigned int)DefaultDepth(dpy, screen));
         if (g_app.dyn_icon_pixmap != None) {
             XFreePixmap(dpy, g_app.dyn_icon_pixmap);
         }
-        g_app.dyn_icon_pixmap = XCreatePixmap(dpy, win,
-                                              (unsigned int)target_w,
-                                              (unsigned int)target_h,
-                                              (unsigned int)DefaultDepth(dpy, screen));
+        g_app.dyn_icon_pixmap = next_pix;
         g_app.icon_w = target_w;
         g_app.icon_h = target_h;
     }
-
-    CkMidiIconLayout lay;
-    ck_midi_compute_icon_layout(target_w, target_h, &lay);
 
     /* Outer beveled tile */
     XSetForeground(dpy, g_app.icon_gc, g_app.col_bg);
@@ -421,8 +569,6 @@ static void render_dynamic_icon(const CkMidiLiveState *st)
                    (unsigned int)(target_w - 2 * lay.margin),
                    (unsigned int)lay.header_h);
 
-    char mmss[16];
-    format_mm_ss(st->position_us, mmss, sizeof(mmss));
     int glyph_w = 3 * lay.digit_scale;
     int glyph_gap = lay.digit_scale;
     int total_text_w = 5 * glyph_w + 4 * glyph_gap;
@@ -435,10 +581,6 @@ static void render_dynamic_icon(const CkMidiLiveState *st)
         draw_pixel_glyph(dpy, g_app.dyn_icon_pixmap, g_app.icon_gc,
                          tx + i * (glyph_w + glyph_gap), ty, lay.digit_scale, gidx);
     }
-
-    /* Segmented equalizer bars */
-    int bars_pct[8] = {0};
-    ck_midi_fold_channel_bars(st->channel_level, lay.bar_count, bars_pct);
 
     int total_bars_w = lay.bar_count * lay.bar_width + (lay.bar_count - 1) * lay.bar_gap;
     int bx0 = (target_w - total_bars_w) / 2;
@@ -474,13 +616,68 @@ static void render_dynamic_icon(const CkMidiLiveState *st)
         XSetWMHints(dpy, win, hints);
         XFree(hints);
     }
-    XtVaSetValues(g_app.toplevel, XmNiconName, mmss, NULL);
+    if (!g_app.icon_cache_valid || strcmp(g_app.prev_icon_mmss, mmss) != 0) {
+        XtVaSetValues(g_app.toplevel, XmNiconName, mmss, NULL);
+    }
+    g_app.prev_icon_w = target_w;
+    g_app.prev_icon_h = target_h;
+    snprintf(g_app.prev_icon_mmss, sizeof(g_app.prev_icon_mmss), "%s", mmss);
+    memcpy(g_app.prev_icon_bars, bars_pct, sizeof(bars_pct));
+    g_app.icon_cache_valid = true;
     g_app.using_dyn_icon = true;
 }
 
 /* ---------- 16-Channel General MIDI Canvas ---------- */
 
-static void draw_channel_monitor(void)
+static void compute_channel_columns(int canvas_w, int row_h,
+                                    int *out_btn_w, int *out_mute_x, int *out_solo_x,
+                                    int *out_ch_x, int *out_patch_x, int *out_patch_w,
+                                    int *out_meter_x, int *out_meter_w)
+{
+    int btn_w = row_h - 2;
+    if (btn_w < 20) btn_w = 20;
+    if (btn_w > 28) btn_w = 28;
+    int mute_x = 8;
+    int solo_x = mute_x + btn_w + 4;
+    int ch_x = solo_x + btn_w + 10;
+
+    int ch_col_w = 52;
+    int patch_col_w = 210;
+    if (g_app.lcd_rt) {
+        XmString ch_xs = XmStringCreateLocalized("Ch 16");
+        Dimension cw = XmStringWidth(g_app.lcd_rt, ch_xs);
+        XmStringFree(ch_xs);
+        if ((int)cw + 8 > ch_col_w) ch_col_w = (int)cw + 8;
+
+        XmString p_xs = XmStringCreateLocalized("Acoustic Grand Piano  ");
+        Dimension pw = XmStringWidth(g_app.lcd_rt, p_xs);
+        XmStringFree(p_xs);
+        if ((int)pw > patch_col_w) patch_col_w = (int)pw;
+    }
+
+    int patch_x = ch_x + ch_col_w;
+    int min_meter_w = canvas_w / 3;
+    if (min_meter_w < 96) min_meter_w = 96;
+    if (patch_x + patch_col_w + 10 + min_meter_w + 8 > canvas_w) {
+        patch_col_w = canvas_w - patch_x - 10 - min_meter_w - 8;
+        if (patch_col_w < 70) patch_col_w = 70;
+    }
+
+    int meter_x = patch_x + patch_col_w + 10;
+    int meter_w = canvas_w - meter_x - 8;
+    if (meter_w < 40) meter_w = 40;
+
+    *out_btn_w = btn_w;
+    *out_mute_x = mute_x;
+    *out_solo_x = solo_x;
+    *out_ch_x = ch_x;
+    *out_patch_x = patch_x;
+    *out_patch_w = patch_col_w;
+    *out_meter_x = meter_x;
+    *out_meter_w = meter_w;
+}
+
+static void draw_channel_monitor(bool force)
 {
     if (!g_app.show_channels || !g_app.chan_canvas || !XtIsRealized(g_app.chan_canvas)) return;
     Display *dpy = XtDisplay(g_app.chan_canvas);
@@ -489,83 +686,159 @@ static void draw_channel_monitor(void)
 
     Dimension w = 0, h = 0;
     XtVaGetValues(g_app.chan_canvas, XmNwidth, &w, XmNheight, &h, NULL);
-    if (w < 100) w = 480;
-    if (h < CHAN_CANVAS_H) h = CHAN_CANVAS_H;
+    if (w < 100 || h < 24) return;
+
+    bool static_same = g_app.chan_static_valid &&
+                       g_app.prev_chan_w == w && g_app.prev_chan_h == h &&
+                       memcmp(g_app.prev_chan_program, g_app.last_state.channel_program, 16) == 0 &&
+                       memcmp(g_app.prev_chan_muted, g_app.last_state.channel_muted, sizeof(g_app.prev_chan_muted)) == 0 &&
+                       memcmp(g_app.prev_chan_solo, g_app.last_state.channel_solo, sizeof(g_app.prev_chan_solo)) == 0;
+
+    if (!force && static_same && g_app.chan_cache_valid &&
+        memcmp(g_app.prev_chan_level, g_app.last_state.channel_level, 16) == 0) {
+        return;
+    }
 
     if (!g_app.chan_gc) {
         g_app.chan_gc = XCreateGC(dpy, win, 0, NULL);
-        g_app.chan_font = XLoadQueryFont(dpy, "-*-helvetica-medium-r-normal-*-12-*");
-        if (!g_app.chan_font) g_app.chan_font = XLoadQueryFont(dpy, "fixed");
-        if (g_app.chan_font) XSetFont(dpy, g_app.chan_gc, g_app.chan_font->fid);
     }
 
-    if (g_app.chan_backbuf == None || g_app.chan_w != w || g_app.chan_h != h) {
+    if (g_app.chan_backbuf == None || g_app.chan_static_buf == None ||
+        g_app.chan_w != w || g_app.chan_h != h) {
+        unsigned int depth = (unsigned int)DefaultDepth(dpy, screen);
+        Pixmap next_static = XCreatePixmap(dpy, win, w, h, depth);
+        Pixmap next_back   = XCreatePixmap(dpy, win, w, h, depth);
+        if (g_app.chan_static_buf != None) XFreePixmap(dpy, g_app.chan_static_buf);
         if (g_app.chan_backbuf != None) XFreePixmap(dpy, g_app.chan_backbuf);
-        g_app.chan_backbuf = XCreatePixmap(dpy, win, w, h, (unsigned int)DefaultDepth(dpy, screen));
+        g_app.chan_static_buf = next_static;
+        g_app.chan_backbuf = next_back;
         g_app.chan_w = w;
         g_app.chan_h = h;
+        static_same = false;
     }
 
-    XSetForeground(dpy, g_app.chan_gc, g_app.col_select);
-    XFillRectangle(dpy, g_app.chan_backbuf, g_app.chan_gc, 0, 0, w, h);
+    int base_row_h = g_app.chan_row_h > 0 ? g_app.chan_row_h : 20;
+    int row_h = ((int)h - 8) / 16;
+    if (row_h < base_row_h) row_h = base_row_h;
+    g_app.chan_live_row_h = row_h;
 
-    int patch_x = 84;
-    int meter_x = 250;
-    int meter_w = (int)w - meter_x - 8;
-    if (meter_w < 40) meter_w = 40;
+    int btn_w = 20, mute_x = 8, solo_x = 32, ch_x = 60, patch_x = 120, patch_w = 180;
+    int meter_x = 310, meter_w = 120;
+    compute_channel_columns((int)w, row_h, &btn_w, &mute_x, &solo_x,
+                            &ch_x, &patch_x, &patch_w, &meter_x, &meter_w);
+    g_app.chan_btn_w = btn_w;
+    g_app.chan_mute_x = mute_x;
+    g_app.chan_solo_x = solo_x;
+
+    int line_h = g_app.lcd_line_h > 0 ? (int)g_app.lcd_line_h : 16;
+
+    /* Re-render static buttons, channel labels, and GM patch names only when changed */
+    if (!static_same) {
+        XSetForeground(dpy, g_app.chan_gc, g_app.lcd_bg);
+        XFillRectangle(dpy, g_app.chan_static_buf, g_app.chan_gc, 0, 0, w, h);
+
+        XmString xs_m = XmStringCreateLocalized("M");
+        XmString xs_s = XmStringCreateLocalized("S");
+
+        for (int ch = 0; ch < 16; ++ch) {
+            int y = 4 + ch * row_h;
+            if (y + 4 > (int)h) break;
+            bool muted = g_app.last_state.channel_muted[ch];
+            bool solo = g_app.last_state.channel_solo[ch];
+            int btn_h = row_h - 3;
+            if (btn_h < 14) btn_h = 14;
+            int text_y = y + (row_h - line_h) / 2;
+            if (text_y < y) text_y = y;
+
+            /* [M] toggle */
+            XSetForeground(dpy, g_app.chan_gc, muted ? g_app.col_mute_active : g_app.col_bg);
+            XFillRectangle(dpy, g_app.chan_static_buf, g_app.chan_gc,
+                           mute_x, y + 1, (unsigned int)btn_w, (unsigned int)btn_h);
+            XSetForeground(dpy, g_app.chan_gc, g_app.col_fg);
+            XDrawRectangle(dpy, g_app.chan_static_buf, g_app.chan_gc,
+                           mute_x, y + 1, (unsigned int)btn_w, (unsigned int)btn_h);
+            XmStringDraw(dpy, g_app.chan_static_buf, g_app.lcd_rt, xs_m, g_app.chan_gc,
+                         (Position)mute_x, (Position)text_y, (Dimension)btn_w,
+                         XmALIGNMENT_CENTER, XmSTRING_DIRECTION_L_TO_R, NULL);
+
+            /* [S] toggle */
+            XSetForeground(dpy, g_app.chan_gc, solo ? g_app.col_solo_active : g_app.col_bg);
+            XFillRectangle(dpy, g_app.chan_static_buf, g_app.chan_gc,
+                           solo_x, y + 1, (unsigned int)btn_w, (unsigned int)btn_h);
+            XSetForeground(dpy, g_app.chan_gc, g_app.col_fg);
+            XDrawRectangle(dpy, g_app.chan_static_buf, g_app.chan_gc,
+                           solo_x, y + 1, (unsigned int)btn_w, (unsigned int)btn_h);
+            XmStringDraw(dpy, g_app.chan_static_buf, g_app.lcd_rt, xs_s, g_app.chan_gc,
+                         (Position)solo_x, (Position)text_y, (Dimension)btn_w,
+                         XmALIGNMENT_CENTER, XmSTRING_DIRECTION_L_TO_R, NULL);
+
+            /* Channel number */
+            char ch_lbl[16];
+            snprintf(ch_lbl, sizeof(ch_lbl), "Ch %2d", ch + 1);
+            XSetForeground(dpy, g_app.chan_gc, g_app.lcd_fg);
+            XmString xs_ch = XmStringCreateLocalized(ch_lbl);
+            XmStringDraw(dpy, g_app.chan_static_buf, g_app.lcd_rt, xs_ch, g_app.chan_gc,
+                         (Position)ch_x, (Position)text_y, (Dimension)(patch_x - ch_x),
+                         XmALIGNMENT_BEGINNING, XmSTRING_DIRECTION_L_TO_R, NULL);
+            XmStringFree(xs_ch);
+
+            /* GM Patch name clipped cleanly to column width */
+            const char *pname = ck_smf_gm_program_name(g_app.last_state.channel_program[ch], ch == 9);
+            XRectangle pclip = {
+                (short)patch_x, (short)y,
+                (unsigned short)patch_w, (unsigned short)row_h
+            };
+            XmString xs_p = XmStringCreateLocalized((char *)pname);
+            XmStringDraw(dpy, g_app.chan_static_buf, g_app.lcd_rt, xs_p, g_app.chan_gc,
+                         (Position)patch_x, (Position)text_y, (Dimension)patch_w,
+                         XmALIGNMENT_BEGINNING, XmSTRING_DIRECTION_L_TO_R, &pclip);
+            XmStringFree(xs_p);
+
+            /* Velocity bar trough */
+            int trough_h = row_h - 5;
+            if (trough_h < 8) trough_h = 8;
+            XSetForeground(dpy, g_app.chan_gc, BlackPixel(dpy, screen));
+            XFillRectangle(dpy, g_app.chan_static_buf, g_app.chan_gc,
+                           meter_x, y + 2, (unsigned int)meter_w, (unsigned int)trough_h);
+        }
+
+        XmStringFree(xs_m);
+        XmStringFree(xs_s);
+        memcpy(g_app.prev_chan_program, g_app.last_state.channel_program, 16);
+        memcpy(g_app.prev_chan_muted, g_app.last_state.channel_muted, sizeof(g_app.prev_chan_muted));
+        memcpy(g_app.prev_chan_solo, g_app.last_state.channel_solo, sizeof(g_app.prev_chan_solo));
+        g_app.prev_chan_w = w;
+        g_app.prev_chan_h = h;
+        g_app.chan_static_valid = true;
+    }
+
+    /* Fast server-side copy of static backdrop + active velocity bars -> atomic XCopyArea */
+    XCopyArea(dpy, g_app.chan_static_buf, g_app.chan_backbuf, g_app.chan_gc, 0, 0, w, h, 0, 0);
 
     for (int ch = 0; ch < 16; ++ch) {
-        int y = 4 + ch * CHAN_ROW_H;
-        bool muted = g_app.last_state.channel_muted[ch];
-        bool solo = g_app.last_state.channel_solo[ch];
-
-        /* [M] and [S] mini toggle buttons at x=6..24 and x=28..46 */
-        XSetForeground(dpy, g_app.chan_gc, muted ? g_app.col_mute_active : g_app.col_bg);
-        XFillRectangle(dpy, g_app.chan_backbuf, g_app.chan_gc, 6, y + 1, 18, CHAN_ROW_H - 3);
-        XSetForeground(dpy, g_app.chan_gc, g_app.col_fg);
-        XDrawRectangle(dpy, g_app.chan_backbuf, g_app.chan_gc, 6, y + 1, 18, CHAN_ROW_H - 3);
-        XDrawString(dpy, g_app.chan_backbuf, g_app.chan_gc, 11, y + CHAN_ROW_H - 5, "M", 1);
-
-        XSetForeground(dpy, g_app.chan_gc, solo ? g_app.col_solo_active : g_app.col_bg);
-        XFillRectangle(dpy, g_app.chan_backbuf, g_app.chan_gc, 27, y + 1, 18, CHAN_ROW_H - 3);
-        XSetForeground(dpy, g_app.chan_gc, g_app.col_fg);
-        XDrawRectangle(dpy, g_app.chan_backbuf, g_app.chan_gc, 27, y + 1, 18, CHAN_ROW_H - 3);
-        XDrawString(dpy, g_app.chan_backbuf, g_app.chan_gc, 33, y + CHAN_ROW_H - 5, "S", 1);
-
-        /* Channel number + GM patch name */
-        char ch_lbl[16];
-        snprintf(ch_lbl, sizeof(ch_lbl), "Ch %2d", ch + 1);
-        XSetForeground(dpy, g_app.chan_gc, g_app.col_fg);
-        XDrawString(dpy, g_app.chan_backbuf, g_app.chan_gc, 50, y + CHAN_ROW_H - 5,
-                    ch_lbl, (int)strlen(ch_lbl));
-
-        const char *pname = ck_smf_gm_program_name(g_app.last_state.channel_program[ch], ch == 9);
-        char ptrunc[28];
-        snprintf(ptrunc, sizeof(ptrunc), "%-24.24s", pname);
-        XDrawString(dpy, g_app.chan_backbuf, g_app.chan_gc, patch_x, y + CHAN_ROW_H - 5,
-                    ptrunc, (int)strlen(ptrunc));
-
-        /* Velocity bar trough */
-        XSetForeground(dpy, g_app.chan_gc, BlackPixel(dpy, screen));
-        XFillRectangle(dpy, g_app.chan_backbuf, g_app.chan_gc,
-                       meter_x, y + 2, (unsigned int)meter_w, CHAN_ROW_H - 5);
-
+        int y = 4 + ch * row_h;
+        if (y + 4 > (int)h) break;
+        if (g_app.last_state.channel_muted[ch]) continue;
         int fill_w = ((int)g_app.last_state.channel_level[ch] * (meter_w - 2)) / 127;
-        if (fill_w > 0 && !muted) {
+        if (fill_w > 0) {
+            int bar_h = row_h - 7;
+            if (bar_h < 6) bar_h = 6;
             XSetForeground(dpy, g_app.chan_gc,
                            fill_w > (meter_w * 3) / 4 ? g_app.col_meter_peak : g_app.col_meter_on);
             XFillRectangle(dpy, g_app.chan_backbuf, g_app.chan_gc,
-                           meter_x + 1, y + 3, (unsigned int)fill_w, CHAN_ROW_H - 7);
+                           meter_x + 1, y + 3, (unsigned int)fill_w, (unsigned int)bar_h);
         }
     }
 
     XCopyArea(dpy, g_app.chan_backbuf, win, g_app.chan_gc, 0, 0, w, h, 0, 0);
+    memcpy(g_app.prev_chan_level, g_app.last_state.channel_level, 16);
+    g_app.chan_cache_valid = true;
 }
 
 static void on_chan_expose_cb(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w; (void)client_data; (void)call_data;
-    draw_channel_monitor();
+    draw_channel_monitor(true);
 }
 
 static void on_chan_input_cb(Widget w, XtPointer client_data, XtPointer call_data)
@@ -576,19 +849,24 @@ static void on_chan_input_cb(Widget w, XtPointer client_data, XtPointer call_dat
     XButtonEvent *bev = &cbs->event->xbutton;
     if (bev->button != Button1) return;
 
-    int ch = (bev->y - 4) / CHAN_ROW_H;
+    int row_h = g_app.chan_live_row_h > 0 ? g_app.chan_live_row_h : 20;
+    int ch = (bev->y - 4) / row_h;
     if (ch < 0 || ch >= 16) return;
 
-    if (bev->x >= 6 && bev->x <= 24) {
+    int btn_w = g_app.chan_btn_w > 0 ? g_app.chan_btn_w : 20;
+    int mute_x = g_app.chan_mute_x > 0 ? g_app.chan_mute_x : 8;
+    int solo_x = g_app.chan_solo_x > 0 ? g_app.chan_solo_x : 32;
+
+    if (bev->x >= mute_x && bev->x <= mute_x + btn_w) {
         bool next = !g_app.last_state.channel_muted[ch];
         ck_midi_engine_set_channel_mute(g_app.engine, ch, next);
         ck_midi_engine_get_state(g_app.engine, &g_app.last_state);
-        draw_channel_monitor();
-    } else if (bev->x >= 27 && bev->x <= 45) {
+        draw_channel_monitor(true);
+    } else if (bev->x >= solo_x && bev->x <= solo_x + btn_w) {
         bool next = !g_app.last_state.channel_solo[ch];
         ck_midi_engine_set_channel_solo(g_app.engine, ch, next);
         ck_midi_engine_get_state(g_app.engine, &g_app.last_state);
-        draw_channel_monitor();
+        draw_channel_monitor(true);
     }
 }
 
@@ -622,7 +900,7 @@ static void update_transport_ui(void)
     } else {
         snprintf(time_line, sizeof(time_line), "00:00 / 00:00   |   --- BPM");
     }
-    set_label_text(g_app.time_label, time_line);
+    store_lcd_line(LCD_LINE_TIME, time_line);
 
     char route_line[220];
     if (st->last_error[0]) {
@@ -631,15 +909,23 @@ static void update_transport_ui(void)
         const char *state_word = st->playing ? (st->paused ? "Paused" : "Playing") : "Stopped";
         snprintf(route_line, sizeof(route_line), "%s  -  Output: %s", state_word, st->backend_label);
     }
-    set_label_text(g_app.route_label, route_line);
+    store_lcd_line(LCD_LINE_ROUTE, route_line);
 
     const char *lyric = find_current_lyric(st->position_us);
+    const char *lyric_text = NULL;
     if (lyric && lyric[0]) {
-        set_label_text(g_app.lyric_label, lyric);
+        lyric_text = lyric;
     } else if (g_app.has_song && g_app.song.copyright[0]) {
-        set_label_text(g_app.lyric_label, g_app.song.copyright);
+        lyric_text = g_app.song.copyright;
     } else {
-        set_label_text(g_app.lyric_label, g_app.has_song ? "General MIDI Sequence Ready" : "Open a .mid file or choose File -> Play Demo");
+        lyric_text = g_app.has_song
+                     ? "General MIDI Sequence Ready"
+                     : "Open a .mid file or choose File -> Play Demo";
+    }
+    store_lcd_line(LCD_LINE_LYRIC, lyric_text);
+
+    if (g_app.lcd_dirty) {
+        draw_lcd_readout();
     }
 
     if (!g_app.user_dragging_seek && g_app.seek_scale) {
@@ -648,12 +934,15 @@ static void update_transport_ui(void)
             permille = (int)((st->position_us * 1000ULL) / st->duration_us);
             if (permille > 1000) permille = 1000;
         }
-        g_app.updating_seek_scale = true;
-        XmScaleSetValue(g_app.seek_scale, permille);
-        g_app.updating_seek_scale = false;
+        if (permille != g_app.last_seek_permille) {
+            g_app.last_seek_permille = permille;
+            g_app.updating_seek_scale = true;
+            XmScaleSetValue(g_app.seek_scale, permille);
+            g_app.updating_seek_scale = false;
+        }
     }
 
-    draw_channel_monitor();
+    draw_channel_monitor(false);
     render_dynamic_icon(st);
 }
 
@@ -670,7 +959,9 @@ static bool load_midi_file(const char *path, bool autoplay)
     CkSmfSong parsed;
     char err[256] = {0};
     if (!ck_smf_parse_file(path, &parsed, err, sizeof(err))) {
-        set_label_text(g_app.lyric_label, err[0] ? err : "Failed to parse MIDI file");
+        if (store_lcd_line(LCD_LINE_LYRIC, err[0] ? err : "Failed to parse MIDI file")) {
+            draw_lcd_readout();
+        }
         return false;
     }
 
@@ -684,7 +975,7 @@ static bool load_midi_file(const char *path, bool autoplay)
     }
 
     ck_midi_engine_load_song(g_app.engine, &g_app.song);
-    set_label_text(g_app.title_label, g_app.song.title[0] ? g_app.song.title : path);
+    store_lcd_line(LCD_LINE_TITLE, g_app.song.title[0] ? g_app.song.title : path);
 
     char win_title[320];
     snprintf(win_title, sizeof(win_title), "%s - MIDI Player",
@@ -752,6 +1043,9 @@ static void on_seek_changed_cb(Widget w, XtPointer client_data, XtPointer call_d
     if (g_app.updating_seek_scale) return;
     XmScaleCallbackStruct *cbs = (XmScaleCallbackStruct *)call_data;
     g_app.user_dragging_seek = false;
+    if (cbs) {
+        g_app.last_seek_permille = cbs->value;
+    }
     if (cbs && g_app.has_song && g_app.song.duration_us > 0) {
         uint64_t target = ((uint64_t)cbs->value * g_app.song.duration_us) / 1000ULL;
         ck_midi_engine_seek_us(g_app.engine, target);
@@ -776,19 +1070,68 @@ static void on_loop_toggle_cb(Widget w, XtPointer client_data, XtPointer call_da
     if (cbs) set_loop_enabled(cbs->set ? true : false);
 }
 
-static void apply_channel_monitor_visibility(bool show)
+static void update_channels_button_label(bool show)
+{
+    if (!g_app.btn_channels) return;
+    XmString xs = XmStringCreateLocalized(show ? "Hide Channels" : "Show Channels");
+    XtVaSetValues(g_app.btn_channels, XmNlabelString, xs, NULL);
+    XmStringFree(xs);
+}
+
+static void set_channel_monitor_visible(bool show, bool resize_window)
 {
     g_app.show_channels = show;
     if (g_app.menu_toggle_channels) {
         XmToggleButtonSetState(g_app.menu_toggle_channels, show ? True : False, False);
     }
+    update_channels_button_label(show);
+
     if (g_app.chan_frame) {
         if (show) {
-            XtManageChild(g_app.chan_frame);
-            draw_channel_monitor();
+            if (!XtIsManaged(g_app.chan_frame)) {
+                XtManageChild(g_app.chan_frame);
+            }
         } else {
-            XtUnmanageChild(g_app.chan_frame);
+            if (XtIsRealized(g_app.toplevel)) {
+                Dimension cur_h = 0;
+                XtVaGetValues(g_app.toplevel, XmNheight, &cur_h, NULL);
+                if (g_app.expanded_h > 0 && cur_h >= g_app.expanded_h) {
+                    g_app.saved_expanded_h = cur_h;
+                }
+            }
+            if (XtIsManaged(g_app.chan_frame)) {
+                XtUnmanageChild(g_app.chan_frame);
+            }
         }
+    }
+
+    if (resize_window && g_app.toplevel && XtIsRealized(g_app.toplevel) && g_app.compact_h > 0) {
+        Display *dpy = XtDisplay(g_app.toplevel);
+        Window win = XtWindow(g_app.toplevel);
+        Dimension cur_w = 0;
+        XtVaGetValues(g_app.toplevel, XmNwidth, &cur_w, NULL);
+        if (cur_w < 540) cur_w = 580;
+
+        Dimension target_h = g_app.compact_h;
+        if (show) {
+            target_h = (g_app.saved_expanded_h >= g_app.expanded_h)
+                       ? g_app.saved_expanded_h
+                       : g_app.expanded_h;
+        }
+
+        g_app.ignore_configure_until_ms = monotonic_ms() + 350ULL;
+        XtVaSetValues(g_app.toplevel,
+                      XmNallowShellResize, True,
+                      XmNwidth, cur_w,
+                      XmNheight, target_h,
+                      NULL);
+        XResizeWindow(dpy, win, (unsigned int)cur_w, (unsigned int)target_h);
+        XFlush(dpy);
+        XtVaSetValues(g_app.toplevel, XmNallowShellResize, False, NULL);
+    }
+
+    if (show) {
+        draw_channel_monitor(true);
     }
     config_write_int(CK_MIDI_VIEW_CONF, "show_channels", show ? 1 : 0);
 }
@@ -797,7 +1140,13 @@ static void on_toggle_channels_cb(Widget w, XtPointer client_data, XtPointer cal
 {
     (void)w; (void)client_data;
     XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
-    if (cbs) apply_channel_monitor_visibility(cbs->set ? true : false);
+    if (cbs) set_channel_monitor_visible(cbs->set ? true : false, true);
+}
+
+static void on_btn_channels_cb(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w; (void)client_data; (void)call_data;
+    set_channel_monitor_visible(!g_app.show_channels, true);
 }
 
 static void on_file_dialog_ok_cb(Widget w, XtPointer client_data, XtPointer call_data)
@@ -851,8 +1200,8 @@ static void on_play_demo_cb(Widget w, XtPointer client_data, XtPointer call_data
     char path[PATH_MAX];
     if (resolve_demo_midi_path(demo_name, path, sizeof(path))) {
         load_midi_file(path, true);
-    } else {
-        set_label_text(g_app.lyric_label, "Demo MIDI file not found.");
+    } else if (store_lcd_line(LCD_LINE_LYRIC, "Demo MIDI file not found.")) {
+        draw_lcd_readout();
     }
 }
 
@@ -966,6 +1315,29 @@ static void toplevel_event_handler(Widget w, XtPointer client_data, XEvent *even
         g_app.iconified = true;
     } else if (event->type == MapNotify) {
         g_app.iconified = false;
+    } else if (event->type == ConfigureNotify &&
+               g_app.toplevel && event->xconfigure.window == XtWindow(g_app.toplevel)) {
+        int new_h = event->xconfigure.height;
+        if (g_app.compact_h > 0) {
+            if (monotonic_ms() < g_app.ignore_configure_until_ms) {
+                if (g_app.show_channels && new_h >= (int)g_app.expanded_h) {
+                    g_app.saved_expanded_h = (Dimension)new_h;
+                }
+            } else {
+                /* Automatically reveal 16-Channel GM Monitor when user expands window
+                 * vertically, and collapse cleanly if shrunk back to compact height. */
+                if (!g_app.show_channels && new_h >= (int)g_app.compact_h + 48) {
+                    if (new_h >= (int)g_app.expanded_h) {
+                        g_app.saved_expanded_h = (Dimension)new_h;
+                    }
+                    set_channel_monitor_visible(true, false);
+                } else if (g_app.show_channels && new_h <= (int)g_app.compact_h + 24) {
+                    set_channel_monitor_visible(false, false);
+                } else if (g_app.show_channels && new_h >= (int)g_app.expanded_h) {
+                    g_app.saved_expanded_h = (Dimension)new_h;
+                }
+            }
+        }
     } else if (event->type == ClientMessage) {
         Display *dpy = XtDisplay(g_app.toplevel);
         Window win = XtWindow(g_app.toplevel);
@@ -1024,6 +1396,20 @@ static void on_quit_cb(Widget w, XtPointer client_data, XtPointer call_data)
         ck_midi_engine_destroy(g_app.engine);
         g_app.engine = NULL;
     }
+    if (g_app.toplevel && XtDisplay(g_app.toplevel)) {
+        Display *dpy = XtDisplay(g_app.toplevel);
+        if (g_app.lcd_backbuf != None) XFreePixmap(dpy, g_app.lcd_backbuf);
+        if (g_app.lcd_gc) XFreeGC(dpy, g_app.lcd_gc);
+        if (g_app.chan_static_buf != None) XFreePixmap(dpy, g_app.chan_static_buf);
+        if (g_app.chan_backbuf != None) XFreePixmap(dpy, g_app.chan_backbuf);
+        if (g_app.chan_gc) XFreeGC(dpy, g_app.chan_gc);
+        if (g_app.dyn_icon_pixmap != None) XFreePixmap(dpy, g_app.dyn_icon_pixmap);
+        if (g_app.icon_gc) XFreeGC(dpy, g_app.icon_gc);
+    }
+    if (g_app.lcd_rt) {
+        XmRenderTableFree(g_app.lcd_rt);
+        g_app.lcd_rt = NULL;
+    }
     ck_smf_free(&g_app.song);
     session_data_free(g_app.session_data);
     exit(0);
@@ -1038,6 +1424,7 @@ int main(int argc, char **argv)
     }
 
     memset(&g_app, 0, sizeof(g_app));
+    g_app.last_seek_permille = -1;
     ssize_t exe_n = readlink("/proc/self/exe", g_app.exec_path, sizeof(g_app.exec_path) - 1);
     if (exe_n > 0) g_app.exec_path[exe_n] = '\0';
     else snprintf(g_app.exec_path, sizeof(g_app.exec_path), "%s", argv[0]);
@@ -1049,6 +1436,17 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--new-window") == 0) {
             force_new_window = true;
+        } else if ((strcmp(argv[i], "-geometry") == 0 ||
+                    strcmp(argv[i], "-display") == 0 ||
+                    strcmp(argv[i], "-name") == 0 ||
+                    strcmp(argv[i], "-title") == 0 ||
+                    strcmp(argv[i], "-xrm") == 0 ||
+                    strcmp(argv[i], "-bg") == 0 ||
+                    strcmp(argv[i], "-fg") == 0 ||
+                    strcmp(argv[i], "-fn") == 0 ||
+                    strcmp(argv[i], "-font") == 0) &&
+                   i + 1 < argc) {
+            ++i;
         } else if (argv[i][0] != '-' && !initial_file) {
             initial_file = argv[i];
         }
@@ -1072,8 +1470,9 @@ int main(int argc, char **argv)
                                        &argc, argv, NULL,
                                        XmNtitle, "MIDI Player",
                                        XmNiconName, "MIDI Player",
-                                       XmNminWidth, 460,
-                                       XmNminHeight, 195,
+                                       XmNallowShellResize, False,
+                                       XmNminWidth, 540,
+                                       XmNminHeight, 210,
                                        NULL);
 
     Display *dpy = XtDisplay(g_app.toplevel);
@@ -1081,7 +1480,7 @@ int main(int argc, char **argv)
     Colormap cmap = DefaultColormap(dpy, screen);
 
     g_app.main_form = XtVaCreateManagedWidget("mainForm", xmFormWidgetClass, g_app.toplevel,
-                                              XmNwidth, 500,
+                                              XmNwidth, 580,
                                               NULL);
 
     XtVaGetValues(g_app.main_form,
@@ -1225,7 +1624,25 @@ int main(int argc, char **argv)
     XmStringFree(ab_xs);
     XtAddCallback(mi_about, XmNactivateCallback, on_about_cb, NULL);
 
-    /* Sunken Beveled Readout Panel */
+    /* Sunken Beveled Readout Panel (Double-Buffered Flicker-Free Canvas) */
+    Widget ref_lbl = XtVaCreateWidget("lcdProbeLabel", xmLabelWidgetClass, g_app.main_form, NULL);
+    XmRenderTable probe_rt = NULL;
+    XtVaGetValues(ref_lbl,
+                  XmNrenderTable, &probe_rt,
+                  XmNbackground, &g_app.lcd_bg,
+                  XmNforeground, &g_app.lcd_fg,
+                  NULL);
+    if (probe_rt) {
+        g_app.lcd_rt = XmRenderTableCopy(probe_rt, NULL, 0);
+    }
+    XmString probe_xs = XmStringCreateLocalized("Ag09:|/()");
+    g_app.lcd_line_h = g_app.lcd_rt ? XmStringHeight(g_app.lcd_rt, probe_xs) : 18;
+    if (g_app.lcd_line_h < 14) g_app.lcd_line_h = 18;
+    XmStringFree(probe_xs);
+    XtDestroyWidget(ref_lbl);
+
+    Dimension lcd_canvas_h = (Dimension)(4 * (int)g_app.lcd_line_h + 3 * 4 + 16);
+
     Widget lcd_frame = XtVaCreateManagedWidget("lcdFrame", xmFrameWidgetClass, g_app.main_form,
                                                XmNshadowType, XmSHADOW_IN,
                                                XmNtopAttachment, XmATTACH_WIDGET,
@@ -1236,61 +1653,22 @@ int main(int argc, char **argv)
                                                XmNrightAttachment, XmATTACH_FORM,
                                                XmNrightOffset, 10,
                                                NULL);
-    Widget lcd_form = XtVaCreateManagedWidget("lcdForm", xmFormWidgetClass, lcd_frame,
-                                              XmNmarginWidth, 10,
-                                              XmNmarginHeight, 6,
-                                              NULL);
-
-    XmString init_l1 = XmStringCreateLocalized("No MIDI File Loaded");
-    g_app.title_label = XtVaCreateManagedWidget("titleLabel", xmLabelWidgetClass, lcd_form,
-                                                XmNlabelString, init_l1,
-                                                XmNalignment, XmALIGNMENT_BEGINNING,
-                                                XmNrecomputeSize, False,
-                                                XmNtopAttachment, XmATTACH_FORM,
-                                                XmNleftAttachment, XmATTACH_FORM,
-                                                XmNrightAttachment, XmATTACH_FORM,
-                                                NULL);
-    XmStringFree(init_l1);
-
-    XmString init_l2 = XmStringCreateLocalized("00:00 / 00:00   |   --- BPM");
-    g_app.time_label = XtVaCreateManagedWidget("timeLabel", xmLabelWidgetClass, lcd_form,
-                                               XmNlabelString, init_l2,
-                                               XmNalignment, XmALIGNMENT_BEGINNING,
-                                               XmNrecomputeSize, False,
-                                               XmNtopAttachment, XmATTACH_WIDGET,
-                                               XmNtopWidget, g_app.title_label,
-                                               XmNtopOffset, 3,
-                                               XmNleftAttachment, XmATTACH_FORM,
-                                               XmNrightAttachment, XmATTACH_FORM,
+    g_app.lcd_canvas = XtVaCreateManagedWidget("lcdCanvas", xmDrawingAreaWidgetClass, lcd_frame,
+                                               XmNresizePolicy, XmRESIZE_NONE,
+                                               XmNmarginWidth, 0,
+                                               XmNmarginHeight, 0,
+                                               XmNbackground, g_app.lcd_bg,
+                                               XmNforeground, g_app.lcd_fg,
+                                               XmNheight, lcd_canvas_h,
+                                               XmNwidth, 500,
                                                NULL);
-    XmStringFree(init_l2);
+    XtAddCallback(g_app.lcd_canvas, XmNexposeCallback, on_lcd_expose_cb, NULL);
+    XtAddCallback(g_app.lcd_canvas, XmNresizeCallback, on_lcd_expose_cb, NULL);
 
-    XmString init_l3 = XmStringCreateLocalized("Stopped");
-    g_app.route_label = XtVaCreateManagedWidget("routeLabel", xmLabelWidgetClass, lcd_form,
-                                                XmNlabelString, init_l3,
-                                                XmNalignment, XmALIGNMENT_BEGINNING,
-                                                XmNrecomputeSize, False,
-                                                XmNtopAttachment, XmATTACH_WIDGET,
-                                                XmNtopWidget, g_app.time_label,
-                                                XmNtopOffset, 3,
-                                                XmNleftAttachment, XmATTACH_FORM,
-                                                XmNrightAttachment, XmATTACH_FORM,
-                                                NULL);
-    XmStringFree(init_l3);
-
-    XmString init_l4 = XmStringCreateLocalized("Open a .mid file or choose File -> Play Demo");
-    g_app.lyric_label = XtVaCreateManagedWidget("lyricLabel", xmLabelWidgetClass, lcd_form,
-                                                XmNlabelString, init_l4,
-                                                XmNalignment, XmALIGNMENT_BEGINNING,
-                                                XmNrecomputeSize, False,
-                                                XmNtopAttachment, XmATTACH_WIDGET,
-                                                XmNtopWidget, g_app.route_label,
-                                                XmNtopOffset, 3,
-                                                XmNleftAttachment, XmATTACH_FORM,
-                                                XmNrightAttachment, XmATTACH_FORM,
-                                                XmNbottomAttachment, XmATTACH_FORM,
-                                                NULL);
-    XmStringFree(init_l4);
+    store_lcd_line(LCD_LINE_TITLE, "No MIDI File Loaded");
+    store_lcd_line(LCD_LINE_TIME,  "00:00 / 00:00   |   --- BPM");
+    store_lcd_line(LCD_LINE_ROUTE, "Stopped");
+    store_lcd_line(LCD_LINE_LYRIC, "Open a .mid file or choose File -> Play Demo");
 
     /* Seek Scrubber Scale */
     g_app.seek_scale = XtVaCreateManagedWidget("seekScale", xmScaleWidgetClass, g_app.main_form,
@@ -1310,16 +1688,50 @@ int main(int argc, char **argv)
     XtAddCallback(g_app.seek_scale, XmNdragCallback, on_seek_drag_cb, NULL);
     XtAddCallback(g_app.seek_scale, XmNvalueChangedCallback, on_seek_changed_cb, NULL);
 
-    /* Transport Controls Bar */
-    Widget transport_rc = XtVaCreateManagedWidget("transportRc", xmRowColumnWidgetClass, g_app.main_form,
+    /* Transport Controls Bar (fixed single-row height — never stretches vertically) */
+    g_app.transport_form = XtVaCreateManagedWidget("transportForm", xmFormWidgetClass, g_app.main_form,
+                                                   XmNtopAttachment, XmATTACH_WIDGET,
+                                                   XmNtopWidget, g_app.seek_scale,
+                                                   XmNtopOffset, 4,
+                                                   XmNleftAttachment, XmATTACH_FORM,
+                                                   XmNleftOffset, 10,
+                                                   XmNrightAttachment, XmATTACH_FORM,
+                                                   XmNrightOffset, 10,
+                                                   NULL);
+
+    XmString show_probe_xs = XmStringCreateLocalized("Show Channels");
+    XmString hide_probe_xs = XmStringCreateLocalized("Hide Channels");
+    Dimension show_w = g_app.lcd_rt ? XmStringWidth(g_app.lcd_rt, show_probe_xs) : 110;
+    Dimension hide_w = g_app.lcd_rt ? XmStringWidth(g_app.lcd_rt, hide_probe_xs) : 110;
+    Dimension ch_btn_w = (show_w > hide_w ? show_w : hide_w) + 22;
+    XmStringFree(show_probe_xs);
+    XmStringFree(hide_probe_xs);
+
+    XmString init_ch_xs = XmStringCreateLocalized(g_app.show_channels ? "Hide Channels" : "Show Channels");
+    g_app.btn_channels = XtVaCreateManagedWidget("btnChannels", xmPushButtonWidgetClass, g_app.transport_form,
+                                                 XmNlabelString, init_ch_xs,
+                                                 XmNrecomputeSize, False,
+                                                 XmNwidth, ch_btn_w,
+                                                 XmNmarginWidth, 8,
+                                                 XmNmarginHeight, 4,
+                                                 XmNtopAttachment, XmATTACH_FORM,
+                                                 XmNtopOffset, 3,
+                                                 XmNbottomAttachment, XmATTACH_FORM,
+                                                 XmNbottomOffset, 3,
+                                                 XmNrightAttachment, XmATTACH_FORM,
+                                                 NULL);
+    XmStringFree(init_ch_xs);
+    XtAddCallback(g_app.btn_channels, XmNactivateCallback, on_btn_channels_cb, NULL);
+
+    Widget transport_rc = XtVaCreateManagedWidget("transportRc", xmRowColumnWidgetClass, g_app.transport_form,
                                                   XmNorientation, XmHORIZONTAL,
                                                   XmNpacking, XmPACK_TIGHT,
-                                                  XmNspacing, 8,
-                                                  XmNtopAttachment, XmATTACH_WIDGET,
-                                                  XmNtopWidget, g_app.seek_scale,
-                                                  XmNtopOffset, 4,
+                                                  XmNspacing, 6,
+                                                  XmNmarginHeight, 3,
+                                                  XmNmarginWidth, 0,
+                                                  XmNtopAttachment, XmATTACH_FORM,
+                                                  XmNbottomAttachment, XmATTACH_FORM,
                                                   XmNleftAttachment, XmATTACH_FORM,
-                                                  XmNleftOffset, 10,
                                                   NULL);
 
     struct { const char *name; const char *label; XtCallbackProc cb; } btns[] = {
@@ -1333,7 +1745,7 @@ int main(int argc, char **argv)
         XmString bxs = XmStringCreateLocalized((char *)btns[i].label);
         Widget b = XtVaCreateManagedWidget(btns[i].name, xmPushButtonWidgetClass, transport_rc,
                                            XmNlabelString, bxs,
-                                           XmNmarginWidth, 10,
+                                           XmNmarginWidth, 8,
                                            XmNmarginHeight, 4,
                                            NULL);
         XmStringFree(bxs);
@@ -1349,11 +1761,16 @@ int main(int argc, char **argv)
     XtAddCallback(g_app.toggle_loop, XmNvalueChangedCallback, on_loop_toggle_cb, NULL);
 
     /* Collapsible 16-Channel GM Monitor Frame */
+    g_app.chan_row_h = (int)g_app.lcd_line_h + 4;
+    if (g_app.chan_row_h < 19) g_app.chan_row_h = 19;
+    g_app.chan_live_row_h = g_app.chan_row_h;
+    g_app.chan_min_h = 16 * g_app.chan_row_h + 8;
+
     g_app.chan_frame = XtVaCreateWidget("chanFrame", xmFrameWidgetClass, g_app.main_form,
                                         XmNshadowType, XmSHADOW_IN,
                                         XmNtopAttachment, XmATTACH_WIDGET,
-                                        XmNtopWidget, transport_rc,
-                                        XmNtopOffset, 6,
+                                        XmNtopWidget, g_app.transport_form,
+                                        XmNtopOffset, 8,
                                         XmNleftAttachment, XmATTACH_FORM,
                                         XmNleftOffset, 10,
                                         XmNrightAttachment, XmATTACH_FORM,
@@ -1362,23 +1779,29 @@ int main(int argc, char **argv)
                                         XmNbottomOffset, 10,
                                         NULL);
     g_app.chan_canvas = XtVaCreateManagedWidget("chanCanvas", xmDrawingAreaWidgetClass, g_app.chan_frame,
-                                                XmNheight, CHAN_CANVAS_H,
-                                                XmNwidth, 540,
+                                                XmNresizePolicy, XmRESIZE_NONE,
+                                                XmNmarginWidth, 0,
+                                                XmNmarginHeight, 0,
+                                                XmNbackground, g_app.lcd_bg,
+                                                XmNforeground, g_app.lcd_fg,
+                                                XmNheight, (Dimension)g_app.chan_min_h,
+                                                XmNwidth, 556,
                                                 NULL);
     XtAddCallback(g_app.chan_canvas, XmNexposeCallback, on_chan_expose_cb, NULL);
+    XtAddCallback(g_app.chan_canvas, XmNresizeCallback, on_chan_expose_cb, NULL);
     XtAddCallback(g_app.chan_canvas, XmNinputCallback, on_chan_input_cb, NULL);
 
     if (g_app.show_channels) {
         XtManageChild(g_app.chan_frame);
-    } else {
-        XtVaSetValues(transport_rc, XmNbottomAttachment, XmATTACH_FORM, XmNbottomOffset, 8, NULL);
     }
 
     /* Restore CDE session if applicable */
+    bool restored_session_geom = false;
     if (session_load(g_app.toplevel, g_app.session_data)) {
         session_apply_geometry(g_app.toplevel, g_app.session_data, "x", "y", "w", "h");
+        restored_session_geom = true;
         bool sess_ch = session_data_get_int(g_app.session_data, "show_channels", g_app.show_channels ? 1 : 0) != 0;
-        if (sess_ch != g_app.show_channels) apply_channel_monitor_visibility(sess_ch);
+        if (sess_ch != g_app.show_channels) set_channel_monitor_visible(sess_ch, false);
         bool sess_loop = session_data_get_int(g_app.session_data, "loop", init_loop ? 1 : 0) != 0;
         set_loop_enabled(sess_loop);
         const char *sess_file = session_data_get(g_app.session_data, "file");
@@ -1391,6 +1814,46 @@ int main(int argc, char **argv)
     }
 
     XtRealizeWidget(g_app.toplevel);
+    {
+        Position tf_y = 0;
+        Dimension tf_h = 0;
+        XtVaGetValues(g_app.transport_form, XmNy, &tf_y, XmNheight, &tf_h, NULL);
+        int comp = (int)tf_y + (int)tf_h + 10;
+        if (comp < 215) comp = 215;
+        g_app.compact_h = (Dimension)comp;
+        g_app.expanded_h = (Dimension)(comp + g_app.chan_min_h + 18);
+
+        XtVaSetValues(g_app.toplevel,
+                      XmNminWidth, 540,
+                      XmNminHeight, (int)g_app.compact_h,
+                      NULL);
+
+        if (!restored_session_geom) {
+            Dimension init_w = 580;
+            Dimension init_h = g_app.show_channels ? g_app.expanded_h : g_app.compact_h;
+            g_app.ignore_configure_until_ms = monotonic_ms() + 350ULL;
+            XtVaSetValues(g_app.toplevel,
+                          XmNallowShellResize, True,
+                          XmNwidth, init_w,
+                          XmNheight, init_h,
+                          NULL);
+            XResizeWindow(dpy, XtWindow(g_app.toplevel), (unsigned int)init_w, (unsigned int)init_h);
+            XtVaSetValues(g_app.toplevel, XmNallowShellResize, False, NULL);
+        }
+    }
+    {
+        XSetWindowAttributes swa;
+        swa.bit_gravity = NorthWestGravity;
+        swa.background_pixmap = None;
+        if (g_app.lcd_canvas && XtIsRealized(g_app.lcd_canvas)) {
+            XChangeWindowAttributes(dpy, XtWindow(g_app.lcd_canvas),
+                                    CWBitGravity | CWBackPixmap, &swa);
+        }
+        if (g_app.chan_canvas && XtIsRealized(g_app.chan_canvas)) {
+            XChangeWindowAttributes(dpy, XtWindow(g_app.chan_canvas),
+                                    CWBitGravity | CWBackPixmap, &swa);
+        }
+    }
     {
         int idle_w = 48, idle_h = 48;
         query_wm_icon_size(dpy, &idle_w, &idle_h);

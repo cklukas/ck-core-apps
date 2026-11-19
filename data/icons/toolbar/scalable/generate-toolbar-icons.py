@@ -3,17 +3,28 @@
 
 The 16 grid renders 16x16 and 32x32, the 24 grid renders 24x24 and 48x48,
 so every stem sits on whole pixels at all four sizes.
-Usage: gen.py <outdir>
+Needs rsvg-convert and Pillow.\nUsage: generate-toolbar-icons.py <outdir>
 """
 import math, os, subprocess, sys
 
-O = "#1e242b"       # keyline
-TEAL = "#4a8fa8"; TEAL_L = "#9fcbd9"; GLASS = "#d6ecf2"
-PARCH = "#f2ede4"; WHITE = "#ffffff"; PAPER_SH = "#cfc8bb"
-AMBER = "#d99b38"; AMBER_L = "#f0c878"; AMBER_D = "#b87f2a"
-CORAL = "#c9564b"; STOP = "#c94a42"; CORAL_L = "#e58a80"
-SLATE = "#5c6a79"; SLATE_L = "#a9b3bd"; STEEL = "#c9d1d9"
-BLUE = "#56789a"; GREEN = "#7fb77a"; GREEN_D = "#5f9368"; CASE = "#d8d2c6"
+# The CDE icon palette (the 16 static colors of the stock .pm icons and of
+# dticon): iconColor1-8 and iconGray1-8. Every opaque pixel of every icon is
+# exactly one of these, and every pixel is either opaque or fully transparent,
+# so the set matches the stock desktop icons and survives reduced color depths.
+BLACK = "#000000"; WHITE = "#ffffff"; RED = "#ff0000"; GREEN = "#00ff00"
+BLUE = "#0000ff"; YELLOW = "#ffff00"; CYAN = "#00ffff"; MAGENTA = "#ff00ff"
+GRAY1 = "#dedede"; GRAY2 = "#bdbdbd"; GRAY3 = "#adadad"; GRAY4 = "#949494"
+GRAY5 = "#737373"; GRAY6 = "#636363"; GRAY7 = "#424242"; GRAY8 = "#212121"
+PALETTE = [BLACK, WHITE, RED, GREEN, BLUE, YELLOW, CYAN, MAGENTA,
+           GRAY1, GRAY2, GRAY3, GRAY4, GRAY5, GRAY6, GRAY7, GRAY8]
+
+O = BLACK           # keyline
+TEAL = CYAN; TEAL_L = WHITE; SKY = CYAN; GLASS = GRAY1
+PARCH = WHITE; PAPER_SH = GRAY3
+AMBER = YELLOW; AMBER_L = YELLOW; AMBER_D = YELLOW
+CORAL = RED; STOP = RED; CORAL_L = WHITE
+SLATE = GRAY6; SLATE_L = GRAY4; STEEL = GRAY2
+GREEN_D = GREEN; CASE = GRAY1
 
 
 def f(v):
@@ -105,7 +116,7 @@ def document_open(G):
                 R(5, 3, 15, 14, WHITE),
                 B(7, 5, 7, 1, SLATE_L), B(7, 7, 7, 1, SLATE_L),
                 P([(2, 19), (5, 10), (21, 10), (18, 19)], AMBER_L, join="round"),
-                hl([(6, 11), (19, 11)], "#fbe3ae")]
+                hl([(6, 11), (19, 11)], WHITE)]
     return [P([(1, 13), (1, 4), (2, 3), (5, 3), (6, 4), (12, 4), (12, 13)], AMBER_D),
             R(3, 2, 10, 9, WHITE),
             B(5, 4, 4, 1, SLATE_L),
@@ -115,7 +126,7 @@ def document_open(G):
 def document_save(G):
     if G == 24:
         return [P([(2, 2), (19, 2), (21, 4), (21, 21), (2, 21)], BLUE),
-                hl([(3, 20), (3, 3), (6, 3)], "#86a3c0"),
+                hl([(3, 20), (3, 3), (6, 3)], CYAN),
                 R(7, 2, 16, 8, STEEL), B(13, 4, 2, 3, SLATE),
                 R(5, 12, 18, 21, WHITE),
                 B(7, 14, 10, 1, SLATE_L), B(7, 16, 10, 1, SLATE_L), B(7, 18, 6, 1, SLATE_L)]
@@ -131,8 +142,8 @@ def document_print(G):
                 B(9, 4, 6, 1, SLATE_L), B(9, 6, 6, 1, SLATE_L),
                 R(4, 16, 19, 20, SLATE_L),
                 R(2, 9, 21, 17, CASE),
-                hl([(3, 16), (3, 10), (20, 10)], "#f4f0e8"),
-                B(5, 12, 11, 1, O), B(5, 13, 11, 1, "#8c867a"),
+                hl([(3, 16), (3, 10), (20, 10)], WHITE),
+                B(5, 12, 11, 1, O), B(5, 13, 11, 1, GRAY5),
                 B(18, 12, 2, 2, GREEN_D)]
     return [R(4, 1, 11, 7, WHITE),
             B(6, 3, 4, 1, SLATE_L),
@@ -158,13 +169,12 @@ def go_home(G):
         return [R(15, 3, 17, 9, CORAL),
                 R(4, 11, 19, 21, PARCH),
                 P([(2, 11), (11.5, 2), (21, 11)], CORAL, join="round"),
-                hl([(4.6, 10), (11.5, 3.4)], CORAL_L),
-                R(10, 14, 13, 21, TEAL),
-                R(15, 14, 17, 16, TEAL_L)]
+                                R(10, 14, 13, 21, BLUE),
+                R(15, 14, 17, 16, SKY)]
     return [R(10, 2, 12, 5, CORAL),
             R(3, 7, 12, 14, PARCH),
             P([(1, 7), (7.5, 1), (14, 7)], CORAL, join="round"),
-            R(6, 10, 9, 14, TEAL)]
+            R(6, 10, 9, 14, BLUE)]
 
 
 def view_refresh(G):
@@ -177,8 +187,7 @@ def process_stop(G):
     x = '<path d="%s %s" fill="none" stroke="%s" stroke-width="%s" stroke-linecap="round"/>'
     if G == 24:
         return [P([(8, 2), (15, 2), (21, 8), (21, 15), (15, 21), (8, 21), (2, 15), (2, 8)], STOP),
-                hl([(3, 14.6), (3, 8.4), (8.4, 3), (14.6, 3)], CORAL_L),
-                x % (line(8.5, 8.5, 15.5, 15.5), line(15.5, 8.5, 8.5, 15.5), PARCH, "2.6")]
+                                x % (line(8.5, 8.5, 15.5, 15.5), line(15.5, 8.5, 8.5, 15.5), PARCH, "2.6")]
     return [P([(5, 1), (10, 1), (14, 5), (14, 10), (10, 14), (5, 14), (1, 10), (1, 5)], STOP),
             x % (line(5.5, 5.5, 10.5, 10.5), line(10.5, 5.5, 5.5, 10.5), PARCH, "2")]
 
@@ -192,7 +201,7 @@ def _lens(G, inner):
         elif inner == "-":
             els += [B(7, 9, 6, 2, O)]
         else:
-            els += ['<path d="M6.8 9.6 A3.4 3.4 0 0 1 9.6 6.8" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/>']
+            els += ['<path d="M6.8 9.6 A3.4 3.4 0 0 1 9.6 6.8" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round"/>']
         return els
     els = cased(line(10.5, 10.5, 13, 13), 2, AMBER)
     els += [C(6.5, 6.5, 5, GLASS)]
@@ -201,7 +210,7 @@ def _lens(G, inner):
     elif inner == "-":
         els += [B(4, 6, 5, 1, O)]
     else:
-        els += ['<path d="M4.2 6.6 A2.4 2.4 0 0 1 6.6 4.2" fill="none" stroke="#fff" stroke-width="1.2" stroke-linecap="round"/>']
+        els += ['<path d="M4.2 6.6 A2.4 2.4 0 0 1 6.6 4.2" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round"/>']
     return els
 
 
@@ -219,7 +228,7 @@ def zoom_fit_best(G):
                 P([(b, a), (b - 5, a), (b, a + 5)], TEAL, join="round"),
                 P([(a, b), (a + 5, b), (a, b - 5)], TEAL, join="round"),
                 P([(b, b), (b - 5, b), (b, b - 5)], TEAL, join="round"),
-                R(8, 8, 15, 15, PARCH), B(10, 10, 4, 4, TEAL_L)]
+                R(8, 8, 15, 15, PARCH), B(10, 10, 4, 4, SKY)]
         return els
     a, b = 1, 14
     return [P([(a, a), (a + 3, a), (a, a + 3)], TEAL, join="round"),
@@ -260,7 +269,7 @@ def zoom_fit_page(G):
         my = lambda p: [(x, 23 - y) for x, y in p]
         return [P(nw, TEAL), P(mx(nw), TEAL), P(my(nw), TEAL), P(mx(my(nw)), TEAL),
                 P([(7, 6), (13, 6), (16, 9), (16, 17), (7, 17)], WHITE),
-                P([(13, 6), (13, 9), (16, 9)], PAPER_SH, join="round"),
+                P([(13, 6), (13, 9), (16, 9)], GRAY2, join="round"),
                 B(9, 11, 6, 1, SLATE_L), B(9, 13, 6, 1, SLATE_L), B(9, 15, 4, 1, SLATE_L)]
     els = []
     for sx in (0, 1):
@@ -275,7 +284,7 @@ def zoom_fit_page(G):
 
 def object_rotate_left(G):
     if G == 24:
-        return [R(12, 12, 21, 21, PARCH), B(14, 14, 6, 6, TEAL_L)] + \
+        return [R(12, 12, 21, 21, PARCH), B(14, 14, 6, 6, SKY)] + \
             arc_arrow(14.5, 13, 8, 300, 180, 3, 3.5, 5, AMBER)
     return [R(9, 9, 14, 14, PARCH)] + arc_arrow(9.5, 8.5, 5.5, 300, 180, 2, 2.5, 3.6, AMBER)
 
@@ -286,28 +295,28 @@ def object_rotate_right(G):
 
 def transform_crop(G):
     if G == 24:
-        return [B(8, 8, 8, 8, TEAL_L),
+        return [B(8, 8, 8, 8, SKY),
                 P([(5, 2), (7, 2), (7, 16), (21, 16), (21, 18), (5, 18)], AMBER_L),
                 P([(2, 5), (18, 5), (18, 21), (16, 21), (16, 7), (2, 7)], PARCH)]
-    return [B(6, 6, 4, 4, TEAL_L),
+    return [B(6, 6, 4, 4, SKY),
             P([(3, 1), (5, 1), (5, 10), (14, 10), (14, 12), (3, 12)], AMBER_L),
             P([(1, 3), (12, 3), (12, 14), (10, 14), (10, 5), (1, 5)], PARCH)]
 
 
 def preferences_desktop_wallpaper(G):
     if G == 24:
-        return [R(9, 17, 14, 19, SLATE_L), R(6, 19, 17, 21, CASE),
-                R(2, 3, 21, 17, CASE), hl([(3, 16), (3, 4), (20, 4)], "#f4f0e8"),
-                R(4, 5, 19, 15, TEAL_L),
+        return [R(9, 17, 14, 19, GRAY4), R(6, 19, 17, 21, GRAY2),
+                R(2, 3, 21, 17, CASE), hl([(3, 16), (3, 4), (20, 4)], WHITE),
+                R(4, 5, 19, 15, SKY),
                 '<clipPath id="scr"><rect x="5" y="6" width="14" height="9"/></clipPath>',
                 '<g clip-path="url(#scr)">',
                 '<circle cx="15.5" cy="8.5" r="1.6" fill="%s"/>' % AMBER,
                 '<path d="M5 15 L9.5 9 L12.5 13 L14.5 10.5 L19 15 Z" fill="%s"/>' % GREEN_D,
-                '<path d="M9.5 9 L8 11 L9.5 10.4 L10.6 11.2 L11 11 Z" fill="#fff"/>',
+                '<path d="M9.5 9 L8 11 L9.5 10.4 L10.6 11.2 L11 11 Z" fill="#ffffff"/>',
                 "</g>"]
-    return [R(5, 11, 10, 12, SLATE_L), R(4, 12, 11, 14, CASE),
+    return [R(5, 11, 10, 12, GRAY4), R(4, 12, 11, 14, GRAY2),
             R(1, 1, 14, 11, CASE),
-            B(3, 3, 10, 7, TEAL_L),
+            B(3, 3, 10, 7, SKY),
             '<clipPath id="scr"><rect x="3" y="3" width="10" height="7"/></clipPath>',
             '<g clip-path="url(#scr)">',
             '<circle cx="10.5" cy="5" r="1.2" fill="%s"/>' % AMBER,
@@ -317,15 +326,15 @@ def preferences_desktop_wallpaper(G):
 
 def sidebar_outline(G):
     if G == 24:
-        els = [R(2, 3, 21, 20, PARCH), B(3, 4, 7, 16, TEAL_L), B(10, 4, 1, 16, O)]
+        els = [R(2, 3, 21, 20, PARCH), B(3, 4, 7, 16, GRAY2), B(10, 4, 1, 16, O)]
         for y in (6, 10, 14):
-            els += [B(4, y, 2, 2, O), B(7, y, 2, 2, TEAL)]
+            els += [B(4, y, 2, 2, O), B(7, y, 2, 2, BLUE)]
         for y in (6, 9, 12, 15):
             els += [B(13, y, 7 if y != 15 else 4, 1, SLATE_L)]
         return els
-    els = [R(1, 2, 14, 13, PARCH), B(2, 3, 4, 10, TEAL_L), B(6, 3, 1, 10, O)]
+    els = [R(1, 2, 14, 13, PARCH), B(2, 3, 4, 10, GRAY2), B(6, 3, 1, 10, O)]
     for y in (4, 7, 10):
-        els += [B(3, y, 1, 1, O), B(4, y, 2, 1, TEAL)]
+        els += [B(3, y, 1, 1, O), B(4, y, 2, 1, BLUE)]
     for y in (4, 6, 8, 10):
         els += [B(8, y, 5 if y != 10 else 3, 1, SLATE_L)]
     return els
@@ -346,7 +355,7 @@ def tab_new(G):
     if G == 24:
         return [P([(9, 3), (14, 3), (14, 9), (20, 9), (20, 14), (14, 14), (14, 20), (9, 20), (9, 14), (3, 14),
                    (3, 9), (9, 9)], GREEN),
-                hl([(10, 19), (10, 4), (13, 4)], "#b4dbb0"), hl([(4, 13), (4, 10), (8, 10)], "#b4dbb0")]
+                hl([(10, 19), (10, 4), (13, 4)], WHITE), hl([(4, 13), (4, 10), (8, 10)], WHITE)]
     return [P([(6, 2), (9, 2), (9, 6), (13, 6), (13, 9), (9, 9), (9, 13), (6, 13), (6, 9), (2, 9), (2, 6),
                (6, 6)], GREEN)]
 
@@ -383,6 +392,51 @@ def svg(name, G):
             '  <title>%s</title>\n  %s\n</svg>\n' % (G, G, G, G, name, body))
 
 
+SS = 8  # supersampling factor
+
+
+def _rgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def render(svg_path, px, png_path):
+    """Render without antialiasing: each output pixel becomes transparent or
+    exactly one palette color, with the keyline winning along slanted edges."""
+    from PIL import Image
+    import io
+    raw = subprocess.run(["rsvg-convert", "-w", str(px * SS), "-h", str(px * SS), svg_path],
+                         check=True, capture_output=True).stdout
+    big = Image.open(io.BytesIO(raw)).convert("RGBA")
+    pal = [_rgb(h) for h in PALETTE]
+    src = big.load()
+    out = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+    dst = out.load()
+    n = SS * SS
+    for y in range(px):
+        for x in range(px):
+            votes = {}
+            clear = 0
+            for sy in range(SS):
+                for sx in range(SS):
+                    r, g, b, a = src[x * SS + sx, y * SS + sy]
+                    if a < 128:
+                        clear += 1
+                        continue
+                    k = min(range(16), key=lambda i: (pal[i][0] - r) ** 2 + (pal[i][1] - g) ** 2 + (pal[i][2] - b) ** 2)
+                    votes[k] = votes.get(k, 0) + 1
+            if clear * 2 > n or not votes:
+                continue
+            if votes.get(0, 0) * 100 >= KEY_SHARE * n:
+                k = 0
+            else:
+                k = max(votes, key=votes.get)
+            dst[x, y] = pal[k] + (255,)
+    out.save(png_path)
+
+
+KEY_SHARE = 30  # percent of a pixel the keyline must cover to claim it
+
+
 def main(out):
     for G, sub in ((24, "scalable"), (16, "scalable/compact")):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
@@ -394,8 +448,7 @@ def main(out):
                 px = G * mult
                 d = os.path.join(out, "%dx%d" % (px, px))
                 os.makedirs(d, exist_ok=True)
-                subprocess.run(["rsvg-convert", "-w", str(px), "-h", str(px), "-o",
-                                os.path.join(d, name + ".png"), path], check=True)
+                render(path, px, os.path.join(d, name + ".png"))
 
 
 if __name__ == "__main__":

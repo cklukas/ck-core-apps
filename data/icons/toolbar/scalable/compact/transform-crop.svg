@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
   <title>transform-crop</title>
-  <rect x="6" y="6" width="4" height="4" fill="#9fcbd9"/>
-  <path d="M3.5 1.5 L5.5 1.5 L5.5 10.5 L14.5 10.5 L14.5 12.5 L3.5 12.5 Z" fill="#f0c878" stroke="#1e242b" stroke-width="1" stroke-linejoin="miter"/>
-  <path d="M1.5 3.5 L12.5 3.5 L12.5 14.5 L10.5 14.5 L10.5 5.5 L1.5 5.5 Z" fill="#f2ede4" stroke="#1e242b" stroke-width="1" stroke-linejoin="miter"/>
+  <rect x="6" y="6" width="4" height="4" fill="#00ffff"/>
+  <path d="M3.5 1.5 L5.5 1.5 L5.5 10.5 L14.5 10.5 L14.5 12.5 L3.5 12.5 Z" fill="#ffff00" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
+  <path d="M1.5 3.5 L12.5 3.5 L12.5 14.5 L10.5 14.5 L10.5 5.5 L1.5 5.5 Z" fill="#ffffff" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
 </svg>

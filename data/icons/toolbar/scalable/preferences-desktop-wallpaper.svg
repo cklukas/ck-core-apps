@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
   <title>preferences-desktop-wallpaper</title>
-  <path d="M9.5 17.5 L14.5 17.5 L14.5 19.5 L9.5 19.5 Z" fill="#a9b3bd" stroke="#1e242b" stroke-width="1" stroke-linejoin="miter"/>
-  <path d="M6.5 19.5 L17.5 19.5 L17.5 21.5 L6.5 21.5 Z" fill="#d8d2c6" stroke="#1e242b" stroke-width="1" stroke-linejoin="miter"/>
-  <path d="M2.5 3.5 L21.5 3.5 L21.5 17.5 L2.5 17.5 Z" fill="#d8d2c6" stroke="#1e242b" stroke-width="1" stroke-linejoin="miter"/>
-  <path d="M3.5 16.5 L3.5 4.5 L20.5 4.5" fill="none" stroke="#f4f0e8" stroke-width="1" stroke-linecap="square"/>
-  <path d="M4.5 5.5 L19.5 5.5 L19.5 15.5 L4.5 15.5 Z" fill="#9fcbd9" stroke="#1e242b" stroke-width="1" stroke-linejoin="miter"/>
+  <path d="M9.5 17.5 L14.5 17.5 L14.5 19.5 L9.5 19.5 Z" fill="#949494" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
+  <path d="M6.5 19.5 L17.5 19.5 L17.5 21.5 L6.5 21.5 Z" fill="#bdbdbd" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
+  <path d="M2.5 3.5 L21.5 3.5 L21.5 17.5 L2.5 17.5 Z" fill="#dedede" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
+  <path d="M3.5 16.5 L3.5 4.5 L20.5 4.5" fill="none" stroke="#ffffff" stroke-width="1" stroke-linecap="square"/>
+  <path d="M4.5 5.5 L19.5 5.5 L19.5 15.5 L4.5 15.5 Z" fill="#00ffff" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
   <clipPath id="scr"><rect x="5" y="6" width="14" height="9"/></clipPath>
   <g clip-path="url(#scr)">
-  <circle cx="15.5" cy="8.5" r="1.6" fill="#d99b38"/>
-  <path d="M5 15 L9.5 9 L12.5 13 L14.5 10.5 L19 15 Z" fill="#5f9368"/>
-  <path d="M9.5 9 L8 11 L9.5 10.4 L10.6 11.2 L11 11 Z" fill="#fff"/>
+  <circle cx="15.5" cy="8.5" r="1.6" fill="#ffff00"/>
+  <path d="M5 15 L9.5 9 L12.5 13 L14.5 10.5 L19 15 Z" fill="#00ff00"/>
+  <path d="M9.5 9 L8 11 L9.5 10.4 L10.6 11.2 L11 11 Z" fill="#ffffff"/>
   </g>
 </svg>

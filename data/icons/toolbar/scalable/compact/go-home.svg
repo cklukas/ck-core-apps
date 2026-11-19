@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
   <title>go-home</title>
-  <path d="M10.5 2.5 L12.5 2.5 L12.5 5.5 L10.5 5.5 Z" fill="#c9564b" stroke="#1e242b" stroke-width="1" stroke-linejoin="miter"/>
-  <path d="M3.5 7.5 L12.5 7.5 L12.5 14.5 L3.5 14.5 Z" fill="#f2ede4" stroke="#1e242b" stroke-width="1" stroke-linejoin="miter"/>
-  <path d="M1.5 7.5 L8 1.5 L14.5 7.5 Z" fill="#c9564b" stroke="#1e242b" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M6.5 10.5 L9.5 10.5 L9.5 14.5 L6.5 14.5 Z" fill="#4a8fa8" stroke="#1e242b" stroke-width="1" stroke-linejoin="miter"/>
+  <path d="M10.5 2.5 L12.5 2.5 L12.5 5.5 L10.5 5.5 Z" fill="#ff0000" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
+  <path d="M3.5 7.5 L12.5 7.5 L12.5 14.5 L3.5 14.5 Z" fill="#ffffff" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
+  <path d="M1.5 7.5 L8 1.5 L14.5 7.5 Z" fill="#ff0000" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M6.5 10.5 L9.5 10.5 L9.5 14.5 L6.5 14.5 Z" fill="#0000ff" stroke="#000000" stroke-width="1" stroke-linejoin="miter"/>
 </svg>

@@ -325,20 +325,145 @@ void prog_format_grouped(uint64_t value, const ProgSettings *settings, int base,
     out[pos] = '\0';
 }
 
-bool prog_digit_fits(const char *formula, const ProgSettings *settings, char digit)
+bool prog_digit_fits(const char *formula, size_t at, const ProgSettings *settings, char digit)
 {
     if (!formula || !valid_settings(settings)) return false;
     int d = digit_value(digit);
     if (d < 0 || d >= settings->base) return false;
-    /* the number being typed is the run of digits at the end */
     size_t len = strlen(formula);
-    size_t start = len;
+    if (at > len) at = len;
+    /* the number the digit would be part of: the digits on both sides of `at` */
+    size_t start = at, end = at;
     while (start > 0 && digit_value(formula[start - 1]) >= 0) start--;
-    uint64_t value = 0;
-    for (size_t i = start; i < len; ++i) {
-        value = value * (uint64_t)settings->base + (uint64_t)digit_value(formula[i]);
-    }
+    while (end < len && digit_value(formula[end]) >= 0) end++;
     uint64_t max = prog_wrap(~(uint64_t)0, settings->bits);
-    if (value > (max - (uint64_t)d) / (uint64_t)settings->base) return false;
+    uint64_t base = (uint64_t)settings->base;
+    uint64_t value = 0;
+    for (size_t i = start; i <= end; ++i) {
+        uint64_t next;
+        if (i == at) {
+            next = (uint64_t)d;                 /* the new digit, then the rest */
+            if (value > (max - next) / base) return false;
+            value = value * base + next;
+        }
+        if (i == end) break;
+        next = (uint64_t)digit_value(formula[i]);
+        if (value > (max - next) / base) return false;
+        value = value * base + next;
+    }
     return true;
+}
+
+/* ---- editing the text of a formula ------------------------------------- */
+
+bool prog_text_ends_with(const char *text, size_t at, const char *suffix)
+{
+    if (!text || !suffix) return false;
+    size_t n = strlen(suffix);
+    return at >= n && strncmp(text + at - n, suffix, n) == 0;
+}
+
+bool prog_text_ends_in_operator(const char *text, size_t at)
+{
+    return text && at > 0 && text[at - 1] == ' ' && !prog_text_ends_with(text, at, "NOT ");
+}
+
+/* The length of the unit that ends at `at`. */
+static size_t unit_before(const char *text, size_t at)
+{
+    if (at == 0) return 0;
+    if (prog_text_ends_with(text, at, "NOT ")) return 4;
+    if (text[at - 1] == ' ') {
+        /* blank, word, blank */
+        size_t start = at;
+        while (start > 0 && text[start - 1] == ' ') start--;
+        while (start > 0 && text[start - 1] != ' ') start--;
+        while (start > 0 && text[start - 1] == ' ') start--;
+        return at - start;
+    }
+    if (prog_text_ends_with(text, at, "ans")) return 3;
+    return 1;
+}
+
+/* The length of the unit that starts at `at`. */
+static size_t unit_after(const char *text, size_t at)
+{
+    size_t len = strlen(text);
+    if (at >= len) return 0;
+    if (strncmp(text + at, "NOT ", 4) == 0) return 4;
+    if (text[at] == ' ') {
+        size_t end = at;
+        while (end < len && text[end] == ' ') end++;
+        while (end < len && text[end] != ' ') end++;
+        while (end < len && text[end] == ' ') end++;
+        return end - at;
+    }
+    if (strncmp(text + at, "ans", 3) == 0) return 3;
+    return 1;
+}
+
+bool prog_text_insert(char *text, size_t size, size_t *cursor, const char *piece)
+{
+    if (!text || !cursor || !piece) return false;
+    size_t len = strlen(text);
+    size_t add = strlen(piece);
+    if (*cursor > len) *cursor = len;
+    if (len + add >= size) return false;
+    memmove(text + *cursor + add, text + *cursor, len - *cursor + 1);
+    memcpy(text + *cursor, piece, add);
+    *cursor += add;
+    return true;
+}
+
+bool prog_text_backspace(char *text, size_t *cursor)
+{
+    if (!text || !cursor) return false;
+    size_t n = unit_before(text, *cursor);
+    if (n == 0) return false;
+    memmove(text + *cursor - n, text + *cursor, strlen(text + *cursor) + 1);
+    *cursor -= n;
+    return true;
+}
+
+bool prog_text_delete(char *text, const size_t *cursor)
+{
+    if (!text || !cursor) return false;
+    size_t n = unit_after(text, *cursor);
+    if (n == 0) return false;
+    memmove(text + *cursor, text + *cursor + n, strlen(text + *cursor + n) + 1);
+    return true;
+}
+
+bool prog_text_left(const char *text, size_t *cursor)
+{
+    if (!text || !cursor) return false;
+    size_t n = unit_before(text, *cursor);
+    *cursor -= n;
+    return n > 0;
+}
+
+bool prog_text_right(const char *text, size_t *cursor)
+{
+    if (!text || !cursor) return false;
+    size_t n = unit_after(text, *cursor);
+    *cursor += n;
+    return n > 0;
+}
+
+void prog_text_set_cursor(const char *text, size_t *cursor, size_t pos)
+{
+    if (!text || !cursor) return;
+    size_t len = strlen(text);
+    if (pos > len) pos = len;
+    size_t at = 0;
+    while (at < pos) {
+        size_t n = unit_after(text, at);
+        if (n == 0) break;
+        if (at + n > pos) {
+            if (pos - at >= at + n - pos) at += n;
+            break;
+        }
+        at += n;
+    }
+    *cursor = at;
 }

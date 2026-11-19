@@ -40,8 +40,15 @@ static Dimension natural_window_height(const AppState *app)
 {
     Dimension menu_h = natural_height(app->menubar);
     if (menu_h == 0) menu_h = 28;
-    Dimension display_h = natural_height(app->display_frame);
-    if (display_h == 0) display_h = 58;
+    /* The display has the height it was created with; the frame around it,
+     * asked for its wish, would answer for an empty frame. */
+    Dimension display_h = 58;
+    if (app->display_label && app->display_frame) {
+        Dimension lines = 0, shadow = 0, margin = 0;
+        XtVaGetValues(app->display_label, XmNheight, &lines, NULL);
+        XtVaGetValues(app->display_frame, XmNshadowThickness, &shadow, XmNmarginHeight, &margin, NULL);
+        if (lines > 1) display_h = (Dimension)(lines + 2 * (shadow + margin));
+    }
     Dimension margin_h = 8;
     if (app->content_form) {
         XtVaGetValues(app->content_form, XmNmarginHeight, &margin_h, NULL);
@@ -52,9 +59,8 @@ static Dimension natural_window_height(const AppState *app)
         if (panel_h == 0) panel_h = 120;
         panel_h += 6;                /* its offset below the display */
     }
-    /* a digit key's own wish is the natural row height */
-    Dimension key_h = natural_height(app->btn_digits[7]);
-    if (key_h < 20) key_h = 26;
+    /* what a key wanted when it was made, before it was given a size or a face */
+    Dimension key_h = app->key_height > 12 ? app->key_height : 26;
     Dimension keypad_h = (Dimension)(ck_calc_keypad_rows(app) * (key_h + KEY_ROW_GAP));
 
     /* menu bar, 6px, then the content: margin, display, panel, 8px, keypad, margin */
@@ -68,6 +74,14 @@ void ck_calc_window_setup(AppState *app)
                   XmNmwmDecorations,   (int)MWM_DECOR_ALL,
                   XmNmwmFunctions,     (int)MWM_FUNC_ALL,
                   XmNallowShellResize, False,
+                  /* State the base size. Left out, the Motif window managers
+                   * take the first minimum size they see as the base and
+                   * never let the window go below it again, so a window
+                   * that began in a wide mode could not become narrow. */
+                  XmNbaseWidth,        0,
+                  XmNbaseHeight,       0,
+                  XmNwidthInc,         1,
+                  XmNheightInc,        1,
                   NULL);
 }
 
@@ -83,13 +97,23 @@ void ck_calc_window_fit(AppState *app, bool keep_larger)
         if (cur_w > w) w = cur_w;
         if (cur_h > h) h = cur_h;
     }
-    XtVaSetValues(app->shell,
-                  XmNminWidth,  want_w,
-                  XmNminHeight, want_h,
-                  XmNwidth,     w,
-                  XmNheight,    h,
-                  NULL);
-    if (XtIsRealized(app->shell)) {
-        XResizeWindow(XtDisplay(app->shell), XtWindow(app->shell), w, h);
+    Dimension cur_w = 0, cur_h = 0;
+    XtVaGetValues(app->shell, XmNwidth, &cur_w, XmNheight, &cur_h, NULL);
+    if (cur_w != w || cur_h != h) {
+        /* The content asks for its size first, with the old limits out of
+         * the way; a window manager grants a shell only what its size hints
+         * allow at the moment of asking. */
+        XtVaSetValues(app->shell,
+                      XmNallowShellResize, True,
+                      XmNminWidth,  1,
+                      XmNminHeight, 1,
+                      NULL);
+        XtVaSetValues(app->main_form, XmNwidth, w, XmNheight, h, NULL);
+        XtVaSetValues(app->shell, XmNwidth, w, XmNheight, h, NULL);
     }
+    XtVaSetValues(app->shell,
+                  XmNminWidth,         want_w,
+                  XmNminHeight,        want_h,
+                  XmNallowShellResize, False,
+                  NULL);
 }

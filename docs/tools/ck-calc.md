@@ -74,6 +74,7 @@ Numbers are words of 8, 16, 32 or 64 bits, read as signed (two's complement) or 
 - **Bit field:** The value's bits are shown in two rows of 32, numbered from 63 down to 0. Clicking a bit flips it. Bits beyond the word size are only hinted.
 - **Word size and sign:** The word-size key steps through 8, 16, 32 and 64 bits; the key beside it switches between signed (`Signed`) and unsigned (`Unsgnd`). A value on the display is carried over; a signed value keeps its sign when the word grows.
 - **Operators**, loosest binding first: `OR` `NOR`, `XOR` `XNOR`, `AND` `NAND`, `<<` `>>` `ROL` `ROR`, `+` `-`, `*` `/` `MOD`, then `NOT` and the sign. `>>` keeps the sign of a signed word; `/` and `MOD` follow the signedness. `ROL` and `ROR` rotate within the word.
+- **Editing:** The formula has a caret like the Scientific one: `Left`, `Right`, `Home`, `End` or a click move it, `BackSpace` and `Delete` remove what is before or after it. An operator with its blanks (` AND `), `NOT ` and `ans` are moved over and deleted as one piece. A digit can only be typed where the number it joins still fits the word.
 - **Other keys:** `00` types two zeros; `+/-` negates the value (two's complement); `ans` stands for the previous result.
 
 ## Memory and constants
@@ -115,7 +116,7 @@ Numbers are words of 8, 16, 32 or 64 bits, read as signed (two's complement) or 
 - **Backspace:** `BackSpace`, `Delete`, or `KP_Delete` (the `←` key).
 - **All Clear (`AC`):** `Escape` in every mode; in Basic mode also `A` and `C` (case-insensitive).
 - **Scientific mode:** `(`, `)`, `^` (power), `!` (factorial), letters for names, `Left`, `Right`, `Home`, `End` and `Delete` for editing.
-- **Programmer mode:** `A`–`F` are digits; `&` (AND), `|` (OR), `^` (XOR), `~` (NOT), `<` (shift left), `>` (shift right), `%` (MOD), `(`, `)`. All Clear is `Escape` here, since `A` and `C` are digits.
+- **Programmer mode:** `A`–`F` are digits; `&` (AND), `|` (OR), `^` (XOR), `~` (NOT), `<` (shift left), `>` (shift right), `%` (MOD), `(`, `)`, and `Left`, `Right`, `Home`, `End`, `Delete` for editing. All Clear is `Escape` here, since `A` and `C` are digits.
 
 > [!NOTE]
 > In Basic mode `C` alone triggers **AC** (All Clear) for classic desk-calculator typing; `Ctrl+C` copies in every mode.
@@ -131,7 +132,6 @@ ck-calc [-session <session_id>] [Xt options...]
 
 ## Current limitations
 
-- The Programmer mode edits its formula at the end only; it has no caret.
 - In **Basic** mode `%` after `+` or `-` takes the percentage of the first operand (`200 + 10 %` adds 20); in a **Scientific** formula `%` always means "divided by 100".
 - The Programmer mode has no memory of fractional values: a stored value is recalled only if it is a whole number that fits the word.
 - The key labels keep their font size when the window is enlarged.

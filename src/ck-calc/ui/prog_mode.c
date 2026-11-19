@@ -18,49 +18,43 @@ static const char *READOUT_NAMES[3] = { "HEX", "DEC", "OCT" };
 
 /* ---- the formula -------------------------------------------------------- */
 
-static size_t formula_len(const AppState *app)
+/* The formula is edited at app->prog_cursor. What may be typed there depends
+ * on what stands before it. */
+
+static bool before(const AppState *app, const char *suffix)
 {
-    return strlen(app->prog_formula);
+    return prog_text_ends_with(app->prog_formula, app->prog_cursor, suffix);
 }
 
-static bool formula_append(AppState *app, const char *text)
+static bool after_operator(const AppState *app)
 {
-    size_t len = formula_len(app);
-    size_t add = strlen(text);
-    if (len + add >= sizeof(app->prog_formula)) return false;
-    memcpy(app->prog_formula + len, text, add + 1);
-    return true;
+    return prog_text_ends_in_operator(app->prog_formula, app->prog_cursor);
 }
 
-static bool ends_with(const AppState *app, const char *suffix)
+/* A value can begin here: at the start, after an operator, an opening
+ * parenthesis, "NOT " or a sign. */
+static bool at_value_start(const AppState *app)
 {
-    size_t len = formula_len(app);
-    size_t n = strlen(suffix);
-    return len >= n && strcmp(app->prog_formula + len - n, suffix) == 0;
+    return app->prog_cursor == 0 || after_operator(app) || before(app, "(") ||
+           before(app, "NOT ") || before(app, "-");
 }
 
-/* Operators are written as words between blanks: " AND ", " + ". The
- * formula ends in one when its last character is a blank. */
-static bool ends_in_operator(const AppState *app)
+static bool insert(AppState *app, const char *text)
 {
-    size_t len = formula_len(app);
-    return len > 0 && app->prog_formula[len - 1] == ' ' && !ends_with(app, "NOT ");
+    return prog_text_insert(app->prog_formula, sizeof(app->prog_formula), &app->prog_cursor, text);
 }
 
-static void drop_last_operator(AppState *app)
+static void set_formula(AppState *app, const char *text)
 {
-    size_t len = formula_len(app);
-    while (len > 0 && app->prog_formula[len - 1] == ' ') len--;
-    while (len > 0 && app->prog_formula[len - 1] != ' ') len--;
-    while (len > 0 && app->prog_formula[len - 1] == ' ') len--;
-    app->prog_formula[len] = '\0';
+    snprintf(app->prog_formula, sizeof(app->prog_formula), "%s", text);
+    app->prog_cursor = strlen(app->prog_formula);
 }
 
 static void clear_error(AppState *app)
 {
     if (app->calc_state.error_state) {
         app->calc_state.error_state = false;
-        app->prog_formula[0] = '\0';
+        set_formula(app, "");
         app->prog_showing_result = false;
     }
 }
@@ -70,7 +64,7 @@ static void begin_value(AppState *app)
 {
     clear_error(app);
     if (app->prog_showing_result) {
-        app->prog_formula[0] = '\0';
+        set_formula(app, "");
         app->prog_showing_result = false;
     }
 }
@@ -80,10 +74,10 @@ static void begin_operator(AppState *app)
 {
     clear_error(app);
     if (app->prog_showing_result) {
-        strcpy(app->prog_formula, "ans");
+        set_formula(app, "ans");
         app->prog_showing_result = false;
     } else if (app->prog_formula[0] == '\0') {
-        strcpy(app->prog_formula, "0");
+        set_formula(app, "0");
     }
 }
 
@@ -105,7 +99,7 @@ void prog_mode_set_value(AppState *app, uint64_t value)
 {
     if (!app) return;
     app->calc_state.error_state = false;
-    app->prog_formula[0] = '\0';
+    set_formula(app, "");
     app->prog_last_result = prog_wrap(value, app->prog.bits);
     app->prog_last_formula[0] = '\0';
     app->prog_showing_result = true;
@@ -116,7 +110,7 @@ void prog_mode_reset(AppState *app)
 {
     if (!app) return;
     app->calc_state.error_state = false;
-    app->prog_formula[0] = '\0';
+    set_formula(app, "");
     app->prog_showing_result = false;
     app->prog_last_result = 0;
     app->prog_last_formula[0] = '\0';
@@ -130,16 +124,17 @@ void prog_mode_digit(AppState *app, char digit)
     if (!app) return;
     begin_value(app);
     /* a digit directly after "ans" or ")" would run into it */
-    if (ends_with(app, "ans") || ends_with(app, ")")) return;
-    if (prog_digit_fits(app->prog_formula, &app->prog, digit)) {
+    if (before(app, "ans") || before(app, ")")) return;
+    if (prog_digit_fits(app->prog_formula, app->prog_cursor, &app->prog, digit)) {
+        /* a lone 0 before the cursor is replaced rather than extended */
+        size_t at = app->prog_cursor;
+        const char *f = app->prog_formula;
+        bool lone_zero = at > 0 && f[at - 1] == '0' &&
+                         (at == 1 || f[at - 2] == ' ' || f[at - 2] == '(' || f[at - 2] == '-') &&
+                         !((f[at] >= '0' && f[at] <= '9') || (f[at] >= 'A' && f[at] <= 'F'));
+        if (lone_zero) prog_text_backspace(app->prog_formula, &app->prog_cursor);
         char text[2] = { digit, '\0' };
-        /* a lone 0 is replaced rather than extended */
-        size_t len = formula_len(app);
-        if (len > 0 && app->prog_formula[len - 1] == '0' &&
-            (len == 1 || app->prog_formula[len - 2] == ' ' || app->prog_formula[len - 2] == '(')) {
-            app->prog_formula[len - 1] = '\0';
-        }
-        formula_append(app, text);
+        insert(app, text);
     }
     prog_mode_refresh(app);
 }
@@ -151,24 +146,25 @@ void prog_mode_operator(AppState *app, const char *word)
         /* a prefix: it applies to the value that follows, or to the result */
         clear_error(app);
         if (app->prog_showing_result) {
-            strcpy(app->prog_formula, "NOT ans");
+            set_formula(app, "NOT ans");
             app->prog_showing_result = false;
-        } else if (app->prog_formula[0] == '\0' || ends_in_operator(app) ||
-                   ends_with(app, "(") || ends_with(app, "NOT ")) {
-            formula_append(app, "NOT ");
+        } else if (at_value_start(app)) {
+            insert(app, "NOT ");
         }
         prog_mode_refresh(app);
         return;
     }
     begin_operator(app);
-    if (ends_with(app, "NOT ") || ends_with(app, "(")) {
+    if (app->prog_cursor == 0 || before(app, "NOT ") || before(app, "(") || before(app, "-")) {
         prog_mode_refresh(app);      /* nothing to operate on yet */
         return;
     }
-    if (ends_in_operator(app)) drop_last_operator(app);   /* the newer operator wins */
+    if (after_operator(app)) {
+        prog_text_backspace(app->prog_formula, &app->prog_cursor);   /* the newer operator wins */
+    }
     char text[16];
     snprintf(text, sizeof(text), " %s ", word);
-    formula_append(app, text);
+    insert(app, text);
     prog_mode_refresh(app);
 }
 
@@ -176,8 +172,8 @@ void prog_mode_arith(AppState *app, char op)
 {
     if (!app) return;
     if (op == '-' && !app->prog_showing_result && !app->calc_state.error_state &&
-        (app->prog_formula[0] == '\0' || ends_in_operator(app) || ends_with(app, "("))) {
-        formula_append(app, "-");    /* a sign, not a subtraction */
+        (app->prog_cursor == 0 || after_operator(app) || before(app, "(") || before(app, "NOT "))) {
+        insert(app, "-");            /* a sign, not a subtraction */
         prog_mode_refresh(app);
         return;
     }
@@ -190,22 +186,18 @@ void prog_mode_paren(AppState *app, char paren)
     if (!app) return;
     if (paren == '(') {
         begin_value(app);
-        size_t len = formula_len(app);
-        /* an opening parenthesis starts a value: after an operator or another one */
-        if (len == 0 || ends_in_operator(app) || ends_with(app, "(") ||
-            ends_with(app, "NOT ") || ends_with(app, "-")) {
-            formula_append(app, "(");
-        }
+        if (at_value_start(app)) insert(app, "(");
     } else {
         clear_error(app);
-        if (!app->prog_showing_result && app->prog_formula[0] != '\0' &&
-            !ends_in_operator(app) && !ends_with(app, "(")) {
+        if (!app->prog_showing_result && app->prog_cursor > 0 &&
+            !after_operator(app) && !before(app, "(") && !before(app, "NOT ") && !before(app, "-")) {
+            /* only where a parenthesis is open before the cursor */
             int depth = 0;
-            for (const char *p = app->prog_formula; *p; ++p) {
-                if (*p == '(') depth++;
-                if (*p == ')') depth--;
+            for (size_t i = 0; i < app->prog_cursor; ++i) {
+                if (app->prog_formula[i] == '(') depth++;
+                if (app->prog_formula[i] == ')') depth--;
             }
-            if (depth > 0) formula_append(app, ")");
+            if (depth > 0) insert(app, ")");
         }
     }
     prog_mode_refresh(app);
@@ -218,30 +210,33 @@ void prog_mode_backspace(AppState *app)
         prog_mode_reset(app);
         return;
     }
-    size_t len = formula_len(app);
-    if (len == 0) return;
-    if (ends_with(app, "NOT ")) {
-        app->prog_formula[len - 4] = '\0';
-    } else if (app->prog_formula[len - 1] == ' ') {
-        drop_last_operator(app);
-    } else if (ends_with(app, "ans")) {
-        app->prog_formula[len - 3] = '\0';
-    } else {
-        app->prog_formula[len - 1] = '\0';
+    if (prog_text_backspace(app->prog_formula, &app->prog_cursor)) prog_mode_refresh(app);
+}
+
+void prog_mode_delete(AppState *app)
+{
+    if (!app || app->calc_state.error_state || app->prog_showing_result) return;
+    if (prog_text_delete(app->prog_formula, &app->prog_cursor)) prog_mode_refresh(app);
+}
+
+void prog_mode_move_cursor(AppState *app, int where)
+{
+    if (!app || app->calc_state.error_state || app->prog_showing_result) return;
+    switch (where) {
+        case -2: app->prog_cursor = 0; break;
+        case -1: prog_text_left(app->prog_formula, &app->prog_cursor); break;
+        case 1:  prog_text_right(app->prog_formula, &app->prog_cursor); break;
+        default: app->prog_cursor = strlen(app->prog_formula); break;
     }
     prog_mode_refresh(app);
 }
 
-static void shown_formula(const AppState *app, char *out, size_t out_size)
+void prog_mode_place_cursor(AppState *app, size_t index)
 {
-    /* the end of a formula longer than the display, where the typing is */
-    size_t len = strlen(app->prog_formula);
-    size_t room = out_size - 1;
-    if (len > room) {
-        snprintf(out, out_size, "...%s", app->prog_formula + (len - (room - 3)));
-    } else {
-        snprintf(out, out_size, "%s", app->prog_formula);
-    }
+    if (!app || app->calc_state.error_state || app->prog_showing_result) return;
+    if (app->prog_formula[0] == '\0') return;
+    prog_text_set_cursor(app->prog_formula, &app->prog_cursor, index);
+    prog_mode_refresh(app);
 }
 
 void prog_mode_equals(AppState *app)
@@ -254,15 +249,14 @@ void prog_mode_equals(AppState *app)
     if (app->prog_showing_result || app->prog_formula[0] == '\0') return;
     uint64_t value = 0;
     if (!prog_evaluate(app->prog_formula, &app->prog, &app->prog_last_result, &value)) {
-        app->prog_formula[0] = '\0';
+        set_formula(app, "");
         app->prog_showing_result = false;
         app->calc_state.error_state = true;
-        ck_calc_set_display(app, "Error");
         prog_mode_refresh(app);
         return;
     }
-    shown_formula(app, app->prog_last_formula, sizeof(app->prog_last_formula));
-    app->prog_formula[0] = '\0';
+    snprintf(app->prog_last_formula, sizeof(app->prog_last_formula), "%s", app->prog_formula);
+    set_formula(app, "");
     app->prog_last_result = value;
     app->prog_showing_result = true;
     prog_mode_refresh(app);
@@ -425,21 +419,18 @@ void prog_mode_refresh(AppState *app)
 {
     if (!app || app->mode != 2) return;
 
-    char text[MAX_DISPLAY_LEN];
-    if (app->calc_state.error_state) {
-        snprintf(text, sizeof(text), "Error");
-    } else if (app->prog_showing_result) {
-        prog_format_grouped(app->prog_last_result, &app->prog, app->prog.base, text, sizeof(text));
-        if (strlen(text) + 1 >= sizeof(text)) {     /* 64 grouped bits are too long: ungrouped */
-            prog_format(app->prog_last_result, &app->prog, app->prog.base, text, sizeof(text));
-        }
-    } else if (app->prog_formula[0]) {
-        shown_formula(app, text, sizeof(text));
-    } else {
-        snprintf(text, sizeof(text), "0");
-    }
     bool error = app->calc_state.error_state;
-    ck_calc_set_display(app, text);
+    if (error) {
+        ck_calc_set_display(app, "Error");
+    } else if (app->prog_showing_result) {
+        char text[96];
+        prog_format_grouped(app->prog_last_result, &app->prog, app->prog.base, text, sizeof(text));
+        ck_calc_set_display(app, text);
+    } else if (app->prog_formula[0]) {
+        ck_calc_set_display_formula(app, app->prog_formula, app->prog_cursor);
+    } else {
+        ck_calc_set_display(app, "0");
+    }
     app->calc_state.error_state = error;
 
     uint64_t value = 0;

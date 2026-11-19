@@ -26,6 +26,9 @@ void prog_mode_refresh(AppState *app);
 void prog_mode_digit(AppState *app, char digit);
 void prog_mode_arith(AppState *app, char op);
 void prog_mode_backspace(AppState *app);
+void prog_mode_delete(AppState *app);                    /* what follows the caret */
+void prog_mode_move_cursor(AppState *app, int where);    /* -2 start, -1 left, 1 right, 2 end */
+void prog_mode_place_cursor(AppState *app, size_t index); /* at the character position nearest `index` */
 void prog_mode_equals(AppState *app);
 void prog_mode_negate(AppState *app);
 

@@ -34,6 +34,7 @@ typedef struct AppState {
     Widget       display_label;   /* the drawn display: indicators, info and value */
     Widget       display_menu;
     Widget       keypad;
+    Dimension    key_height;      /* the natural height of a number key */
     SessionData *session_data;
 
     char         exec_path[PATH_MAX];
@@ -113,6 +114,7 @@ typedef struct AppState {
     /* Programmer mode */
     ProgSettings prog;
     char         prog_formula[256];
+    size_t       prog_cursor;         /* where typing goes in it */
     bool         prog_showing_result;
     uint64_t     prog_last_result;
     char         prog_last_formula[MAX_DISPLAY_LEN];

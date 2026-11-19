@@ -49,7 +49,7 @@ static Widget create_key_button(Widget parent, const char *name, const char *lab
                                 int row, int col, int total_cols,
                                 XtCallbackProc cb, XtPointer data)
 {
-    Arg args[16];
+    Arg args[20];
     int n = 0;
     XtSetArg(args[n], XmNleftAttachment,   XmATTACH_POSITION); n++;
     XtSetArg(args[n], XmNleftPosition,     col * GRID_BASE / total_cols); n++;
@@ -63,11 +63,13 @@ static Widget create_key_button(Widget parent, const char *name, const char *lab
     XtSetArg(args[n], XmNrightOffset,      4); n++;
     XtSetArg(args[n], XmNtopOffset,        3); n++;
     XtSetArg(args[n], XmNbottomOffset,     3); n++;
-    XtSetArg(args[n], XmNrecomputeSize,    False); n++;
-    Widget btn = XmCreatePushButton(parent, (char *)name, args, n);
+    /* The label is given at creation, so that the key works out its natural
+     * size from it once; after that the grid decides its size. */
     XmString xms = XmStringCreateLocalized((char *)label);
-    XtVaSetValues(btn, XmNlabelString, xms, NULL);
+    XtSetArg(args[n], XmNlabelString,      xms); n++;
+    Widget btn = XmCreatePushButton(parent, (char *)name, args, n);
     XmStringFree(xms);
+    XtVaSetValues(btn, XmNrecomputeSize, False, NULL);
     XtManageChild(btn);
     if (cb) XtAddCallback(btn, XmNactivateCallback, cb, data);
     return btn;
@@ -329,6 +331,19 @@ void ck_calc_rebuild_keypad(AppState *app)
                                                r0 + digit_rows[d], c0 + digit_cols[d], cols,
                                                ck_calc_cb_digit, (XtPointer)(uintptr_t)('0' + d));
         ADD_KEY(app->btn_digits[d], digit_labels[d]);
+    }
+    if (app->key_height == 0) {
+        /* The natural row height is what a key asks for as a line of text
+         * with its margins. It is taken once, from the first keypad: the
+         * font does not change while the program runs, and a key asked
+         * later, in a window already on the screen, answers with the size
+         * the grid has given it instead. */
+        XtWidgetGeometry preferred;
+        memset(&preferred, 0, sizeof(preferred));
+        XtQueryGeometry(app->btn_digits[7], NULL, &preferred);
+        if ((preferred.request_mode & CWHeight) && preferred.height > 12) {
+            app->key_height = preferred.height;
+        }
     }
     app->btn_back = create_key_button(keypad, "backBtn", "Bksp", r0 + 0, c0 + 0, cols, ck_calc_cb_backspace, NULL);
     app->btn_ac = create_key_button(keypad, "acBtn", "AC", r0 + 0, c0 + 1, cols, ck_calc_cb_clear, NULL);

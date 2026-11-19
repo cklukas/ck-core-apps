@@ -2,6 +2,20 @@
 
 ## 2026-11-19
 
+- `ck-calc`: a caret in Programmer mode, and fixes found by testing every
+  menu under the Motif and CDE window managers (`src/ck-calc/`,
+  `tests/ck_calc_test.c`, `docs/tools/ck-calc.md`):
+  - Programmer formulas are edited at a caret (`Left`, `Right`, `Home`,
+    `End`, `Delete`, a click); operators, `NOT ` and `ans` move as one piece.
+  - A click on a menu title keeps the menu open. The focus handler pulled
+    the keyboard focus back while a menu held it, which closed the menu as
+    soon as the button was released.
+  - **View → Notation** and **View → Digits** take effect; their items
+    could not find the application state.
+  - Switching modes or showing the history gives the window its new size
+    under a window manager. The window now states its base size, without
+    which the Motif window managers never let it become narrower than it
+    first was, and it measures its display and keys reliably.
 - Make `ck-calc` formulas editable and its display mathematical
   (`src/ck-calc/`, `tests/ck_calc_test.c`, `docs/tools/ck-calc.md`):
   - The display is drawn by the calculator itself (`ui/display_canvas.c`):

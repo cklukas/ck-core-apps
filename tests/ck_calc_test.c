@@ -743,17 +743,79 @@ static void test_programmer_text(void)
     CHECK(prog_wrap(UINT64_MAX, 64) == UINT64_MAX);
 
     /* typing: only digits of the base, and only while the number fits the word */
-    CHECK(prog_digit_fits("", &u16, 'F'));
-    CHECK(prog_digit_fits("FFF", &u16, 'F'));
-    CHECK(!prog_digit_fits("FFFF", &u16, '0'));
-    CHECK(prog_digit_fits("FFFF + FFF", &u16, 'F'));
-    CHECK(!prog_digit_fits("1", &s8, 'A'));
-    CHECK(prog_digit_fits("25", &s8, '5'));
-    CHECK(!prog_digit_fits("25", &s8, '6'));
-    CHECK(!prog_digit_fits("FFFFFFFFFFFFFFFF", &u64, 'F'));
-    CHECK(prog_digit_fits("FFFFFFFFFFFFFFF", &u64, 'F'));
+    CHECK(prog_digit_fits("", 0, &u16, 'F'));
+    CHECK(prog_digit_fits("FFF", 3, &u16, 'F'));
+    CHECK(!prog_digit_fits("FFFF", 4, &u16, '0'));
+    CHECK(prog_digit_fits("FFFF + FFF", 10, &u16, 'F'));
+    CHECK(!prog_digit_fits("1", 1, &s8, 'A'));
+    CHECK(prog_digit_fits("25", 2, &s8, '5'));
+    CHECK(!prog_digit_fits("25", 2, &s8, '6'));
+    CHECK(!prog_digit_fits("FFFFFFFFFFFFFFFF", 16, &u64, 'F'));
+    CHECK(prog_digit_fits("FFFFFFFFFFFFFFF", 15, &u64, 'F'));
+    /* in the middle of a number the whole number counts */
+    CHECK(prog_digit_fits("FFF + 1", 0, &u16, '1'));
+    CHECK(!prog_digit_fits("FFFF + 1", 2, &u16, '1'));
+    CHECK(prog_digit_fits("FFFF + 1", 7, &u16, '1'));
+    CHECK(!prog_digit_fits("55", 0, &s8, '3'));        /* 355 does not fit 8 bits */
+    CHECK(prog_digit_fits("55", 0, &s8, '2'));         /* 255 does */
     ProgSettings bad = { 12, false, 10 };
     CHECK(!prog_evaluate("1", &bad, NULL, &value));
+}
+
+static void test_programmer_editing(void)
+{
+    char text[32] = "";
+    size_t cursor = 0;
+
+    CHECK(prog_text_insert(text, sizeof(text), &cursor, "FF"));
+    CHECK(prog_text_insert(text, sizeof(text), &cursor, " AND "));
+    CHECK(prog_text_insert(text, sizeof(text), &cursor, "0F"));
+    CHECK(strcmp(text, "FF AND 0F") == 0 && cursor == 9);
+    CHECK(prog_text_ends_with(text, cursor, "0F") && !prog_text_ends_in_operator(text, cursor));
+    CHECK(prog_text_ends_in_operator(text, 7));
+    CHECK(!prog_text_ends_in_operator("NOT ", 4));
+
+    /* an operator with its blanks is one unit */
+    CHECK(prog_text_left(text, &cursor) && cursor == 8);
+    CHECK(prog_text_left(text, &cursor) && cursor == 7);
+    CHECK(prog_text_left(text, &cursor) && cursor == 2);     /* over " AND " */
+    CHECK(prog_text_right(text, &cursor) && cursor == 7);
+    CHECK(prog_text_left(text, &cursor) && cursor == 2);
+    CHECK(prog_text_insert(text, sizeof(text), &cursor, "0"));
+    CHECK(strcmp(text, "FF0 AND 0F") == 0 && cursor == 3);
+    CHECK(prog_text_delete(text, &cursor));                  /* removes " AND " */
+    CHECK(strcmp(text, "FF00F") == 0 && cursor == 3);
+    CHECK(prog_text_backspace(text, &cursor));
+    CHECK(strcmp(text, "FF0F") == 0 && cursor == 2);
+
+    /* "NOT " and "ans" are units too */
+    strcpy(text, "NOT ans << 2");
+    cursor = strlen(text);
+    CHECK(prog_text_left(text, &cursor) && cursor == 11);
+    CHECK(prog_text_left(text, &cursor) && cursor == 7);     /* over " << " */
+    CHECK(prog_text_left(text, &cursor) && cursor == 4);     /* over "ans" */
+    CHECK(prog_text_left(text, &cursor) && cursor == 0);     /* over "NOT " */
+    CHECK(!prog_text_left(text, &cursor) && !prog_text_backspace(text, &cursor));
+    CHECK(prog_text_delete(text, &cursor));
+    CHECK(strcmp(text, "ans << 2") == 0);
+    CHECK(prog_text_delete(text, &cursor));
+    CHECK(strcmp(text, " << 2") == 0);
+    cursor = strlen(text);
+    CHECK(!prog_text_right(text, &cursor) && !prog_text_delete(text, &cursor));
+
+    /* a position from outside snaps to the nearest unit boundary */
+    strcpy(text, "FF AND 0F");
+    prog_text_set_cursor(text, &cursor, 3);  CHECK(cursor == 2);
+    prog_text_set_cursor(text, &cursor, 6);  CHECK(cursor == 7);
+    prog_text_set_cursor(text, &cursor, 99); CHECK(cursor == 9);
+    prog_text_set_cursor(text, &cursor, 1);  CHECK(cursor == 1);
+
+    /* inserting never overflows */
+    char small[6] = "1234";
+    cursor = 2;
+    CHECK(prog_text_insert(small, sizeof(small), &cursor, "5"));
+    CHECK(!prog_text_insert(small, sizeof(small), &cursor, "6"));
+    CHECK(strcmp(small, "12534") == 0 && cursor == 3);
 }
 
 /* ---- History ----------------------------------------------------------- */
@@ -831,6 +893,7 @@ int main(void)
     test_programmer_logic();
     test_programmer_shifts();
     test_programmer_text();
+    test_programmer_editing();
     test_history();
 
     if (failures) {

@@ -357,7 +357,13 @@ void ck_calc_insert_name(AppState *app, const char *name)
 void ck_calc_display_clicked(AppState *app, int index)
 {
     /* a click into a formula being typed puts the cursor there */
-    if (!app || app->mode != 1 || index < 0) return;
+    if (!app || index < 0) return;
+    if (app->mode == 2) {
+        prog_mode_place_cursor(app, (size_t)index);
+        ck_calc_ensure_keyboard_focus(app);
+        return;
+    }
+    if (app->mode != 1) return;
     if (app->calc_state.error_state || app->formula_showing_result) return;
     if (formula_is_empty(&app->formula_ctx)) return;
     formula_set_cursor(&app->formula_ctx, (size_t)index);
@@ -1015,6 +1021,11 @@ static void key_press_handler(Widget w, XtPointer client_data, XEvent *event, Bo
             case XK_parenleft:   prog_mode_paren(app, '('); return;
             case XK_parenright:  prog_mode_paren(app, ')'); return;
             case XK_exclam:      return;
+            case XK_Left:        prog_mode_move_cursor(app, -1); return;
+            case XK_Right:       prog_mode_move_cursor(app, 1); return;
+            case XK_Home:        prog_mode_move_cursor(app, -2); return;
+            case XK_End:         prog_mode_move_cursor(app, 2); return;
+            case XK_Delete:      prog_mode_delete(app); return;
             default: break;
         }
         if (word) {
@@ -1099,7 +1110,10 @@ static void focus_handler(Widget w, XtPointer client_data, XEvent *event, Boolea
     (void)client_data;
     (void)cont;
     if (!event) return;
-    if (event->type == FocusIn) {
+    /* Only when the window itself gains the focus. A menu that is posted
+     * takes the keyboard with a grab; answering that by pulling the focus
+     * back would take the menu down again as soon as the button is let go. */
+    if (event->type == FocusIn && event->xfocus.mode == NotifyNormal) {
         ck_calc_ensure_keyboard_focus(g_app);
     }
 }
@@ -1271,9 +1285,10 @@ static void build_ui(AppState *app)
     XtAddCallback(thousand_toggle, XmNvalueChangedCallback, menu_handlers_cb_toggle_thousands, (XtPointer)app);
 
     /* How results are written, and with how many digits. */
-    Arg radio_args[1];
+    Arg radio_args[2];
     XtSetArg(radio_args[0], XmNradioBehavior, True);
-    Widget notation_pane = XmCreatePulldownMenu(view_pane, "notationMenu", radio_args, 1);
+    XtSetArg(radio_args[1], XmNuserData, (XtPointer)app);   /* for the items' callbacks */
+    Widget notation_pane = XmCreatePulldownMenu(view_pane, "notationMenu", radio_args, 2);
     XtVaCreateManagedWidget(
         "notationCascade",
         xmCascadeButtonWidgetClass, view_pane,
@@ -1294,7 +1309,7 @@ static void build_ui(AppState *app)
         );
         XtAddCallback(item, XmNvalueChangedCallback, menu_handlers_cb_notation, (XtPointer)(intptr_t)i);
     }
-    Widget digits_pane = XmCreatePulldownMenu(view_pane, "digitsMenu", radio_args, 1);
+    Widget digits_pane = XmCreatePulldownMenu(view_pane, "digitsMenu", radio_args, 2);
     XtVaCreateManagedWidget(
         "digitsCascade",
         xmCascadeButtonWidgetClass, view_pane,
@@ -1482,7 +1497,6 @@ int main(int argc, char *argv[])
                                   XmNkeyboardFocusPolicy, XmEXPLICIT,
                                   NULL);
 
-    XtVaSetValues(app.shell, XmNuserData, (XtPointer)&app, NULL);
     DtInitialize(XtDisplay(app.shell), app.shell, "CkCalc", "CkCalc");
     Display *dpy = XtDisplay(app.shell);
     Colormap cmap = DefaultColormapOfScreen(XtScreen(app.shell));

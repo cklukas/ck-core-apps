@@ -147,14 +147,12 @@ void menu_handlers_refresh_display(AppState *app)
     }
 }
 
-/* The application state; the menu items of the notation and digit lists
- * carry their value, not the state, as client data. */
-static AppState *state_of(Widget w)
+/* The items of the notation and digit lists carry their value as client
+ * data; the application state is the user data of the menu pane they are in. */
+static AppState *state_of(Widget item)
 {
     AppState *app = NULL;
-    Widget shell = w;
-    while (shell && !XtIsApplicationShell(shell)) shell = XtParent(shell);
-    if (shell) XtVaGetValues(shell, XmNuserData, &app, NULL);
+    XtVaGetValues(XtParent(item), XmNuserData, &app, NULL);
     return app;
 }
 

@@ -42,8 +42,29 @@ void prog_format(uint64_t value, const ProgSettings *settings, int base,
 void prog_format_grouped(uint64_t value, const ProgSettings *settings, int base,
                          char *out, size_t out_size);
 
-/* Whether one more digit may be typed: `digit` is valid in the base and the
- * number at the end of `formula` would still fit the word with it. */
-bool prog_digit_fits(const char *formula, const ProgSettings *settings, char digit);
+/* Whether one more digit may be typed at position `at` of the formula:
+ * `digit` is valid in the base, and the number it would join or extend
+ * there still fits the word. */
+bool prog_digit_fits(const char *formula, size_t at, const ProgSettings *settings, char digit);
+
+/* Editing the text of a formula at a cursor. The formula is written with
+ * operators as words between blanks ("FF AND 0F", "1 << 4"), "NOT " as a
+ * prefix and "ans" for the previous result. The cursor moves, and keys
+ * delete, by units: a digit or parenthesis, or one of those as a whole.
+ * `text` has room for `size` characters including the terminator; `cursor`
+ * is a position 0..strlen(text) between two units. */
+bool prog_text_insert(char *text, size_t size, size_t *cursor, const char *piece);
+bool prog_text_backspace(char *text, size_t *cursor);      /* the unit before the cursor */
+bool prog_text_delete(char *text, const size_t *cursor);   /* the unit after it */
+bool prog_text_left(const char *text, size_t *cursor);
+bool prog_text_right(const char *text, size_t *cursor);
+void prog_text_set_cursor(const char *text, size_t *cursor, size_t pos);   /* nearest unit boundary */
+
+/* Whether the text before `at` ends with `suffix`. */
+bool prog_text_ends_with(const char *text, size_t at, const char *suffix);
+
+/* Whether the text before `at` ends with a binary operator: a word between
+ * blanks, as opposed to the prefix "NOT ". */
+bool prog_text_ends_in_operator(const char *text, size_t at);
 
 #endif /* CK_CALC_PROG_EVAL_H */

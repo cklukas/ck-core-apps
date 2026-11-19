@@ -2,6 +2,10 @@
 
 ## 2026-11-19
 
+- Add the icons of the sound control panel and the MIDI player
+  (`src/ck-sound/icons/ck-sound.{m,l}.pm`, `src/ck-midi/icons/ck-midi.{m,l}.pm`)
+  and the generator that draws them and their CDE counterparts
+  (`data/icons/generate-midi-sound-icons.py`).
 - `ck-calc`: a caret in Programmer mode, and fixes found by testing every
   menu under the Motif and CDE window managers (`src/ck-calc/`,
   `tests/ck_calc_test.c`, `docs/tools/ck-calc.md`):

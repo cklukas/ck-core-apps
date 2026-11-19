@@ -38,9 +38,11 @@
     MIDI output routing, General MIDI SoundFont (`.sf2` / `.sf3`) selection,
     SHA-256-verified HTTPS catalog downloads (`TimGM6mb.sf2`,
     `FluidR3Mono_GM.sf3`, `MuseScore_General.sf3`, `FluidR3_GM.sf2`,
-    `OPL-3_FM_128M.sf2`), custom SoundFont import, Reverb/Chorus/Gain controls,
-    built-in **Test MIDI** progression, opt-in `"CK Core Synth"` virtual MIDI
-    port daemon toggle, and master ALSA audio controls.
+    `OPL-3_FM_128M.sf2`) with a widened, flicker-free double-buffered
+    `XmStringDraw` + sunken 3D progress dialog, custom SoundFont import,
+    Reverb/Chorus/Gain controls, built-in **Test MIDI** progression, opt-in
+    `"CK Core Synth"` virtual MIDI port daemon toggle, and master ALSA audio
+    controls.
   - **`ck-midi` General MIDI Player:** Single-instance (`_CK_MIDI_SINGLETON`)
     player with compact default layout enforced as the `WM_NORMAL_HINTS` minimum
     window height, **Show Channels** / **Hide Channels** transport toggle

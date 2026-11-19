@@ -14,6 +14,7 @@
 #include <X11/Xlib.h>
 #include <Xm/CascadeB.h>
 #include <Xm/DialogS.h>
+#include <Xm/DrawingA.h>
 #include <Xm/FileSB.h>
 #include <Xm/Form.h>
 #include <Xm/Frame.h>
@@ -38,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../shared/about_dialog.h"
@@ -84,10 +86,25 @@ typedef struct {
     Widget scale_master_vol;
     Widget toggle_master_mute;
 
-    /* Download modal state */
+    /* Download modal state (double-buffered flicker-free status readout) */
     Widget dl_dialog;
-    Widget dl_label;
-    Widget dl_scale;
+    Widget dl_canvas;
+    Pixmap dl_backbuf;
+    Dimension dl_buf_w;
+    Dimension dl_buf_h;
+    GC dl_gc;
+    XmRenderTable dl_rt;
+    Dimension dl_line_h;
+    Pixel dl_bg;
+    Pixel dl_fg;
+    Pixel dl_ts;
+    Pixel dl_bs;
+    Pixel dl_sel;
+    bool dl_win_attrs_set;
+    char dl_line1[256];
+    char dl_line2[256];
+    int last_dl_pct;
+    uint64_t last_dl_ui_ms;
     bool dl_cancel_requested;
     bool dl_in_progress;
 
@@ -404,6 +421,140 @@ static void on_sf_use_cb(Widget w, XtPointer client_data, XtPointer call_data)
 
 /* ---------- SoundFont Download Progress Dialog ---------- */
 
+static uint64_t sound_monotonic_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+    return 0;
+}
+
+static bool set_dl_lines(const char *line1, const char *line2)
+{
+    char t1[sizeof(g_app.dl_line1)];
+    char t2[sizeof(g_app.dl_line2)];
+    snprintf(t1, sizeof(t1), "%s", line1 ? line1 : "");
+    snprintf(t2, sizeof(t2), "%s", line2 ? line2 : "");
+    bool changed = false;
+    if (strcmp(g_app.dl_line1, t1) != 0) {
+        memcpy(g_app.dl_line1, t1, sizeof(t1));
+        changed = true;
+    }
+    if (strcmp(g_app.dl_line2, t2) != 0) {
+        memcpy(g_app.dl_line2, t2, sizeof(t2));
+        changed = true;
+    }
+    return changed;
+}
+
+static void draw_dl_status(void)
+{
+    if (!g_app.dl_canvas || !XtIsRealized(g_app.dl_canvas)) return;
+    Display *dpy = XtDisplay(g_app.dl_canvas);
+    Window win = XtWindow(g_app.dl_canvas);
+    int screen = DefaultScreen(dpy);
+
+    if (!g_app.dl_win_attrs_set) {
+        XSetWindowAttributes swa;
+        swa.bit_gravity = NorthWestGravity;
+        swa.background_pixmap = None;
+        XChangeWindowAttributes(dpy, win, CWBitGravity | CWBackPixmap, &swa);
+        g_app.dl_win_attrs_set = true;
+    }
+
+    Dimension w = 0, h = 0;
+    XtVaGetValues(g_app.dl_canvas, XmNwidth, &w, XmNheight, &h, NULL);
+    if (w < 60 || h < 16) return;
+
+    if (!g_app.dl_gc) {
+        g_app.dl_gc = XCreateGC(dpy, win, 0, NULL);
+    }
+
+    if (g_app.dl_backbuf == None || w > g_app.dl_buf_w || h > g_app.dl_buf_h) {
+        Dimension alloc_w = w > 1024 ? w : 1024;
+        Dimension alloc_h = h > 160 ? h : 160;
+        Pixmap next_buf = XCreatePixmap(dpy, win, alloc_w, alloc_h,
+                                        (unsigned int)DefaultDepth(dpy, screen));
+        if (g_app.dl_backbuf != None) {
+            XFreePixmap(dpy, g_app.dl_backbuf);
+        }
+        g_app.dl_backbuf = next_buf;
+        g_app.dl_buf_w = alloc_w;
+        g_app.dl_buf_h = alloc_h;
+    }
+
+    XSetForeground(dpy, g_app.dl_gc, g_app.dl_bg);
+    XFillRectangle(dpy, g_app.dl_backbuf, g_app.dl_gc, 0, 0, w, h);
+
+    XSetForeground(dpy, g_app.dl_gc, g_app.dl_fg);
+    XSetBackground(dpy, g_app.dl_gc, g_app.dl_bg);
+
+    int line_h = g_app.dl_line_h > 0 ? (int)g_app.dl_line_h : 18;
+    XRectangle clip = { 0, 0, (unsigned short)w, (unsigned short)h };
+
+    if (g_app.dl_line1[0]) {
+        XmString xs1 = XmStringCreateLocalized(g_app.dl_line1);
+        XmStringDraw(dpy, g_app.dl_backbuf, g_app.dl_rt, xs1, g_app.dl_gc,
+                     2, 2, w > 4 ? (Dimension)(w - 4) : 1,
+                     XmALIGNMENT_BEGINNING, XmSTRING_DIRECTION_L_TO_R, &clip);
+        XmStringFree(xs1);
+    }
+    if (g_app.dl_line2[0]) {
+        XmString xs2 = XmStringCreateLocalized(g_app.dl_line2);
+        XmStringDraw(dpy, g_app.dl_backbuf, g_app.dl_rt, xs2, g_app.dl_gc,
+                     2, (Position)(6 + line_h), w > 4 ? (Dimension)(w - 4) : 1,
+                     XmALIGNMENT_BEGINNING, XmSTRING_DIRECTION_L_TO_R, &clip);
+        XmStringFree(xs2);
+    }
+
+    /* Sunken 3D beveled progress bar inside the same off-screen pixmap */
+    int bar_x = 0;
+    int bar_y = 2 * line_h + 16;
+    int bar_w = (int)w;
+    int bar_h = 20;
+    if (bar_y + bar_h <= (int)h && bar_w > 12) {
+        XSetForeground(dpy, g_app.dl_gc, g_app.dl_sel);
+        XFillRectangle(dpy, g_app.dl_backbuf, g_app.dl_gc,
+                       bar_x + 2, bar_y + 2,
+                       (unsigned int)(bar_w - 4), (unsigned int)(bar_h - 4));
+
+        /* 2px sunken shadow border */
+        XSetForeground(dpy, g_app.dl_gc, g_app.dl_bs);
+        XDrawLine(dpy, g_app.dl_backbuf, g_app.dl_gc, bar_x, bar_y, bar_x + bar_w - 1, bar_y);
+        XDrawLine(dpy, g_app.dl_backbuf, g_app.dl_gc, bar_x, bar_y, bar_x, bar_y + bar_h - 1);
+        XDrawLine(dpy, g_app.dl_backbuf, g_app.dl_gc, bar_x + 1, bar_y + 1, bar_x + bar_w - 2, bar_y + 1);
+        XDrawLine(dpy, g_app.dl_backbuf, g_app.dl_gc, bar_x + 1, bar_y + 1, bar_x + 1, bar_y + bar_h - 2);
+
+        XSetForeground(dpy, g_app.dl_gc, g_app.dl_ts);
+        XDrawLine(dpy, g_app.dl_backbuf, g_app.dl_gc, bar_x, bar_y + bar_h - 1, bar_x + bar_w - 1, bar_y + bar_h - 1);
+        XDrawLine(dpy, g_app.dl_backbuf, g_app.dl_gc, bar_x + bar_w - 1, bar_y, bar_x + bar_w - 1, bar_y + bar_h - 1);
+        XDrawLine(dpy, g_app.dl_backbuf, g_app.dl_gc, bar_x + 1, bar_y + bar_h - 2, bar_x + bar_w - 2, bar_y + bar_h - 2);
+        XDrawLine(dpy, g_app.dl_backbuf, g_app.dl_gc, bar_x + bar_w - 2, bar_y + 1, bar_x + bar_w - 2, bar_y + bar_h - 2);
+
+        int pct = g_app.last_dl_pct < 0 ? 0 : (g_app.last_dl_pct > 100 ? 100 : g_app.last_dl_pct);
+        int inner_w = bar_w - 6;
+        int fill_w = (inner_w * pct) / 100;
+        if (fill_w > 0) {
+            XSetForeground(dpy, g_app.dl_gc, g_app.dl_fg);
+            XFillRectangle(dpy, g_app.dl_backbuf, g_app.dl_gc,
+                           bar_x + 3, bar_y + 3,
+                           (unsigned int)fill_w, (unsigned int)(bar_h - 6));
+        }
+    }
+
+    XCopyArea(dpy, g_app.dl_backbuf, win, g_app.dl_gc, 0, 0, w, h, 0, 0);
+    XFlush(dpy);
+}
+
+static void on_dl_expose_cb(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    draw_dl_status();
+}
+
 static void on_dl_cancel_cb(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w;
@@ -420,23 +571,42 @@ static bool download_progress_pump(void *user_data, uint64_t dl_now, uint64_t dl
         pct = (int)((dl_now * 100ULL) / dl_total);
         if (pct > 100) pct = 100;
     }
-    if (g_app.dl_scale) {
-        XmScaleSetValue(g_app.dl_scale, pct);
-    }
-    if (g_app.dl_label) {
-        char now_s[32], tot_s[32], msg[256];
-        ck_soundfont_format_size(dl_now, now_s, sizeof(now_s));
-        if (dl_total > 0) {
-            ck_soundfont_format_size(dl_total, tot_s, sizeof(tot_s));
-            snprintf(msg, sizeof(msg), "Downloading %s: %s / %s (%d%%)", sf_name, now_s, tot_s, pct);
-        } else {
-            snprintf(msg, sizeof(msg), "Downloading %s: %s", sf_name, now_s);
-        }
-        set_label_text(g_app.dl_label, msg);
+
+    bool pct_changed = (pct != g_app.last_dl_pct);
+    if (pct_changed) {
+        g_app.last_dl_pct = pct;
     }
 
-    while (XtAppPending(g_app.app_ctx)) {
-        XtAppProcessEvent(g_app.app_ctx, XtIMAll);
+    uint64_t now_ms = sound_monotonic_ms();
+    bool finished_bytes = (dl_total > 0 && dl_now >= dl_total);
+    if (pct_changed || finished_bytes || (now_ms - g_app.last_dl_ui_ms) >= 40ULL) {
+        g_app.last_dl_ui_ms = now_ms;
+
+        char l1[256], l2[256], now_s[32], tot_s[32];
+        ck_soundfont_format_size(dl_now, now_s, sizeof(now_s));
+        if (finished_bytes) {
+            snprintf(l1, sizeof(l1), "Verifying SHA-256 & installing %s...", sf_name);
+            ck_soundfont_format_size(dl_total, tot_s, sizeof(tot_s));
+            snprintf(l2, sizeof(l2), "%s / %s  (100%%)", now_s, tot_s);
+        } else if (dl_total > 0) {
+            snprintf(l1, sizeof(l1), "Downloading %s...", sf_name);
+            ck_soundfont_format_size(dl_total, tot_s, sizeof(tot_s));
+            snprintf(l2, sizeof(l2), "%s / %s  (%d%%)", now_s, tot_s, pct);
+        } else if (dl_now > 0) {
+            snprintf(l1, sizeof(l1), "Downloading %s...", sf_name);
+            snprintf(l2, sizeof(l2), "%s received", now_s);
+        } else {
+            snprintf(l1, sizeof(l1), "Connecting to mirror for %s...", sf_name);
+            snprintf(l2, sizeof(l2), "0 B  (0%%)");
+        }
+
+        if (set_dl_lines(l1, l2) || pct_changed) {
+            draw_dl_status();
+        }
+
+        while (XtAppPending(g_app.app_ctx)) {
+            XtAppProcessEvent(g_app.app_ctx, XtIMAll);
+        }
     }
     return !g_app.dl_cancel_requested;
 }
@@ -449,41 +619,60 @@ static void ensure_download_dialog(void)
 
     Widget form = XtVaCreateWidget("dlForm", xmFormWidgetClass, shell,
                                    XmNdialogStyle, XmDIALOG_FULL_APPLICATION_MODAL,
-                                   XmNmarginWidth, 14,
+                                   XmNmarginWidth, 16,
                                    XmNmarginHeight, 14,
-                                   XmNwidth, 420,
                                    NULL);
 
-    g_app.dl_label = XtVaCreateManagedWidget("dlLabel", xmLabelWidgetClass, form,
-                                             XmNtopAttachment, XmATTACH_FORM,
-                                             XmNleftAttachment, XmATTACH_FORM,
-                                             XmNrightAttachment, XmATTACH_FORM,
-                                             XmNalignment, XmALIGNMENT_BEGINNING,
-                                             NULL);
+    Widget ref_lbl = XtVaCreateWidget("dlProbeLabel", xmLabelWidgetClass, form, NULL);
+    XmRenderTable probe_rt = NULL;
+    XtVaGetValues(ref_lbl,
+                  XmNrenderTable, &probe_rt,
+                  XmNbackground, &g_app.dl_bg,
+                  XmNforeground, &g_app.dl_fg,
+                  NULL);
+    XmGetColors(XtScreen(form), DefaultColormapOfScreen(XtScreen(form)),
+                g_app.dl_bg, NULL, &g_app.dl_ts, &g_app.dl_bs, &g_app.dl_sel);
+    if (probe_rt) {
+        g_app.dl_rt = XmRenderTableCopy(probe_rt, NULL, 0);
+    }
+    XmString probe_xs = XmStringCreateLocalized("Verifying SHA-256 & installing MuseScore_General.sf3...   ");
+    g_app.dl_line_h = g_app.dl_rt ? XmStringHeight(g_app.dl_rt, probe_xs) : 18;
+    if (g_app.dl_line_h < 14) g_app.dl_line_h = 18;
+    Dimension probe_w = g_app.dl_rt ? XmStringWidth(g_app.dl_rt, probe_xs) : 520;
+    XmStringFree(probe_xs);
+    XtDestroyWidget(ref_lbl);
 
-    g_app.dl_scale = XtVaCreateManagedWidget("dlScale", xmScaleWidgetClass, form,
-                                             XmNorientation, XmHORIZONTAL,
-                                             XmNminimum, 0,
-                                             XmNmaximum, 100,
-                                             XmNvalue, 0,
-                                             XmNeditable, False,
-                                             XmNslidingMode, XmTHERMOMETER,
-                                             XmNtopAttachment, XmATTACH_WIDGET,
-                                             XmNtopWidget, g_app.dl_label,
-                                             XmNtopOffset, 10,
-                                             XmNleftAttachment, XmATTACH_FORM,
-                                             XmNrightAttachment, XmATTACH_FORM,
-                                             NULL);
+    Dimension dlg_w = probe_w + 40;
+    if (dlg_w < 560) dlg_w = 560;
+    Dimension canvas_h = (Dimension)(2 * (int)g_app.dl_line_h + 40);
+
+    XtVaSetValues(form, XmNwidth, dlg_w, NULL);
+
+    g_app.dl_canvas = XtVaCreateManagedWidget("dlCanvas", xmDrawingAreaWidgetClass, form,
+                                              XmNresizePolicy, XmRESIZE_NONE,
+                                              XmNmarginWidth, 0,
+                                              XmNmarginHeight, 0,
+                                              XmNbackground, g_app.dl_bg,
+                                              XmNforeground, g_app.dl_fg,
+                                              XmNwidth, (Dimension)(dlg_w - 32),
+                                              XmNheight, canvas_h,
+                                              XmNtopAttachment, XmATTACH_FORM,
+                                              XmNleftAttachment, XmATTACH_FORM,
+                                              XmNrightAttachment, XmATTACH_FORM,
+                                              NULL);
+    XtAddCallback(g_app.dl_canvas, XmNexposeCallback, on_dl_expose_cb, NULL);
+    XtAddCallback(g_app.dl_canvas, XmNresizeCallback, on_dl_expose_cb, NULL);
 
     XmString cancel_xs = XmStringCreateLocalized("Cancel");
     Widget btn_cancel = XtVaCreateManagedWidget("dlCancel", xmPushButtonWidgetClass, form,
                                                 XmNlabelString, cancel_xs,
                                                 XmNtopAttachment, XmATTACH_WIDGET,
-                                                XmNtopWidget, g_app.dl_scale,
+                                                XmNtopWidget, g_app.dl_canvas,
                                                 XmNtopOffset, 12,
                                                 XmNbottomAttachment, XmATTACH_FORM,
                                                 XmNrightAttachment, XmATTACH_FORM,
-                                                XmNmarginWidth, 12,
+                                                XmNmarginWidth, 14,
+                                                XmNmarginHeight, 4,
                                                 NULL);
     XmStringFree(cancel_xs);
     XtAddCallback(btn_cancel, XmNactivateCallback, on_dl_cancel_cb, NULL);
@@ -506,10 +695,19 @@ static void on_sf_download_cb(Widget w, XtPointer client_data, XtPointer call_da
     ensure_download_dialog();
     g_app.dl_cancel_requested = false;
     g_app.dl_in_progress = true;
-    XmScaleSetValue(g_app.dl_scale, 0);
-    set_label_text(g_app.dl_label, "Connecting to mirror...");
+    g_app.last_dl_pct = 0;
+    g_app.last_dl_ui_ms = 0;
+
+    char init_l1[256];
+    snprintf(init_l1, sizeof(init_l1), "Connecting to mirror for %s...", entry.filename);
+    set_dl_lines(init_l1, "0 B  (0%)");
+
     XtManageChild(g_app.dl_dialog);
-    XFlush(XtDisplay(g_app.toplevel));
+    XSync(XtDisplay(g_app.toplevel), False);
+    while (XtAppPending(g_app.app_ctx)) {
+        XtAppProcessEvent(g_app.app_ctx, XtIMAll);
+    }
+    draw_dl_status();
 
     char installed_path[1024] = {0};
     char err_msg[256] = {0};
@@ -898,6 +1096,15 @@ static void on_quit_cb(Widget w, XtPointer client_data, XtPointer call_data)
     if (g_app.alsa_mixer) {
         snd_mixer_close(g_app.alsa_mixer);
         g_app.alsa_mixer = NULL;
+    }
+    if (g_app.toplevel && XtDisplay(g_app.toplevel)) {
+        Display *dpy = XtDisplay(g_app.toplevel);
+        if (g_app.dl_backbuf != None) XFreePixmap(dpy, g_app.dl_backbuf);
+        if (g_app.dl_gc) XFreeGC(dpy, g_app.dl_gc);
+    }
+    if (g_app.dl_rt) {
+        XmRenderTableFree(g_app.dl_rt);
+        g_app.dl_rt = NULL;
     }
     session_data_free(g_app.session_data);
     curl_global_cleanup();

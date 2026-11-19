@@ -220,8 +220,8 @@ def view_refresh(G):
     # A square loop with rounded corners, open at the top right, where the
     # arrowhead points back into the gap.
     if G == 24:
-        return [bent_arrow([(19, 13.5), (19, 19), (5, 19), (5, 6.5), (20, 6.5)], 3, 3.5, 5, B_C, 4)]
-    return [bent_arrow([(13, 9), (13, 12.5), (3.5, 12.5), (3.5, 4.5), (13, 4.5)], 2, 3, 3.5, B_C, 2.5)]
+        return [bent_arrow([(19, 13), (19, 19), (5, 19), (5, 7), (20, 7)], 2, 4, 6, B_C, 5)]
+    return [bent_arrow([(12.5, 9.5), (12.5, 12.5), (3.5, 12.5), (3.5, 4.5), (13.5, 4.5)], 1, 3, 4, B_C, 3)]
 
 
 def process_stop(G):
@@ -315,12 +315,12 @@ def zoom_fit_page(G):
 
 def object_rotate_left(G):
     # A picture with an arrow that leaves its top edge, turns a quarter and
-    # points down beside it.
+    # points down beside it. The stem is slim and the head about twice as wide.
     if G == 24:
-        return [R(11, 11, 21, 21, WHITE), B(13, 13, 8, 8, C_W),
-                bent_arrow([(18, 5.5), (6, 5.5), (6, 19)], 3, 3.5, 5, Y_W, 6)]
-    return [R(8, 8, 14, 14, WHITE), B(10, 10, 4, 4, C_W),
-            bent_arrow([(12, 3.5), (4, 3.5), (4, 13.5)], 2, 2.5, 3.5, Y_W, 4)]
+        return [R(13, 11, 21, 19, WHITE), B(15, 13, 5, 5, C_W),
+                bent_arrow([(19, 5), (7, 5), (7, 19)], 2, 4, 6, Y_W, 6)]
+    return [R(9, 8, 14, 13, WHITE), B(11, 10, 2, 2, C_W),
+            bent_arrow([(12, 3.5), (4.5, 3.5), (4.5, 13.5)], 1, 3, 4, Y_W, 3.5)]
 
 
 def object_rotate_right(G):

@@ -9,6 +9,11 @@ rasterized as a hard-edged silhouette; its keyline is then the silhouette's
 own border, exactly one pixel wide (two at the doubled sizes) all the way
 round, and the rest takes the fill. Nothing is antialiased.
 
+Depth comes from three devices of the stock icons, all inside the palette:
+a raised shape gets a light inner edge at the top left and a darker one at
+the bottom right, a sunken one the reverse, and an element lying on top of
+another casts a dithered shadow one pixel down and to the right.
+
 Needs rsvg-convert and Pillow.
 Usage: generate-toolbar-icons.py <outdir>
 """
@@ -49,6 +54,23 @@ C_W = _mix(CYAN, WHITE)     # pale cyan
 
 O = BLACK  # keyline
 
+# Inner edges of a beveled fill: (light edge, dark edge). A pair is a
+# checkerboard; None leaves the fill as it is.
+BEVEL = {
+    WHITE: (None, GRAY2),
+    GRAY1: (WHITE, GRAY4),
+    GRAY2: (WHITE, GRAY5),
+    GRAY4: (GRAY1, GRAY6),
+    Y_W: (WHITE, (YELLOW, GRAY4)),
+    Y_G: ((YELLOW, WHITE), (YELLOW, GRAY6)),
+    R_G: (WHITE, (RED, GRAY6)),
+    B_C: (WHITE, BLUE),
+    B_G: (GRAY2, (BLUE, GRAY8)),
+    G_G: (WHITE, (GREEN, GRAY5)),
+    C_W: (WHITE, (CYAN, GRAY4)),
+}
+SHADOW = GRAY6
+
 
 def f(v):
     return ("%.3f" % v).rstrip("0").rstrip(".")
@@ -60,6 +82,23 @@ class El:
 
     def __init__(self, svg, mask, color, outlined):
         self.svg, self.mask, self.color, self.outlined, self.tf = svg, mask, color, outlined, None
+        self.bevel = "up" if outlined else None   # "up" raised, "down" sunken
+        self.cast = False                         # casts a shadow on what lies below
+
+
+def flat(e):
+    e.bevel = None
+    return e
+
+
+def sunken(e):
+    e.bevel = "down"
+    return e
+
+
+def cast(e):
+    e.cast = True
+    return e
 
 
 def _d(pts, close):
@@ -92,8 +131,8 @@ def F(frag, color):
 
 def C(cx, cy, r, fill):
     """Outlined disc; r is the keyline's centre radius."""
-    return El('<circle cx="%s" cy="%s" r="%s" fill="%s" stroke="%s" stroke-width="1"/>' % (f(cx), f(cy), f(r), fill, O),
-              '<circle cx="%s" cy="%s" r="%s" fill="%s"/>' % (f(cx), f(cy), f(r + .5), O), fill, True)
+    return flat(El('<circle cx="%s" cy="%s" r="%s" fill="%s" stroke="%s" stroke-width="1"/>' % (f(cx), f(cy), f(r), fill, O),
+                   '<circle cx="%s" cy="%s" r="%s" fill="%s"/>' % (f(cx), f(cy), f(r + .5), O), fill, True))
 
 
 def line(x0, y0, x1, y1):
@@ -131,12 +170,6 @@ def bent_arrow(pts, w, hw, hl, fill, r):
     return El(svg, band % (d, O, f(w + 2)) + tip % (head, O, O), fill, True)
 
 
-def hl(pts, color):
-    """Unclosed 1px line through cell centres."""
-    t = '<path d="%s" fill="none" stroke="%%s" stroke-width="1" stroke-linecap="square"/>' % _d(pts, False)
-    return El(t % color, t % O, color, False)
-
-
 def mirror_x(G, els):
     for e in els:
         e.tf = "translate(%d 0) scale(-1 1)" % G
@@ -156,11 +189,11 @@ def mirror_y(G, els):
 def document_open(G):
     if G == 24:
         return [P([(2, 19), (2, 6), (3, 5), (8, 5), (9, 7), (18, 7), (18, 19)], Y_G),
-                R(5, 3, 15, 14, WHITE),
+                cast(R(5, 3, 15, 14, WHITE)),
                 B(7, 5, 7, 1, GRAY4), B(7, 7, 7, 1, GRAY4),
                 P([(2, 19), (5, 10), (21, 10), (18, 19)], Y_W)]
     return [P([(1, 13), (1, 4), (2, 3), (5, 3), (6, 4), (12, 4), (12, 13)], Y_G),
-            R(3, 2, 10, 9, WHITE),
+            cast(R(3, 2, 10, 9, WHITE)),
             B(5, 4, 4, 1, GRAY4),
             P([(1, 13), (3, 7), (14, 7), (12, 13)], Y_W)]
 
@@ -183,7 +216,6 @@ def document_print(G):
                 B(9, 4, 6, 1, GRAY4), B(9, 6, 6, 1, GRAY4),
                 R(4, 16, 19, 20, GRAY4),
                 R(2, 9, 21, 17, GRAY1),
-                hl([(3, 16), (3, 10), (20, 10)], WHITE),
                 B(5, 12, 11, 1, O), B(5, 13, 11, 1, GRAY5),
                 B(18, 12, 2, 2, GREEN)]
     return [R(4, 1, 11, 7, WHITE),
@@ -207,12 +239,12 @@ def go_home(G):
     if G == 24:
         return [R(15, 3, 17, 9, R_G),
                 R(4, 11, 18, 20, WHITE),
-                P([(2, 11), (11, 2), (20, 11)], R_G),
+                cast(P([(2, 11), (11, 2), (20, 11)], R_G)),
                 R(10, 14, 12, 20, B_G),
                 R(14, 14, 16, 16, C_W)]
     return [R(9, 2, 11, 5, R_G),
             R(3, 7, 11, 13, WHITE),
-            P([(1, 7), (7, 1), (13, 7)], R_G),
+            cast(P([(1, 7), (7, 1), (13, 7)], R_G)),
             R(6, 10, 8, 13, B_G)]
 
 
@@ -228,9 +260,9 @@ def process_stop(G):
     x = '<path d="%s %s" fill="none" stroke="%%s" stroke-width="%s" stroke-linecap="round"/>'
     if G == 24:
         return [P([(8, 2), (15, 2), (21, 8), (21, 15), (15, 21), (8, 21), (2, 15), (2, 8)], R_G),
-                F(x % (line(8.5, 8.5, 15.5, 15.5), line(15.5, 8.5, 8.5, 15.5), "2.6"), WHITE)]
+                cast(F(x % (line(8.5, 8.5, 15.5, 15.5), line(15.5, 8.5, 8.5, 15.5), "2.6"), WHITE))]
     return [P([(5, 1), (10, 1), (14, 5), (14, 10), (10, 14), (5, 14), (1, 10), (1, 5)], R_G),
-            F(x % (line(5.5, 5.5, 10.5, 10.5), line(10.5, 5.5, 5.5, 10.5), "2"), WHITE)]
+            cast(F(x % (line(5.5, 5.5, 10.5, 10.5), line(10.5, 5.5, 5.5, 10.5), "2"), WHITE))]
 
 
 def _lens(G, inner):
@@ -265,7 +297,7 @@ def zoom_fit_best(G):
                        line(5.5, 18.5, 8.5, 15.5), line(18.5, 18.5, 15.5, 15.5)], 1.5, B_C),
                 P([(a, a), (a + 5, a), (a, a + 5)], B_C), P([(b, a), (b - 5, a), (b, a + 5)], B_C),
                 P([(a, b), (a + 5, b), (a, b - 5)], B_C), P([(b, b), (b - 5, b), (b, b - 5)], B_C),
-                R(8, 8, 15, 15, WHITE), B(10, 10, 4, 4, C_W)]
+                R(8, 8, 15, 15, WHITE), sunken(B(10, 10, 4, 4, C_W))]
     a, b = 1, 14
     return [P([(a, a), (a + 3, a), (a, a + 3)], B_C), P([(b, a), (b - 3, a), (b, a + 3)], B_C),
             P([(a, b), (a + 3, b), (a, b - 3)], B_C), P([(b, b), (b - 3, b), (b, b - 3)], B_C),
@@ -287,11 +319,11 @@ def zoom_original(G):
 def zoom_fit_width(G):
     if G == 24:
         return [P([(2, 11), (7, 6), (7, 16)], B_C), P([(20, 11), (15, 6), (15, 16)], B_C),
-                R(7, 2, 15, 20, WHITE),
+                cast(R(7, 2, 15, 20, WHITE)),
                 B(9, 5, 5, 1, GRAY4), B(9, 8, 5, 1, GRAY4), B(9, 11, 5, 1, GRAY4), B(9, 14, 5, 1, GRAY4),
                 B(9, 17, 3, 1, GRAY4)]
     return [P([(1, 7), (4, 4), (4, 10)], B_C), P([(13, 7), (10, 4), (10, 10)], B_C),
-            R(4, 1, 10, 13, WHITE),
+            cast(R(4, 1, 10, 13, WHITE)),
             B(6, 4, 3, 1, GRAY4), B(6, 7, 3, 1, GRAY4), B(6, 10, 2, 1, GRAY4)]
 
 
@@ -317,7 +349,7 @@ def object_rotate_left(G):
     # A picture with an arrow that leaves its top edge, turns a quarter and
     # points down beside it. The stem is slim and the head about twice as wide.
     if G == 24:
-        return [R(13, 11, 21, 19, WHITE), B(15, 13, 5, 5, C_W),
+        return [R(13, 11, 21, 19, WHITE), sunken(B(15, 13, 5, 5, C_W)),
                 bent_arrow([(19, 5), (7, 5), (7, 19)], 2, 4, 6, Y_W, 6)]
     return [R(9, 8, 14, 13, WHITE), B(11, 10, 2, 2, C_W),
             bent_arrow([(12, 3.5), (4.5, 3.5), (4.5, 13.5)], 1, 3, 4, Y_W, 3.5)]
@@ -329,10 +361,10 @@ def object_rotate_right(G):
 
 def transform_crop(G):
     if G == 24:
-        return [B(8, 8, 8, 8, C_W),
+        return [sunken(B(8, 8, 8, 8, C_W)),
                 P([(5, 2), (7, 2), (7, 16), (21, 16), (21, 18), (5, 18)], Y_W),
                 P([(2, 5), (18, 5), (18, 21), (16, 21), (16, 7), (2, 7)], WHITE)]
-    return [B(6, 6, 4, 4, C_W),
+    return [sunken(B(6, 6, 4, 4, C_W)),
             P([(3, 1), (5, 1), (5, 10), (14, 10), (14, 12), (3, 12)], Y_W),
             P([(1, 3), (12, 3), (12, 14), (10, 14), (10, 5), (1, 5)], WHITE)]
 
@@ -341,14 +373,14 @@ def preferences_desktop_wallpaper(G):
     poly = '<path d="%s" fill="%%s"/>'
     if G == 24:
         return [R(9, 17, 14, 19, GRAY4), R(6, 19, 17, 21, GRAY2),
-                R(2, 3, 21, 17, GRAY1), hl([(3, 16), (3, 4), (20, 4)], WHITE),
-                R(4, 5, 19, 15, C_W),
+                R(2, 3, 21, 17, GRAY1),
+                sunken(R(4, 5, 19, 15, C_W)),
                 B(15, 7, 2, 2, YELLOW),
                 F(poly % "M5 15 L5 14 L9 10 L10 10 L12 12 L14 10 L15 10 L19 14 L19 15 Z", G_D),
                 B(9, 10, 1, 1, WHITE)]
     return [R(5, 11, 10, 12, GRAY4), R(4, 12, 11, 14, GRAY2),
             R(1, 1, 14, 11, GRAY1),
-            B(3, 3, 10, 7, C_W),
+            sunken(B(3, 3, 10, 7, C_W)),
             B(10, 4, 2, 2, YELLOW),
             F(poly % "M3 10 L3 9 L6 6 L7 6 L9 8 L10 7 L11 7 L13 9 L13 10 Z", G_D)]
 
@@ -382,8 +414,7 @@ def find_next(G):
 def tab_new(G):
     if G == 24:
         return [P([(9, 3), (14, 3), (14, 9), (20, 9), (20, 14), (14, 14), (14, 20), (9, 20), (9, 14), (3, 14),
-                   (3, 9), (9, 9)], G_G),
-                hl([(10, 19), (10, 4), (13, 4)], WHITE), hl([(4, 13), (4, 10), (8, 10)], WHITE)]
+                   (3, 9), (9, 9)], G_G)]
     return [P([(6, 2), (9, 2), (9, 6), (13, 6), (13, 9), (9, 9), (9, 13), (6, 13), (6, 9), (2, 9), (2, 6),
                (6, 6)], G_G)]
 
@@ -450,21 +481,41 @@ def render(name, G, px, png_path):
     from PIL import Image
     out = Image.new("RGBA", (px, px), (0, 0, 0, 0))
     dst = out.load()
+    k = px // G                       # keyline, bevel and shadow width
+    key = _rgb(O) + (255,)
+
+    def put(x, y, c):
+        if c is not None:
+            dst[x, y] = _rgb(c if isinstance(c, str) else c[(x + y) & 1]) + (255,)
+
     for e in ICONS[name](G):
         m = _silhouette(e, G, px)
+        at = lambda g, x, y: 0 <= x < px and 0 <= y < px and g[y][x]
+        if e.cast:
+            for y in range(px):
+                for x in range(px):
+                    if (at(m, x - k, y - k) and not m[y][x] and (x + y) & 1
+                            and dst[x, y][3] and dst[x, y] != key):
+                        put(x, y, SHADOW)
         core = m
         if e.outlined:
-            for _ in range(px // G):
+            for _ in range(k):
                 core = _erode(core)
-        pair = MIXES.get(e.color, (e.color, e.color))
+        fill = MIXES.get(e.color, e.color)
         for y in range(px):
             for x in range(px):
-                if not m[y][x]:
-                    continue
-                if e.outlined and not core[y][x]:
-                    dst[x, y] = _rgb(O) + (255,)
-                else:
-                    dst[x, y] = _rgb(pair[(x + y) & 1]) + (255,)
+                if m[y][x]:
+                    put(x, y, fill if core[y][x] else O)
+        if e.bevel and e.color in BEVEL:
+            light, dark = BEVEL[e.color] if e.bevel == "up" else BEVEL[e.color][::-1]
+            for y in range(px):
+                for x in range(px):
+                    if not core[y][x]:
+                        continue
+                    tl = any(not at(core, x - i, y) or not at(core, x, y - i) for i in range(1, k + 1))
+                    br = any(not at(core, x + i, y) or not at(core, x, y + i) for i in range(1, k + 1))
+                    if tl != br:      # parts too thin for both edges stay plain
+                        put(x, y, light if tl else dark)
     out.save(png_path)
 
 

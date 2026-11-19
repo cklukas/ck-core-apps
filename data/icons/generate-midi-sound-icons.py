@@ -191,88 +191,84 @@ def _mix(c, x, y, a, b):
 
 
 def speaker(c, x, cy, size):
-    """A loudspeaker as the desktops of the 1990s drew it: a small magnet
-    box, a cone flaring out from it, and the cone's face seen from the side
-    as a tall, narrow ellipse with a cap in its middle. The body is brass,
-    dithered with white where the light falls on it and with gray in the
-    shade underneath; everything has a black outline.
-    (x, cy) is the left edge and the centre line."""
-    import math
+    """A loudspeaker seen from the side, as OS/2 and the CDE desktop drew
+    it: a magnet box, a cone flaring out from it and the rim of the cone as
+    a narrow upright bar. It is all metal gray, shaded in bands from white
+    on top to nearly black underneath, which is what makes it look round.
+    (x, cy) is the left edge and the centre line; returns the right edge."""
     if size == 't':
-        c.rows(x, cy - 4, ["     k  ",
-                           "    kwk ",
-                           "   kvwk ",
-                           " kkvywk ",
-                           " kvyywk ",
-                           " kkydgk ",
-                           "   kdgk ",
-                           "    kgk ",
-                           "     k  "], {'k': BLACK, 'w': WHITE, 'y': YELLOW, 'v': WHITE,
-                                         'g': G2, 'd': G4})
-        c.set(x + 2, cy, YELLOW)
-        return
-    box_w, h0, cone, rx = {'m': (3, 2, 5, 3), 'l': (4, 3, 7, 5)}[size]
-    ry = h0 + cone + 1
+        c.rows(x, cy - 4, ["     kk ",
+                           "    kwak",
+                           "   kwaak",
+                           " kkwabak",
+                           " kaabbbk",
+                           " kkbddbk",
+                           "   kdddk",
+                           "    kedk",
+                           "     kk "], {'k': BLACK, 'w': WHITE, 'a': G1, 'b': G2,
+                                         'd': G4, 'e': G6})
+        return x + 7
+    box_w, h0, cone, rim = {'m': (3, 2, 4, 2), 'l': (4, 3, 6, 3)}[size]
 
-    def body(px, py, t):
-        """Brass at height t of the body: 0 its lit top, 1 its underside."""
-        if t < 0.45:
-            _mix(c, px, py, YELLOW, WHITE)
+    def metal(px, py, t):
+        """Gray at height t of the body: 0 its lit top, 1 its underside."""
+        t *= 1.1
+        if t < 0.10:
+            _mix(c, px, py, WHITE, G1)
+        elif t < 0.22:
+            c.set(px, py, G1)
+        elif t < 0.34:
+            _mix(c, px, py, G1, G2)
+        elif t < 0.46:
+            c.set(px, py, G2)
+        elif t < 0.58:
+            _mix(c, px, py, G2, G4)
         elif t < 0.70:
-            c.set(px, py, YELLOW)
-        elif t < 0.88:
-            _mix(c, px, py, YELLOW, G4)
+            c.set(px, py, G4)
+        elif t < 0.82:
+            _mix(c, px, py, G4, G6)
+        elif t < 0.92:
+            c.set(px, py, G6)
         else:
-            _mix(c, px, py, YELLOW, G6)
+            c.set(px, py, G7)
 
-    # the magnet box
-    c.frame(x, cy - h0 - 1, x + box_w, cy + h0 + 1, BLACK)
-    for dy in range(-h0, h0 + 1):
-        for px in range(x + 1, x + box_w):
-            body(px, cy + dy, (dy + h0) / (2.0 * h0))
-
-    # the cone: one pixel wider per column, above and below
-    for i in range(cone + rx):
-        half = h0 + 1 + min(i, cone - 1)
-        cx = x + box_w + i
+    def column(cx, half):
         c.set(cx, cy - half - 1, BLACK)
         c.set(cx, cy + half + 1, BLACK)
         for dy in range(-half, half + 1):
-            body(cx, cy + dy, (dy + half) / (2.0 * half))
+            metal(cx, cy + dy, (dy + half) / (2.0 * half))
 
-    # the face: an ellipse, white where the light falls into it
-    ex = x + box_w + cone + rx
+    # the magnet box
+    c.vline(x, cy - h0, cy + h0, BLACK)
+    for px in range(x + 1, x + box_w):
+        column(px, h0)
+    c.vline(x + box_w - 1, cy - h0, cy + h0, G6)       # the seam between box and cone
+    # the cone: one pixel wider per column, above and below
+    for i in range(cone):
+        column(x + box_w + i, h0 + 1 + i)
+    # the rim: an upright bar, a little taller than the cone's end
+    rx0 = x + box_w + cone
+    half = h0 + cone + 1
+    c.frame(rx0 - 1, cy - half - 1, rx0 + rim, cy + half + 1, BLACK)
+    for px in range(rx0, rx0 + rim):
+        for dy in range(-half, half + 1):
+            t = (dy + half) / (2.0 * half)
+            if px == rx0:
+                metal(px, cy + dy, max(0.0, t - 0.2))            # the lit edge
+            else:
+                metal(px, cy + dy, min(1.0, t + 0.12))
+    return rx0 + rim
 
-    def inside(dx, dy, a, b):
-        return (dx / (a + 0.5)) ** 2 + (dy / (b + 0.5)) ** 2 <= 1.0
 
-    def ellipse(a, b, paint, edge):
-        for dy in range(-b, b + 1):
-            for dx in range(-a, a + 1):
-                if not inside(dx, dy, a, b):
-                    continue
-                rim = not all(inside(dx + ox, dy + oy, a, b)
-                              for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
-                if rim:
-                    c.set(ex + dx, cy + dy, edge(dx, dy))
-                else:
-                    paint(ex + dx, cy + dy, dx, dy)
-
-    def face(px, py, dx, dy):
-        if dx + dy * rx / float(ry) > rx * 0.45:
-            _mix(c, px, py, WHITE, G2)            # the far wall, in its own shade
-        else:
-            c.set(px, py, WHITE)
-
-    ellipse(rx, ry, face, lambda dx, dy: BLACK)
-    # the cap in the middle of the cone
-    if size == 'l':
-        ellipse(2, 3, lambda px, py, dx, dy: c.set(px, py, G2 if dx <= 0 else G4),
-                lambda dx, dy: G4 if dx + dy < 0 else BLACK)
-    else:
-        c.vline(ex - 1, cy - 1, cy + 1, G4)
-        c.vline(ex, cy - 1, cy + 1, BLACK)
-    return ex + rx
+def sound_waves(c, x, cy, radii, color):
+    """Arcs of sound in front of the speaker, one per radius, three pixels
+    apart."""
+    import math
+    for n, r in enumerate(radii):
+        for dy in range(-r, r + 1):
+            big = r * 1.6
+            dx = int(round(math.sqrt(big * big - dy * dy) - math.sqrt(big * big - r * r)))
+            c.set(x + 3 * n + dx, cy + dy, color)
 
 
 def tile(c, margin, a, b):
@@ -349,13 +345,13 @@ def fpsound(size):
     if size == 'm':
         c = Canvas(32, 32)
         tile(c, 4, BLUE, G6)
-        speaker(c, 5, 13, 'm')
+        sound_waves(c, speaker(c, 5, 13, 'm') + 2, 13, [3], WHITE)
         single_note(c, 21, 6, 't', CYAN, None, BLACK)
         keyboard(c, 13, 19, 3, 3, 6, 4, [0, 1])
         return c
     c = Canvas(48, 48)
     tile(c, 6, BLUE, G6)
-    speaker(c, 7, 20, 'l')
+    sound_waves(c, speaker(c, 7, 20, 'l') + 2, 20, [4, 7], WHITE)
     single_note(c, 32, 9, 'm', CYAN, WHITE, BLACK)
     keyboard(c, 19, 29, 4, 4, 10, 6, [0, 1, 2])
     return c

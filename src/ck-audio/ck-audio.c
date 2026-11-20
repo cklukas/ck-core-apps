@@ -365,9 +365,9 @@ static void spawn_detached(const char *prog, const char *arg1, const char *arg2)
     }
 }
 
-static bool resolve_demo_playlist_path(char *out_path, size_t out_len)
+static bool resolve_named_demo_playlist_path(const char *fname, char *out_path, size_t out_len)
 {
-    const char *fname = "bach-masterworks.m3u";
+    if (!fname || !fname[0]) return false;
     char cand[PATH_MAX];
     if (g_app.exec_path[0]) {
         snprintf(cand, sizeof(cand), "%s", g_app.exec_path);
@@ -613,6 +613,14 @@ static void set_playlist_name_from_path(const char *path)
     base = base ? (base + 1) : path;
     if (strcasecmp(base, "bach-masterworks.m3u") == 0) {
         snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "J.S. Bach");
+        return;
+    }
+    if (strcasecmp(base, "smetana-masterworks.m3u") == 0) {
+        snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "B. Smetana");
+        return;
+    }
+    if (strcasecmp(base, "mozart-masterworks.m3u") == 0) {
+        snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "W.A. Mozart");
         return;
     }
     char tmp[128];
@@ -1223,10 +1231,10 @@ static bool play_playlist_index(int index, bool autoplay, bool allow_crossfade)
     return ok;
 }
 
-static bool load_demo_playlist(bool autoplay)
+static bool load_named_demo_playlist(const char *m3u_name, bool autoplay)
 {
     char demo_m3u[PATH_MAX];
-    if (!resolve_demo_playlist_path(demo_m3u, sizeof(demo_m3u))) {
+    if (!resolve_named_demo_playlist_path(m3u_name, demo_m3u, sizeof(demo_m3u))) {
         return false;
     }
     if (!ck_playlist_load_file(&g_app.playlist, demo_m3u, true)) {
@@ -1239,6 +1247,11 @@ static bool load_demo_playlist(bool autoplay)
         play_playlist_index(0, autoplay, false);
     }
     return true;
+}
+
+static bool load_demo_playlist(bool autoplay)
+{
+    return load_named_demo_playlist("bach-masterworks.m3u", autoplay);
 }
 
 static void open_or_enqueue_path(const char *path, bool enqueue)
@@ -2599,14 +2612,37 @@ static void on_open_url_cb(Widget w, XtPointer cd, XtPointer call_data)
 
 /* ---------- Demos & Curated Independent Internet Radio Dialog ---------- */
 
+typedef struct {
+    const char *m3u_file;
+    const char *label;
+    const char *description;
+} CkDemoPlaylistEntry;
+
+static const CkDemoPlaylistEntry CK_DEMO_PLAYLISTS[3] = {
+    {
+        "bach-masterworks.m3u",
+        "[DEMO]  J.S. Bach Masterworks (10 Public-Domain MIDI Tracks)",
+        "Offline Classical MIDI Demo: 10 public-domain J.S. Bach works (BWV 846..565)."
+    },
+    {
+        "smetana-masterworks.m3u",
+        "[DEMO]  Bedrich Smetana Masterworks (7 Public-Domain MIDI Tracks - Die Moldau)",
+        "Offline Romantic MIDI Demo: Vltava (Die Moldau) with tempo/meter shifts, Vysehrad & Bartered Bride."
+    },
+    {
+        "mozart-masterworks.m3u",
+        "[DEMO]  W.A. Mozart Masterworks (8 Public-Domain MIDI Tracks)",
+        "Offline Classical MIDI Demo: Eine kleine Nachtmusik, Turkish March, Sym. 40, Figaro & Requiem."
+    }
+};
+
 static void update_demos_desc(int sel_pos_1based)
 {
     if (!g_app.demos_desc_label) return;
-    if (sel_pos_1based <= 1) {
-        set_label_text(g_app.demos_desc_label,
-                       "Offline Classical MIDI Demo: 10 complete public-domain J.S. Bach compositions (BWV 846..565).");
+    if (sel_pos_1based >= 1 && sel_pos_1based <= 3) {
+        set_label_text(g_app.demos_desc_label, CK_DEMO_PLAYLISTS[sel_pos_1based - 1].description);
     } else {
-        int ridx = sel_pos_1based - 2;
+        int ridx = sel_pos_1based - 4;
         if (ridx >= 0 && ridx < ck_audio_radio_station_count()) {
             const CkRadioStation *rs = ck_audio_radio_station_get(ridx);
             char desc[320];
@@ -2633,19 +2669,20 @@ static void activate_demos_selection(bool enqueue)
         sel = pos[0];
         XtFree((char *)pos);
     }
-    if (sel <= 1) {
+    if (sel >= 1 && sel <= 3) {
+        const char *m3u_name = CK_DEMO_PLAYLISTS[sel - 1].m3u_file;
         if (enqueue) {
             char demo_m3u[PATH_MAX];
-            if (resolve_demo_playlist_path(demo_m3u, sizeof(demo_m3u))) {
+            if (resolve_named_demo_playlist_path(m3u_name, demo_m3u, sizeof(demo_m3u))) {
                 ck_playlist_load_file(&g_app.playlist, demo_m3u, false);
                 refresh_playlist_widget();
                 save_user_playlist();
             }
         } else {
-            load_demo_playlist(true);
+            load_named_demo_playlist(m3u_name, true);
         }
     } else {
-        int ridx = sel - 2;
+        int ridx = sel - 4;
         if (ridx >= 0 && ridx < ck_audio_radio_station_count()) {
             const CkRadioStation *rs = ck_audio_radio_station_get(ridx);
             if (!enqueue) {
@@ -2742,18 +2779,22 @@ static void on_demos_radio_cb(Widget w, XtPointer cd, XtPointer call_data)
         XtAddCallback(g_app.demos_list, XmNbrowseSelectionCallback, on_demos_select_cb, NULL);
         XtAddCallback(g_app.demos_list, XmNdefaultActionCallback, on_demos_play_cb, NULL);
 
+        int n_demos = 3;
         int n_radio = ck_audio_radio_station_count();
-        XmString *items = (XmString *)calloc((size_t)(1 + n_radio), sizeof(XmString));
+        int total_entries = n_demos + n_radio;
+        XmString *items = (XmString *)calloc((size_t)total_entries, sizeof(XmString));
         if (items) {
-            items[0] = XmStringCreateLocalized("[DEMO]  J.S. Bach Masterworks (10 Public-Domain MIDI Tracks)");
+            for (int i = 0; i < n_demos; ++i) {
+                items[i] = XmStringCreateLocalized((char *)CK_DEMO_PLAYLISTS[i].label);
+            }
             for (int i = 0; i < n_radio; ++i) {
                 const CkRadioStation *rs = ck_audio_radio_station_get(i);
                 char row[256];
                 snprintf(row, sizeof(row), "[RADIO] %s  (%s)", rs->name, rs->genre);
-                items[1 + i] = XmStringCreateLocalized(row);
+                items[n_demos + i] = XmStringCreateLocalized(row);
             }
-            XmListAddItemsUnselected(g_app.demos_list, items, 1 + n_radio, 1);
-            for (int i = 0; i < 1 + n_radio; ++i) XmStringFree(items[i]);
+            XmListAddItemsUnselected(g_app.demos_list, items, total_entries, 1);
+            for (int i = 0; i < total_entries; ++i) XmStringFree(items[i]);
             free(items);
             XmListSelectPos(g_app.demos_list, 1, False);
             update_demos_desc(1);

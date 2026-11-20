@@ -60,6 +60,45 @@ static void test_bach_demo_playlist(void)
 
     ck_playlist_free(&pl);
     printf("  [OK] test_bach_demo_playlist (10 public-domain Bach MIDI tracks)\n");
+
+    /* Verify Smetana Masterworks demo playlist (7 tracks, incl. Die Moldau tempo shifts) */
+    ck_playlist_init(&pl);
+    assert(ck_playlist_load_file(&pl, "assets/midi/smetana-masterworks.m3u", true));
+    assert(pl.count == 7);
+    for (size_t i = 0; i < pl.count; ++i) {
+        assert(pl.items[i].is_midi);
+        assert(pl.items[i].duration_us > 15000000ULL);
+        CkSmfSong s;
+        char err[128] = {0};
+        assert(ck_smf_parse_file(pl.items[i].path, &s, err, sizeof(err)));
+        assert(s.event_count > 100);
+        if (i == 0) {
+            int tempo_changes = 0;
+            for (size_t e = 0; e < s.event_count; ++e) {
+                if (s.events[e].type == CK_MIDI_EV_TEMPO) tempo_changes++;
+            }
+            assert(tempo_changes >= 6); /* Die Moldau river tempo shifts */
+        }
+        ck_smf_free(&s);
+    }
+    ck_playlist_free(&pl);
+    printf("  [OK] test_smetana_demo_playlist (7 public-domain Smetana MIDI tracks + Die Moldau tempo shifts)\n");
+
+    /* Verify Mozart Masterworks demo playlist (8 tracks) */
+    ck_playlist_init(&pl);
+    assert(ck_playlist_load_file(&pl, "assets/midi/mozart-masterworks.m3u", true));
+    assert(pl.count == 8);
+    for (size_t i = 0; i < pl.count; ++i) {
+        assert(pl.items[i].is_midi);
+        assert(pl.items[i].duration_us > 15000000ULL);
+        CkSmfSong s;
+        char err[128] = {0};
+        assert(ck_smf_parse_file(pl.items[i].path, &s, err, sizeof(err)));
+        assert(s.event_count > 100);
+        ck_smf_free(&s);
+    }
+    ck_playlist_free(&pl);
+    printf("  [OK] test_mozart_demo_playlist (8 public-domain Mozart MIDI tracks)\n");
 }
 
 static void test_playlist_roundtrip_and_navigation(const char *work_dir)

@@ -2,6 +2,18 @@
 
 ## 2026-11-20
 
+- Add **Bedřich Smetana Masterworks** (7 tracks, featuring *Vltava / Die
+  Moldau* with live river tempo & meter shifts) and **W.A. Mozart Masterworks**
+  (8 tracks) public-domain MIDI demo playlists to **`ck-audio`**
+  (`assets/midi/generate_classical_playlists.py`,
+  `assets/midi/smetana-masterworks.m3u`, `assets/midi/mozart-masterworks.m3u`,
+  `assets/midi/smetana-*.mid`, `assets/midi/mozart-*.mid`,
+  `src/ck-audio/ck-audio.c`, `Makefile`, `tests/ck_audio_test.c`,
+  `docs/tools/ck-audio.md`):
+  - **File → Demos & Radio...** now offers all three offline classical MIDI
+    demo playlists (**J.S. Bach**, **Bedřich Smetana**, and **W.A. Mozart**)
+    above the 13 curated independent Internet Radio stations, with matching
+    minimized desktop icon titles (`1/7 B. Smetana`, `1/8 W.A. Mozart`).
 - Add **Adaptive Crossfade** (new default) to **`ck-audio`** with musical
   beat- and note-density-synchronized MIDI-to-MIDI handovers and short `1.5 s`
   crossfading for digital audio (`src/ck-audio/audio_engine.{c,h}`,

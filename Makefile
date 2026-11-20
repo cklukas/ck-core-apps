@@ -609,7 +609,9 @@ install-audio-assets:
 
 uninstall-audio-assets:
 	$(RM) "$(MIDI_ICON_DEST)/ck-audio.m.pm" "$(MIDI_ICON_DEST)/ck-audio.l.pm"
-	$(RM) "$(MIDI_DEMO_DEST)/bach-masterworks.m3u"
+	$(RM) "$(MIDI_DEMO_DEST)/bach-masterworks.m3u" \
+	      "$(MIDI_DEMO_DEST)/smetana-masterworks.m3u" \
+	      "$(MIDI_DEMO_DEST)/mozart-masterworks.m3u"
 	$(RM) "$(DESKTOP_DEST)/ck-audio.desktop"
 
 install-video-assets:

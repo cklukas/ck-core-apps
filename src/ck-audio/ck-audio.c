@@ -24,9 +24,12 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#include <X11/XF86keysym.h>
 #include <Xm/CascadeB.h>
 #include <Xm/DialogS.h>
 #include <Xm/DrawingA.h>
+#include <Xm/DropSMgr.h>
+#include <Xm/DropTrans.h>
 #include <Xm/FileSB.h>
 #include <Xm/Form.h>
 #include <Xm/Frame.h>
@@ -45,6 +48,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -68,12 +72,14 @@
 #include "audio_dsp.h"
 #include "audio_engine.h"
 #include "audio_icon_layout.h"
+#include "audio_mpris.h"
 #include "playlist.h"
 #include "icons/ck-audio.l.pm"
 #include "icons/ck-audio.m.pm"
 
 #define CK_AUDIO_CONF           "ck-audio.conf"
 #define CK_AUDIO_PLAYLIST_FILE  "ck-audio.m3u"
+#define CK_AUDIO_EQ_PRESET_FILE "ck-audio.eq"
 #define CK_AUDIO_SINGLETON_ATOM "_CK_AUDIO_SINGLETON"
 #define CK_AUDIO_CLIENT_ATOM    "_CK_AUDIO_CLIENT"
 #define CK_AUDIO_OPEN_ATOM      "_CK_AUDIO_OPEN_FILE"
@@ -123,13 +129,50 @@ typedef struct {
     Widget menu_xfade_items[3];
     Widget menu_vis_items[3];
     Widget menu_time_remaining;
+    Widget menu_toggle_replaygain;
+    Widget menu_toggle_icon_art;
 
-    /* Collapsible 10-Band Graphic Equalizer */
+    /* Collapsible 10-Band Interactive Graphic Equalizer */
     Widget eq_frame;
     Widget eq_toggle_on;
-    Widget eq_preamp_scale;
-    Widget eq_band_scales[CK_AUDIO_EQ_BANDS];
+    Widget eq_preset_menu;
+    Widget eq_preset_opt;
+    Widget eq_btn_del_preset;
+    Widget eq_canvas;
+    Pixmap eq_backbuf;
+    Dimension eq_buf_w;
+    Dimension eq_buf_h;
+    GC eq_gc;
+    int eq_drag_col;            /* -1 = none, 0 = preamp, 1..10 = band 0..9 */
+    int eq_last_click_col;
+    Time eq_last_click_time;
+    int eq_slider_top;
+    int eq_slider_bot;
+    int eq_col_w;
+    int eq_col_x0;
+    CkAudioCustomEqPreset custom_eq[CK_AUDIO_MAX_CUSTOM_EQ];
+    int custom_eq_count;
+    int active_custom_eq;       /* -1 if builtin/modified */
     bool eq_updating;
+
+    /* Track Info dialog + Embedded Album Art canvas */
+    Widget info_dlg;
+    Widget info_text;
+    Widget info_art_canvas;
+    uint8_t art_rgb[128 * 128 * 3];
+    int art_w;
+    int art_h;
+    bool has_art_cache;
+    char art_cached_path[PATH_MAX];
+
+    /* Demos & Radio dialog */
+    Widget demos_dlg;
+    Widget demos_list;
+    Widget demos_desc_label;
+
+    /* Open URL dialog */
+    Widget url_dlg;
+    Widget url_field;
 
     /* Collapsible Playlist Editor */
     Widget pl_frame;
@@ -174,11 +217,14 @@ typedef struct {
     int balance_percent;
     CkVisMode vis_mode;
     bool time_remaining;
+    bool replaygain_enabled;
+    bool icon_album_art;
     CkCrossfadeMode crossfade_mode;
 
-    /* Playback & Playlist state */
+    /* Playback, Playlist & MPRIS2 state */
     CkMidiConfig midi_cfg;
     CkAudioEngine *engine;
+    CkAudioMpris *mpris;
     CkAudioPlaylist playlist;
     CkAudioLiveState last_state;
     uint64_t handled_eof_serial;
@@ -204,6 +250,8 @@ typedef struct {
     int prev_icon_w;
     int prev_icon_h;
     char prev_icon_mmss[16];
+    char prev_icon_name[128];
+    char playlist_name[128];
     int prev_icon_bars[8];
     int prev_icon_peaks[8];
 
@@ -221,6 +269,19 @@ typedef struct {
     Atom atom_enqueue_file;
     Atom atom_open_path;
     Atom atom_reload_midi;
+    Atom atom_xdnd_aware;
+    Atom atom_xdnd_enter;
+    Atom atom_xdnd_position;
+    Atom atom_xdnd_status;
+    Atom atom_xdnd_drop;
+    Atom atom_xdnd_selection;
+    Atom atom_xdnd_finished;
+    Atom atom_xdnd_action_copy;
+    Atom atom_uri_list;
+    Atom atom_resource_mgr;
+    Atom atom_customize_data;
+    Window xdnd_source_win;
+    bool xdnd_has_uri_list;
 } CkAudioApp;
 
 static CkAudioApp g_app;
@@ -354,6 +415,8 @@ static void save_app_config(void)
     config_write_int(CK_AUDIO_CONF, "repeat_mode", (int)g_app.playlist.repeat_mode);
     config_write_int(CK_AUDIO_CONF, "vis_mode", (int)g_app.vis_mode);
     config_write_int(CK_AUDIO_CONF, "time_remaining", g_app.time_remaining ? 1 : 0);
+    config_write_int(CK_AUDIO_CONF, "replaygain", g_app.replaygain_enabled ? 1 : 0);
+    config_write_int(CK_AUDIO_CONF, "icon_album_art", g_app.icon_album_art ? 1 : 0);
     config_write_int(CK_AUDIO_CONF, "crossfade_mode", (int)g_app.crossfade_mode);
     config_write_int(CK_AUDIO_CONF, "show_eq", g_app.show_eq ? 1 : 0);
     config_write_int(CK_AUDIO_CONF, "show_pl", g_app.show_pl ? 1 : 0);
@@ -487,6 +550,104 @@ static void query_wm_icon_size(Display *dpy, int *out_w, int *out_h)
     *out_h = best_h;
 }
 
+static void refresh_art_cache_if_needed(const CkAudioLiveState *st)
+{
+    if (!st || !st->has_track || !st->has_album_art) {
+        g_app.has_art_cache = false;
+        g_app.art_cached_path[0] = '\0';
+        return;
+    }
+    if (g_app.has_art_cache && strcmp(g_app.art_cached_path, st->path) == 0) {
+        return;
+    }
+    int aw = 0, ah = 0;
+    if (ck_audio_engine_copy_album_art(g_app.engine, g_app.art_rgb, sizeof(g_app.art_rgb), &aw, &ah)) {
+        g_app.art_w = aw;
+        g_app.art_h = ah;
+        g_app.has_art_cache = true;
+        snprintf(g_app.art_cached_path, sizeof(g_app.art_cached_path), "%s", st->path);
+    } else {
+        g_app.has_art_cache = false;
+        g_app.art_cached_path[0] = '\0';
+    }
+}
+
+static void draw_rgb24_scaled(Display *dpy, Drawable drw, GC gc,
+                              const uint8_t *rgb, int sw, int sh,
+                              int dx, int dy, int dw, int dh)
+{
+    if (!dpy || !rgb || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+    int screen = DefaultScreen(dpy);
+    Visual *vis = DefaultVisual(dpy, screen);
+    int depth = DefaultDepth(dpy, screen);
+    XImage *img = XCreateImage(dpy, vis, (unsigned int)depth, ZPixmap, 0,
+                               (char *)calloc((size_t)dw * (size_t)dh, 4u),
+                               (unsigned int)dw, (unsigned int)dh, 32, 0);
+    if (!img) return;
+
+    for (int y = 0; y < dh; ++y) {
+        int sy = (y * sh) / dh;
+        if (sy >= sh) sy = sh - 1;
+        for (int x = 0; x < dw; ++x) {
+            int sx = (x * sw) / dw;
+            if (sx >= sw) sx = sw - 1;
+            const uint8_t *p = rgb + ((size_t)sy * (size_t)sw + (size_t)sx) * 3u;
+            unsigned long r = p[0], g = p[1], b = p[2];
+            unsigned long px = ((r << 16) & vis->red_mask) |
+                               ((g << 8)  & vis->green_mask) |
+                               (b         & vis->blue_mask);
+            XPutPixel(img, x, y, px);
+        }
+    }
+    XPutImage(dpy, drw, gc, img, 0, 0, dx, dy, (unsigned int)dw, (unsigned int)dh);
+    XDestroyImage(img);
+}
+
+static void set_playlist_name_from_path(const char *path)
+{
+    if (!path || !path[0]) {
+        g_app.playlist_name[0] = '\0';
+        return;
+    }
+    const char *base = strrchr(path, '/');
+    base = base ? (base + 1) : path;
+    if (strcasecmp(base, "bach-masterworks.m3u") == 0) {
+        snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "J.S. Bach");
+        return;
+    }
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%.*s", (int)(sizeof(tmp) - 1), base);
+    char *dot = strrchr(tmp, '.');
+    if (dot && (strcasecmp(dot, ".m3u") == 0 || strcasecmp(dot, ".m3u8") == 0 ||
+                strcasecmp(dot, ".pls") == 0)) {
+        *dot = '\0';
+    }
+    for (char *p = tmp; *p; ++p) {
+        if (*p == '_' || *p == '-') *p = ' ';
+    }
+    snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "%s", tmp);
+}
+
+static void build_icon_title(const CkAudioLiveState *st, char *out, size_t out_sz)
+{
+    if (!out || out_sz == 0) return;
+    if (g_app.playlist.count > 1) {
+        int idx = (g_app.playlist.current_index >= 0 ? g_app.playlist.current_index + 1 : 1);
+        if (g_app.playlist_name[0]) {
+            snprintf(out, out_sz, "%d/%zu %.80s", idx, g_app.playlist.count, g_app.playlist_name);
+        } else {
+            const char *t = (st && st->stream_title[0]) ? st->stream_title :
+                            (st && st->title[0]) ? st->title : "";
+            if (t[0]) snprintf(out, out_sz, "%d/%zu %.80s", idx, g_app.playlist.count, t);
+            else snprintf(out, out_sz, "%d/%zu", idx, g_app.playlist.count);
+        }
+    } else {
+        const char *t = (st && st->stream_title[0]) ? st->stream_title :
+                        (st && st->title[0]) ? st->title : "Audio Player";
+        snprintf(out, out_sz, "%.*s", (int)(out_sz - 1), t);
+    }
+}
+
 static void render_dynamic_icon(const CkAudioLiveState *st)
 {
     if (!XtIsRealized(g_app.toplevel)) return;
@@ -574,42 +735,51 @@ static void render_dynamic_icon(const CkAudioLiveState *st)
                          tx + i * (glyph_w + glyph_gap), ty, lay.digit_scale, gidx);
     }
 
-    /* Unified dark LCD spectrum backdrop (no bright gray vertical dividers between bars) */
-    XSetForeground(dpy, g_app.icon_gc, g_app.col_lcd_bg);
-    XFillRectangle(dpy, g_app.dyn_icon_pixmap, g_app.icon_gc,
-                   lay.margin, lay.bars_top,
-                   (unsigned int)(target_w - 2 * lay.margin),
-                   (unsigned int)lay.bars_height);
+    refresh_art_cache_if_needed(st);
 
-    int total_bars_w = lay.bar_count * lay.bar_width + (lay.bar_count - 1) * lay.bar_gap;
-    int bx0 = (target_w - total_bars_w) / 2;
-    int stride = lay.segment_h + lay.segment_gap;
-    int inner_top = lay.bars_top + 1;
-    int inner_h = lay.bars_height - 2;
-    if (inner_h < 4) { inner_top = lay.bars_top; inner_h = lay.bars_height; }
-    int max_segs = (inner_h + lay.segment_gap) / stride;
-    if (max_segs < 1) max_segs = 1;
+    if (g_app.icon_album_art && g_app.has_art_cache && g_app.art_w > 0 && g_app.art_h > 0) {
+        draw_rgb24_scaled(dpy, g_app.dyn_icon_pixmap, g_app.icon_gc,
+                          g_app.art_rgb, g_app.art_w, g_app.art_h,
+                          lay.margin, lay.bars_top,
+                          target_w - 2 * lay.margin, lay.bars_height);
+    } else {
+        /* Unified dark LCD spectrum backdrop (no bright gray vertical dividers between bars) */
+        XSetForeground(dpy, g_app.icon_gc, g_app.col_lcd_bg);
+        XFillRectangle(dpy, g_app.dyn_icon_pixmap, g_app.icon_gc,
+                       lay.margin, lay.bars_top,
+                       (unsigned int)(target_w - 2 * lay.margin),
+                       (unsigned int)lay.bars_height);
 
-    for (int b = 0; b < lay.bar_count; ++b) {
-        int bx = bx0 + b * (lay.bar_width + lay.bar_gap);
-        int lit = (bars[b] * max_segs + 50) / 100;
-        for (int s = 0; s < lit; ++s) {
-            int sy = inner_top + inner_h - (s + 1) * stride + lay.segment_gap;
-            if (sy < inner_top) break;
-            Pixel col = g_app.col_meter_low;
-            if (s >= (max_segs * 4) / 5) col = g_app.col_meter_high;
-            else if (s >= (max_segs * 3) / 5) col = g_app.col_meter_mid;
-            XSetForeground(dpy, g_app.icon_gc, col);
-            XFillRectangle(dpy, g_app.dyn_icon_pixmap, g_app.icon_gc,
-                           bx, sy, (unsigned int)lay.bar_width, (unsigned int)lay.segment_h);
-        }
-        int pk = (peaks[b] * max_segs + 50) / 100;
-        if (pk > 0) {
-            int py = inner_top + inner_h - pk * stride + lay.segment_gap;
-            if (py >= inner_top && py < inner_top + inner_h) {
-                XSetForeground(dpy, g_app.icon_gc, g_app.col_peak);
+        int total_bars_w = lay.bar_count * lay.bar_width + (lay.bar_count - 1) * lay.bar_gap;
+        int bx0 = (target_w - total_bars_w) / 2;
+        int stride = lay.segment_h + lay.segment_gap;
+        int inner_top = lay.bars_top + 1;
+        int inner_h = lay.bars_height - 2;
+        if (inner_h < 4) { inner_top = lay.bars_top; inner_h = lay.bars_height; }
+        int max_segs = (inner_h + lay.segment_gap) / stride;
+        if (max_segs < 1) max_segs = 1;
+
+        for (int b = 0; b < lay.bar_count; ++b) {
+            int bx = bx0 + b * (lay.bar_width + lay.bar_gap);
+            int lit = (bars[b] * max_segs + 50) / 100;
+            for (int s = 0; s < lit; ++s) {
+                int sy = inner_top + inner_h - (s + 1) * stride + lay.segment_gap;
+                if (sy < inner_top) break;
+                Pixel col = g_app.col_meter_low;
+                if (s >= (max_segs * 4) / 5) col = g_app.col_meter_high;
+                else if (s >= (max_segs * 3) / 5) col = g_app.col_meter_mid;
+                XSetForeground(dpy, g_app.icon_gc, col);
                 XFillRectangle(dpy, g_app.dyn_icon_pixmap, g_app.icon_gc,
-                               bx, py, (unsigned int)lay.bar_width, 1);
+                               bx, sy, (unsigned int)lay.bar_width, (unsigned int)lay.segment_h);
+            }
+            int pk = (peaks[b] * max_segs + 50) / 100;
+            if (pk > 0) {
+                int py = inner_top + inner_h - pk * stride + lay.segment_gap;
+                if (py >= inner_top && py < inner_top + inner_h) {
+                    XSetForeground(dpy, g_app.icon_gc, g_app.col_peak);
+                    XFillRectangle(dpy, g_app.dyn_icon_pixmap, g_app.icon_gc,
+                                   bx, py, (unsigned int)lay.bar_width, 1);
+                }
             }
         }
     }
@@ -624,8 +794,11 @@ static void render_dynamic_icon(const CkAudioLiveState *st)
         XSetWMHints(dpy, win, hints);
         XFree(hints);
     }
-    if (!g_app.icon_cache_valid || strcmp(g_app.prev_icon_mmss, mmss) != 0) {
-        XtVaSetValues(g_app.toplevel, XmNiconName, mmss, NULL);
+    char icon_title[128];
+    build_icon_title(st, icon_title, sizeof(icon_title));
+    if (!g_app.icon_cache_valid || strcmp(g_app.prev_icon_name, icon_title) != 0) {
+        XtVaSetValues(g_app.toplevel, XmNiconName, icon_title, NULL);
+        snprintf(g_app.prev_icon_name, sizeof(g_app.prev_icon_name), "%s", icon_title);
     }
     g_app.prev_icon_w = target_w;
     g_app.prev_icon_h = target_h;
@@ -819,9 +992,14 @@ static void draw_lcd_canvas(void)
 
     if (st->has_track) {
         char dur_s[16];
-        format_mm_ss(st->duration_us, dur_s, sizeof(dur_s));
+        if (st->is_stream) {
+            snprintf(dur_s, sizeof(dur_s), "LIVE");
+        } else {
+            format_mm_ss(st->duration_us, dur_s, sizeof(dur_s));
+        }
         int tnum = g_app.playlist.current_index >= 0 ? (g_app.playlist.current_index + 1) : 1;
-        snprintf(line1, sizeof(line1), "%d. %s  [%s]", tnum, st->title, dur_s);
+        const char *disp_title = st->stream_title[0] ? st->stream_title : st->title;
+        snprintf(line1, sizeof(line1), "%d. %.240s  [%s]", tnum, disp_title, dur_s);
 
         const char *ch_word = st->channels == 1 ? "Mono" : "Stereo";
         char rate_str[32];
@@ -829,16 +1007,25 @@ static void draw_lcd_canvas(void)
         else snprintf(rate_str, sizeof(rate_str), "48.0 kHz");
 
         const char *xf_badge = st->xfade_active ? "  |  XFADE" : "";
+        char rg_badge[24] = {0};
+        if (st->replaygain_enabled && fabs(st->replaygain_db) >= 0.1) {
+            snprintf(rg_badge, sizeof(rg_badge), "  |  RG %+.1f", st->replaygain_db);
+        }
         if (st->is_midi) {
             snprintf(line2, sizeof(line2), "[%s]   %.0f BPM   |   %s   |   %s%s",
                      st->format_badge[0] ? st->format_badge : "MIDI",
                      st->current_bpm > 0 ? st->current_bpm : 120.0,
                      rate_str, ch_word, xf_badge);
+        } else if (st->is_stream) {
+            snprintf(line2, sizeof(line2), "[LIVE %s]   %d kbps   |   %s   |   %s",
+                     st->format_badge[0] ? st->format_badge : "STREAM",
+                     st->bitrate_kbps > 0 ? st->bitrate_kbps : 128,
+                     rate_str, ch_word);
         } else {
-            snprintf(line2, sizeof(line2), "[%s]   %d kbps   |   %s   |   %s%s",
+            snprintf(line2, sizeof(line2), "[%s]   %d kbps   |   %s   |   %s%s%s",
                      st->format_badge[0] ? st->format_badge : "AUDIO",
                      st->bitrate_kbps > 0 ? st->bitrate_kbps : 128,
-                     rate_str, ch_word, xf_badge);
+                     rate_str, ch_word, rg_badge, xf_badge);
         }
 
         if (st->last_error[0]) {
@@ -848,8 +1035,9 @@ static void draw_lcd_canvas(void)
             snprintf(line3, sizeof(line3), "%s  -  %s", sw, st->backend_label);
         }
 
-        const char *sub = st->artist[0] ? st->artist : "CK Core Audio Player";
-        snprintf(line4, sizeof(line4), "%s   |   Track %d / %zu",
+        const char *sub = (st->is_stream && st->title[0]) ? st->title
+                          : (st->artist[0] ? st->artist : "CK Core Audio Player");
+        snprintf(line4, sizeof(line4), "%.160s   |   Track %d / %zu",
                  sub,
                  g_app.playlist.current_index >= 0 ? (g_app.playlist.current_index + 1) : 0,
                  g_app.playlist.count);
@@ -903,12 +1091,32 @@ static void on_lcd_expose_cb(Widget w, XtPointer cd, XtPointer call_data)
 static void set_vis_mode(CkVisMode mode);
 static void set_time_remaining(bool rem);
 
+static void adjust_volume_delta(int delta)
+{
+    int nv = g_app.volume_percent + delta;
+    if (nv < 0) nv = 0;
+    if (nv > 100) nv = 100;
+    if (nv == g_app.volume_percent) return;
+    g_app.volume_percent = nv;
+    if (g_app.vol_scale) XmScaleSetValue(g_app.vol_scale, nv);
+    ck_audio_engine_set_volume(g_app.engine, nv);
+    save_app_config();
+}
+
 static void on_lcd_input_cb(Widget w, XtPointer cd, XtPointer call_data)
 {
     (void)w; (void)cd;
     XmDrawingAreaCallbackStruct *cbs = (XmDrawingAreaCallbackStruct *)call_data;
     if (!cbs || !cbs->event || cbs->event->type != ButtonPress) return;
     XButtonEvent *bev = &cbs->event->xbutton;
+    if (bev->button == Button4) {
+        adjust_volume_delta(5);
+        return;
+    }
+    if (bev->button == Button5) {
+        adjust_volume_delta(-5);
+        return;
+    }
     if (bev->button != Button1) return;
 
     if (bev->x >= g_app.lcd_clock_x && bev->x <= g_app.lcd_clock_x + g_app.lcd_clock_w &&
@@ -1023,6 +1231,7 @@ static bool load_demo_playlist(bool autoplay)
     if (!ck_playlist_load_file(&g_app.playlist, demo_m3u, true)) {
         return false;
     }
+    set_playlist_name_from_path(demo_m3u);
     refresh_playlist_widget();
     save_user_playlist();
     if (g_app.playlist.count > 0) {
@@ -1037,7 +1246,10 @@ static void open_or_enqueue_path(const char *path, bool enqueue)
     struct stat st;
     if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
         int before = (int)g_app.playlist.count;
-        if (!enqueue) ck_playlist_clear(&g_app.playlist);
+        if (!enqueue) {
+            ck_playlist_clear(&g_app.playlist);
+            set_playlist_name_from_path(path);
+        }
         ck_playlist_add_directory(&g_app.playlist, path, true);
         refresh_playlist_widget();
         save_user_playlist();
@@ -1051,6 +1263,7 @@ static void open_or_enqueue_path(const char *path, bool enqueue)
 
     if (ck_audio_is_playlist_path(path)) {
         ck_playlist_load_file(&g_app.playlist, path, !enqueue);
+        if (!enqueue) set_playlist_name_from_path(path);
         refresh_playlist_widget();
         save_user_playlist();
         if (!enqueue && g_app.playlist.count > 0) {
@@ -1061,6 +1274,7 @@ static void open_or_enqueue_path(const char *path, bool enqueue)
 
     if (!enqueue) {
         ck_playlist_clear(&g_app.playlist);
+        g_app.playlist_name[0] = '\0';
     }
     int idx = ck_playlist_add_file(&g_app.playlist, path, NULL, -1);
     refresh_playlist_widget();
@@ -1202,15 +1416,15 @@ static void set_crossfade_mode(CkCrossfadeMode mode)
     save_app_config();
 }
 
+static void draw_eq_canvas(void);
+
 static void sync_eq_widgets_from_state(void)
 {
     g_app.eq_updating = true;
     if (g_app.eq_toggle_on) XmToggleButtonSetState(g_app.eq_toggle_on, g_app.eq_enabled ? True : False, False);
-    if (g_app.eq_preamp_scale) XmScaleSetValue(g_app.eq_preamp_scale, g_app.eq_preamp_tenths);
-    for (int i = 0; i < CK_AUDIO_EQ_BANDS; ++i) {
-        if (g_app.eq_band_scales[i]) XmScaleSetValue(g_app.eq_band_scales[i], g_app.eq_band_tenths[i]);
-    }
+    if (g_app.eq_btn_del_preset) XtSetSensitive(g_app.eq_btn_del_preset, g_app.active_custom_eq >= 0 ? True : False);
     g_app.eq_updating = false;
+    draw_eq_canvas();
 }
 
 static void apply_eq_to_engine(void)
@@ -1264,7 +1478,13 @@ static void ui_timer_cb(XtPointer cd, XtIntervalId *id)
     }
 
     draw_lcd_canvas();
+    if (g_app.show_eq) draw_eq_canvas();
     render_dynamic_icon(st);
+    if (g_app.mpris) {
+        ck_audio_mpris_update(g_app.mpris, st, g_app.volume_percent,
+                              g_app.playlist.shuffle, g_app.playlist.repeat_mode);
+        ck_audio_mpris_poll(g_app.mpris);
+    }
     g_app.ui_timer = XtAppAddTimeOut(g_app.app_ctx, UI_TICK_MS, ui_timer_cb, NULL);
 }
 
@@ -1430,7 +1650,318 @@ static void on_menu_time_rem_cb(Widget w, XtPointer cd, XtPointer call_data)
     if (cbs) set_time_remaining(cbs->set ? true : false);
 }
 
-/* ---------- Equalizer Callbacks ---------- */
+static void on_menu_replaygain_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd;
+    XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
+    if (!cbs) return;
+    g_app.replaygain_enabled = cbs->set ? true : false;
+    ck_audio_engine_set_replaygain(g_app.engine, g_app.replaygain_enabled);
+    draw_lcd_canvas();
+    save_app_config();
+}
+
+static void on_menu_icon_art_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd;
+    XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
+    if (!cbs) return;
+    g_app.icon_album_art = cbs->set ? true : false;
+    g_app.icon_cache_valid = false;
+    render_dynamic_icon(&g_app.last_state);
+    save_app_config();
+}
+
+/* ---------- Interactive Custom EQ Bars, Response Curve & Custom Presets ---------- */
+
+static void draw_eq_canvas(void)
+{
+    if (!g_app.show_eq || !g_app.eq_canvas || !XtIsRealized(g_app.eq_canvas)) return;
+    Display *dpy = XtDisplay(g_app.eq_canvas);
+    Window win = XtWindow(g_app.eq_canvas);
+    int screen = DefaultScreen(dpy);
+
+    Dimension w = 0, h = 0;
+    XtVaGetValues(g_app.eq_canvas, XmNwidth, &w, XmNheight, &h, NULL);
+    if (w < 200 || h < 110) return;
+
+    if (!g_app.eq_gc) g_app.eq_gc = XCreateGC(dpy, win, 0, NULL);
+    if (g_app.eq_backbuf == None || w > g_app.eq_buf_w || h > g_app.eq_buf_h) {
+        Dimension aw = w > 1280 ? w : 1280;
+        Dimension ah = h > 320 ? h : 320;
+        Pixmap nb = XCreatePixmap(dpy, win, aw, ah, (unsigned int)DefaultDepth(dpy, screen));
+        if (g_app.eq_backbuf != None) XFreePixmap(dpy, g_app.eq_backbuf);
+        g_app.eq_backbuf = nb;
+        g_app.eq_buf_w = aw;
+        g_app.eq_buf_h = ah;
+    }
+
+    const CkAudioLiveState *st = &g_app.last_state;
+
+    /* Match the surrounding Motif EQ panel's exact active CDE palette colors */
+    Pixel eq_bg = g_app.col_bg;
+    Pixel eq_fg = g_app.col_fg;
+    Pixel eq_ts = g_app.col_top_shadow;
+    Pixel eq_bs = g_app.col_bot_shadow;
+    XtVaGetValues(g_app.eq_canvas,
+                  XmNbackground, &eq_bg,
+                  XmNforeground, &eq_fg,
+                  XmNtopShadowColor, &eq_ts,
+                  XmNbottomShadowColor, &eq_bs, NULL);
+
+    /* Outer Motif background */
+    XSetForeground(dpy, g_app.eq_gc, eq_bg);
+    XFillRectangle(dpy, g_app.eq_backbuf, g_app.eq_gc, 0, 0, w, h);
+
+    /* Top section: Live Frequency-Response Curve Box */
+    int pad_x = 8;
+    int curve_x = pad_x;
+    int curve_y = 2;
+    int curve_w = (int)w - 2 * pad_x;
+    int curve_h = 40;
+
+    XSetForeground(dpy, g_app.eq_gc, g_app.col_lcd_bg);
+    XFillRectangle(dpy, g_app.eq_backbuf, g_app.eq_gc, curve_x, curve_y,
+                   (unsigned int)curve_w, (unsigned int)curve_h);
+    XSetForeground(dpy, g_app.eq_gc, eq_bs);
+    XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, curve_x, curve_y, curve_x + curve_w - 1, curve_y);
+    XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, curve_x, curve_y, curve_x, curve_y + curve_h - 1);
+    XSetForeground(dpy, g_app.eq_gc, eq_ts);
+    XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, curve_x, curve_y + curve_h - 1, curve_x + curve_w - 1, curve_y + curve_h - 1);
+    XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, curve_x + curve_w - 1, curve_y, curve_x + curve_w - 1, curve_y + curve_h - 1);
+
+    /* 0 dB center gridline */
+    int zero_y = curve_y + curve_h / 2;
+    XSetForeground(dpy, g_app.eq_gc, g_app.col_lcd_dim);
+    XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, curve_x + 2, zero_y, curve_x + curve_w - 3, zero_y);
+
+    /* Plot smooth composite biquad curve from 40 Hz to 18 kHz (log scale) */
+    int n_pts = curve_w - 6;
+    if (n_pts > 4 && n_pts <= 1280) {
+        XPoint pts[1280];
+        double log_lo = log10(40.0);
+        double log_hi = log10(18000.0);
+        for (int i = 0; i < n_pts; ++i) {
+            double frac = (double)i / (double)(n_pts - 1);
+            double freq = pow(10.0, log_lo + frac * (log_hi - log_lo));
+            double db = g_app.eq_enabled ? ck_audio_engine_eval_eq_db(g_app.engine, freq) : 0.0;
+            if (db > 13.0) db = 13.0;
+            if (db < -13.0) db = -13.0;
+            int py = zero_y - (int)(db * ((double)(curve_h - 6) / 26.0));
+            if (py < curve_y + 2) py = curve_y + 2;
+            if (py > curve_y + curve_h - 3) py = curve_y + curve_h - 3;
+            pts[i].x = (short)(curve_x + 3 + i);
+            pts[i].y = (short)py;
+        }
+        XSetForeground(dpy, g_app.eq_gc, g_app.eq_enabled ? g_app.col_accent : g_app.col_lcd_dim);
+        XDrawLines(dpy, g_app.eq_backbuf, g_app.eq_gc, pts, n_pts, CoordModeOrigin);
+    }
+
+    /* Lower section: 11 Interactive Custom EQ Columns (Pre + 10 bands) */
+    int cols = 11;
+    int col_area_w = (int)w - 2 * pad_x;
+    int col_w = col_area_w / cols;
+    if (col_w < 24) col_w = 24;
+    int col_x0 = pad_x + (col_area_w - col_w * cols) / 2;
+    int line_h = g_app.lcd_line_h > 0 ? (int)g_app.lcd_line_h : 15;
+    int val_y = curve_y + curve_h + 3;
+    int slider_top = val_y + line_h + 1;
+    int slider_bot = (int)h - line_h - 4;
+    if (slider_bot < slider_top + 36) slider_bot = slider_top + 36;
+
+    g_app.eq_col_x0 = col_x0;
+    g_app.eq_col_w = col_w;
+    g_app.eq_slider_top = slider_top;
+    g_app.eq_slider_bot = slider_bot;
+
+    int track_h = slider_bot - slider_top;
+    int track_w = col_w > 34 ? 18 : 14;
+    int thumb_h = 10;
+    int thumb_w = track_w + 6;
+
+    for (int col = 0; col < cols; ++col) {
+        int cx = col_x0 + col * col_w;
+        int center_x = cx + col_w / 2;
+        int tx = center_x - track_w / 2;
+
+        int tenths = (col == 0) ? g_app.eq_preamp_tenths : g_app.eq_band_tenths[col - 1];
+        double db = (double)tenths / 10.0;
+
+        /* Live numeric dB readout above bar */
+        char db_str[16];
+        if (tenths == 0) snprintf(db_str, sizeof(db_str), "0.0");
+        else snprintf(db_str, sizeof(db_str), "%+.1f", db);
+
+        XSetForeground(dpy, g_app.eq_gc, eq_fg);
+        XmString vxs = XmStringCreateLocalized(db_str);
+        XmStringDraw(dpy, g_app.eq_backbuf, g_app.lcd_rt, vxs, g_app.eq_gc,
+                     (Position)cx, (Position)val_y, (Dimension)col_w,
+                     XmALIGNMENT_CENTER, XmSTRING_DIRECTION_L_TO_R, NULL);
+        XmStringFree(vxs);
+
+        /* Recessed dark vertical bar trough */
+        XSetForeground(dpy, g_app.eq_gc, g_app.col_lcd_bg);
+        XFillRectangle(dpy, g_app.eq_backbuf, g_app.eq_gc, tx, slider_top,
+                       (unsigned int)track_w, (unsigned int)track_h);
+        XSetForeground(dpy, g_app.eq_gc, eq_bs);
+        XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, tx, slider_top, tx + track_w - 1, slider_top);
+        XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, tx, slider_top, tx, slider_bot - 1);
+        XSetForeground(dpy, g_app.eq_gc, eq_ts);
+        XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, tx, slider_bot - 1, tx + track_w - 1, slider_bot - 1);
+        XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, tx + track_w - 1, slider_top, tx + track_w - 1, slider_bot - 1);
+
+        /* Live real-time band energy meter rising inside the bar trough! */
+        int energy_pct = 0;
+        if (col == 0) {
+            energy_pct = ((int)st->vis.vu_left + (int)st->vis.vu_right) / 2;
+        } else {
+            energy_pct = (int)st->vis.eq_levels[col - 1];
+        }
+        int seg_h = 3, seg_gap = 1, stride = seg_h + seg_gap;
+        int inner_h = track_h - 4;
+        int max_segs = (inner_h + seg_gap) / stride;
+        if (max_segs < 1) max_segs = 1;
+        int lit = (energy_pct * max_segs + 50) / 100;
+        for (int s = 0; s < lit; ++s) {
+            int sy = slider_bot - 2 - (s + 1) * stride + seg_gap;
+            if (sy < slider_top + 2) break;
+            Pixel scol = g_app.col_meter_low;
+            if (s >= (max_segs * 4) / 5) scol = g_app.col_meter_high;
+            else if (s >= (max_segs * 3) / 5) scol = g_app.col_meter_mid;
+            XSetForeground(dpy, g_app.eq_gc, scol);
+            XFillRectangle(dpy, g_app.eq_backbuf, g_app.eq_gc,
+                           tx + 2, sy, (unsigned int)(track_w - 4), (unsigned int)seg_h);
+        }
+
+        /* 0 dB center tick marks beside the trough */
+        int mid_y = slider_top + track_h / 2;
+        XSetForeground(dpy, g_app.eq_gc, eq_bs);
+        XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, tx - 3, mid_y, tx - 1, mid_y);
+        XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, tx + track_w, mid_y, tx + track_w + 2, mid_y);
+
+        /* Interactive 3D Motif-beveled draggable fader thumb */
+        double norm = (120.0 - (double)tenths) / 240.0; /* +12 dB at top, -12 dB at bottom */
+        int thumb_y = slider_top + (int)(norm * (double)(track_h - thumb_h));
+        int thumb_x = center_x - thumb_w / 2;
+
+        XSetForeground(dpy, g_app.eq_gc, eq_bg);
+        XFillRectangle(dpy, g_app.eq_backbuf, g_app.eq_gc, thumb_x, thumb_y,
+                       (unsigned int)thumb_w, (unsigned int)thumb_h);
+        XSetForeground(dpy, g_app.eq_gc, eq_ts);
+        XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, thumb_x, thumb_y, thumb_x + thumb_w - 1, thumb_y);
+        XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, thumb_x, thumb_y, thumb_x, thumb_y + thumb_h - 1);
+        XSetForeground(dpy, g_app.eq_gc, eq_bs);
+        XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, thumb_x, thumb_y + thumb_h - 1, thumb_x + thumb_w - 1, thumb_y + thumb_h - 1);
+        XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc, thumb_x + thumb_w - 1, thumb_y, thumb_x + thumb_w - 1, thumb_y + thumb_h - 1);
+
+        /* Center grip line on thumb */
+        XSetForeground(dpy, g_app.eq_gc, g_app.eq_enabled ? eq_bs : eq_fg);
+        XDrawLine(dpy, g_app.eq_backbuf, g_app.eq_gc,
+                  thumb_x + 3, thumb_y + thumb_h / 2,
+                  thumb_x + thumb_w - 4, thumb_y + thumb_h / 2);
+
+        /* Frequency label underneath */
+        const char *flbl = (col == 0) ? "Pre" : CK_AUDIO_EQ_LABELS[col - 1];
+        XSetForeground(dpy, g_app.eq_gc, eq_fg);
+        XmString fxs = XmStringCreateLocalized((char *)flbl);
+        XmStringDraw(dpy, g_app.eq_backbuf, g_app.lcd_rt, fxs, g_app.eq_gc,
+                     (Position)cx, (Position)(slider_bot + 2), (Dimension)col_w,
+                     XmALIGNMENT_CENTER, XmSTRING_DIRECTION_L_TO_R, NULL);
+        XmStringFree(fxs);
+    }
+
+    XCopyArea(dpy, g_app.eq_backbuf, win, g_app.eq_gc, 0, 0, w, h, 0, 0);
+}
+
+static void eq_set_col_tenths(int col, int tenths, bool auto_enable)
+{
+    if (tenths < -120) tenths = -120;
+    if (tenths > 120) tenths = 120;
+    if (col == 0) {
+        g_app.eq_preamp_tenths = tenths;
+        ck_audio_engine_set_eq_preamp(g_app.engine, (double)tenths / 10.0);
+    } else if (col >= 1 && col <= CK_AUDIO_EQ_BANDS) {
+        g_app.eq_band_tenths[col - 1] = tenths;
+        ck_audio_engine_set_eq_band(g_app.engine, col - 1, (double)tenths / 10.0);
+    }
+    if (auto_enable && !g_app.eq_enabled) {
+        g_app.eq_enabled = true;
+        ck_audio_engine_set_eq_enabled(g_app.engine, true);
+        if (g_app.eq_toggle_on) XmToggleButtonSetState(g_app.eq_toggle_on, True, False);
+    }
+    g_app.active_custom_eq = -1;
+    if (g_app.eq_btn_del_preset) XtSetSensitive(g_app.eq_btn_del_preset, False);
+    draw_eq_canvas();
+}
+
+static int eq_tenths_from_y(int y)
+{
+    int top = g_app.eq_slider_top + 5;
+    int bot = g_app.eq_slider_bot - 5;
+    if (bot <= top) return 0;
+    double norm = (double)(y - top) / (double)(bot - top);
+    if (norm < 0.0) norm = 0.0;
+    if (norm > 1.0) norm = 1.0;
+    int tenths = (int)lrint(120.0 - norm * 240.0);
+    if (tenths > -6 && tenths < 6) tenths = 0; /* gentle 0 dB center detent */
+    return tenths;
+}
+
+static void on_eq_canvas_expose_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd; (void)call_data;
+    draw_eq_canvas();
+}
+
+static void on_eq_canvas_input_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd;
+    XmDrawingAreaCallbackStruct *cbs = (XmDrawingAreaCallbackStruct *)call_data;
+    if (!cbs || !cbs->event) return;
+
+    if (cbs->event->type == ButtonPress) {
+        XButtonEvent *bev = &cbs->event->xbutton;
+        if (g_app.eq_col_w <= 0) return;
+        int col = (bev->x - g_app.eq_col_x0) / g_app.eq_col_w;
+        if (col < 0 || col >= 11) return;
+
+        if (bev->button == Button4 || bev->button == Button5) {
+            int cur = (col == 0) ? g_app.eq_preamp_tenths : g_app.eq_band_tenths[col - 1];
+            eq_set_col_tenths(col, cur + (bev->button == Button4 ? 10 : -10), true);
+            save_app_config();
+            return;
+        }
+        if (bev->button == Button1) {
+            /* Double-click snaps band back to 0.0 dB */
+            if (col == g_app.eq_last_click_col && (bev->time - g_app.eq_last_click_time) < 350) {
+                eq_set_col_tenths(col, 0, false);
+                g_app.eq_drag_col = -1;
+                g_app.eq_last_click_col = -1;
+                save_app_config();
+                return;
+            }
+            g_app.eq_last_click_col = col;
+            g_app.eq_last_click_time = bev->time;
+            if (bev->y >= g_app.eq_slider_top - 8 && bev->y <= g_app.eq_slider_bot + 8) {
+                g_app.eq_drag_col = col;
+                eq_set_col_tenths(col, eq_tenths_from_y(bev->y), true);
+            }
+        }
+    } else if (cbs->event->type == ButtonRelease) {
+        if (g_app.eq_drag_col >= 0) {
+            g_app.eq_drag_col = -1;
+            save_app_config();
+        }
+    }
+}
+
+static void on_eq_canvas_motion_eh(Widget w, XtPointer cd, XEvent *event, Boolean *cont)
+{
+    (void)w; (void)cd;
+    *cont = True;
+    if (!event || event->type != MotionNotify || g_app.eq_drag_col < 0) return;
+    eq_set_col_tenths(g_app.eq_drag_col, eq_tenths_from_y(event->xmotion.y), true);
+}
 
 static void on_eq_on_cb(Widget w, XtPointer cd, XtPointer call_data)
 {
@@ -1440,45 +1971,166 @@ static void on_eq_on_cb(Widget w, XtPointer cd, XtPointer call_data)
     if (!cbs) return;
     g_app.eq_enabled = cbs->set ? true : false;
     ck_audio_engine_set_eq_enabled(g_app.engine, g_app.eq_enabled);
+    draw_eq_canvas();
     save_app_config();
-}
-
-static void on_eq_preamp_cb(Widget w, XtPointer cd, XtPointer call_data)
-{
-    (void)w; (void)cd;
-    if (g_app.eq_updating) return;
-    XmScaleCallbackStruct *cbs = (XmScaleCallbackStruct *)call_data;
-    if (!cbs) return;
-    g_app.eq_preamp_tenths = cbs->value;
-    ck_audio_engine_set_eq_preamp(g_app.engine, (double)cbs->value / 10.0);
-    if (cbs->reason == XmCR_VALUE_CHANGED) save_app_config();
-}
-
-static void on_eq_band_cb(Widget w, XtPointer cd, XtPointer call_data)
-{
-    (void)w;
-    if (g_app.eq_updating) return;
-    int band = (int)(intptr_t)cd;
-    XmScaleCallbackStruct *cbs = (XmScaleCallbackStruct *)call_data;
-    if (!cbs || band < 0 || band >= CK_AUDIO_EQ_BANDS) return;
-    g_app.eq_band_tenths[band] = cbs->value;
-    ck_audio_engine_set_eq_band(g_app.engine, band, (double)cbs->value / 10.0);
-    if (cbs->reason == XmCR_VALUE_CHANGED) save_app_config();
 }
 
 static void on_eq_preset_cb(Widget w, XtPointer cd, XtPointer call_data)
 {
     (void)w; (void)call_data;
     int idx = (int)(intptr_t)cd;
-    const CkAudioEqPreset *p = ck_audio_eq_preset_get(idx);
-    g_app.eq_preamp_tenths = (int)(p->preamp_db * 10.0);
-    for (int i = 0; i < CK_AUDIO_EQ_BANDS; ++i) {
-        g_app.eq_band_tenths[i] = (int)(p->band_db[i] * 10.0);
+    int n_builtin = ck_audio_eq_preset_count();
+    if (idx < n_builtin) {
+        const CkAudioEqPreset *p = ck_audio_eq_preset_get(idx);
+        g_app.eq_preamp_tenths = (int)lrint(p->preamp_db * 10.0);
+        for (int i = 0; i < CK_AUDIO_EQ_BANDS; ++i) {
+            g_app.eq_band_tenths[i] = (int)lrint(p->band_db[i] * 10.0);
+        }
+        g_app.active_custom_eq = -1;
+        if (idx != 0) g_app.eq_enabled = true;
+    } else {
+        int cidx = idx - n_builtin;
+        if (cidx >= 0 && cidx < g_app.custom_eq_count) {
+            const CkAudioCustomEqPreset *cp = &g_app.custom_eq[cidx];
+            g_app.eq_preamp_tenths = (int)lrint(cp->preamp_db * 10.0);
+            for (int i = 0; i < CK_AUDIO_EQ_BANDS; ++i) {
+                g_app.eq_band_tenths[i] = (int)lrint(cp->band_db[i] * 10.0);
+            }
+            g_app.active_custom_eq = cidx;
+            g_app.eq_enabled = true;
+        }
     }
-    if (idx != 0) g_app.eq_enabled = true;
-    sync_eq_widgets_from_state();
     apply_eq_to_engine();
+    sync_eq_widgets_from_state();
     save_app_config();
+}
+
+static void save_custom_eq_file(void)
+{
+    char path[PATH_MAX] = {0};
+    config_build_path(path, sizeof(path), CK_AUDIO_EQ_PRESET_FILE);
+    if (path[0]) {
+        ck_audio_custom_eq_save(path, g_app.custom_eq, g_app.custom_eq_count);
+    }
+}
+
+static Widget add_menu_item(Widget menu, const char *name, const char *label,
+                            const char *accel, const char *accel_text,
+                            XtCallbackProc cb, XtPointer cd);
+
+static void rebuild_eq_preset_menu(void)
+{
+    if (!g_app.eq_preset_menu) return;
+    WidgetList children = NULL;
+    Cardinal nchildren = 0;
+    XtVaGetValues(g_app.eq_preset_menu, XmNchildren, &children, XmNnumChildren, &nchildren, NULL);
+    for (Cardinal i = 0; i < nchildren; ++i) {
+        XtDestroyWidget(children[i]);
+    }
+    int n_builtin = ck_audio_eq_preset_count();
+    for (int i = 0; i < n_builtin; ++i) {
+        const CkAudioEqPreset *p = ck_audio_eq_preset_get(i);
+        add_menu_item(g_app.eq_preset_menu, "eqPresetItem", p->name, NULL, NULL,
+                      on_eq_preset_cb, (XtPointer)(intptr_t)i);
+    }
+    if (g_app.custom_eq_count > 0) {
+        XtVaCreateManagedWidget("eqPresetSep", xmSeparatorWidgetClass, g_app.eq_preset_menu, NULL);
+        for (int i = 0; i < g_app.custom_eq_count; ++i) {
+            add_menu_item(g_app.eq_preset_menu, "eqCustomItem", g_app.custom_eq[i].name, NULL, NULL,
+                          on_eq_preset_cb, (XtPointer)(intptr_t)(n_builtin + i));
+        }
+    }
+}
+
+static void on_eq_save_preset_ok_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)call_data;
+    Widget field = (Widget)cd;
+    char *name = field ? XmTextFieldGetString(field) : NULL;
+    if (name && name[0]) {
+        /* Sanitize '|' delimiter */
+        for (char *p = name; *p; ++p) if (*p == '|') *p = '-';
+        int slot = -1;
+        for (int i = 0; i < g_app.custom_eq_count; ++i) {
+            if (strcasecmp(g_app.custom_eq[i].name, name) == 0) { slot = i; break; }
+        }
+        if (slot < 0 && g_app.custom_eq_count < CK_AUDIO_MAX_CUSTOM_EQ) {
+            slot = g_app.custom_eq_count++;
+        }
+        if (slot >= 0) {
+            snprintf(g_app.custom_eq[slot].name, sizeof(g_app.custom_eq[slot].name), "%s", name);
+            g_app.custom_eq[slot].preamp_db = (double)g_app.eq_preamp_tenths / 10.0;
+            for (int b = 0; b < CK_AUDIO_EQ_BANDS; ++b) {
+                g_app.custom_eq[slot].band_db[b] = (double)g_app.eq_band_tenths[b] / 10.0;
+            }
+            g_app.active_custom_eq = slot;
+            save_custom_eq_file();
+            rebuild_eq_preset_menu();
+            sync_eq_widgets_from_state();
+        }
+    }
+    if (name) XtFree(name);
+    if (field && XtParent(field)) XtUnmanageChild(XtParent(field));
+}
+
+static void on_unmanage_client_cb(Widget w, XtPointer cd, XtPointer call_data);
+
+static void on_eq_save_preset_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd; (void)call_data;
+    static Widget dlg = NULL;
+    static Widget field = NULL;
+    if (!dlg) {
+        Widget shell = XmCreateDialogShell(g_app.toplevel, "saveEqShell", NULL, 0);
+        XtVaSetValues(shell, XmNtitle, "Save Custom EQ Preset", NULL);
+        dlg = XtVaCreateWidget("saveEqForm", xmFormWidgetClass, shell,
+                               XmNmarginWidth, 10, XmNmarginHeight, 10,
+                               XmNwidth, 320, NULL);
+        XmString lxs = XmStringCreateLocalized("Preset name:");
+        Widget lbl = XtVaCreateManagedWidget("saveEqLbl", xmLabelWidgetClass, dlg,
+                                             XmNlabelString, lxs,
+                                             XmNtopAttachment, XmATTACH_FORM,
+                                             XmNleftAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(lxs);
+        field = XtVaCreateManagedWidget("saveEqField", xmTextFieldWidgetClass, dlg,
+                                        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, lbl, XmNtopOffset, 4,
+                                        XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, NULL);
+        XmString cxs = XmStringCreateLocalized("Cancel");
+        Widget bc = XtVaCreateManagedWidget("saveEqCancel", xmPushButtonWidgetClass, dlg,
+                                            XmNlabelString, cxs, XmNmarginWidth, 10,
+                                            XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, field, XmNtopOffset, 8,
+                                            XmNrightAttachment, XmATTACH_FORM, XmNbottomAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(cxs);
+        XtAddCallback(bc, XmNactivateCallback, on_unmanage_client_cb, dlg);
+        XmString sxs = XmStringCreateLocalized("Save");
+        Widget bs = XtVaCreateManagedWidget("saveEqOk", xmPushButtonWidgetClass, dlg,
+                                            XmNlabelString, sxs, XmNmarginWidth, 12,
+                                            XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, field, XmNtopOffset, 8,
+                                            XmNrightAttachment, XmATTACH_WIDGET, XmNrightWidget, bc, XmNrightOffset, 8,
+                                            XmNbottomAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(sxs);
+        XtAddCallback(bs, XmNactivateCallback, on_eq_save_preset_ok_cb, field);
+        XtAddCallback(field, XmNactivateCallback, on_eq_save_preset_ok_cb, field);
+    }
+    XmTextFieldSetString(field, "");
+    XtManageChild(dlg);
+    XmProcessTraversal(field, XmTRAVERSE_CURRENT);
+}
+
+static void on_eq_delete_preset_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd; (void)call_data;
+    int idx = g_app.active_custom_eq;
+    if (idx < 0 || idx >= g_app.custom_eq_count) return;
+    if (idx + 1 < g_app.custom_eq_count) {
+        memmove(&g_app.custom_eq[idx], &g_app.custom_eq[idx + 1],
+                (size_t)(g_app.custom_eq_count - idx - 1) * sizeof(CkAudioCustomEqPreset));
+    }
+    g_app.custom_eq_count--;
+    g_app.active_custom_eq = -1;
+    save_custom_eq_file();
+    rebuild_eq_preset_menu();
+    sync_eq_widgets_from_state();
 }
 
 /* ---------- Playlist Callbacks ---------- */
@@ -1494,11 +2146,46 @@ static void on_pl_default_action_cb(Widget w, XtPointer cd, XtPointer call_data)
 static void on_pl_remove_cb(Widget w, XtPointer cd, XtPointer call_data)
 {
     (void)w; (void)cd; (void)call_data;
-    int idx = get_selected_playlist_index();
-    if (idx >= 0 && ck_playlist_remove(&g_app.playlist, idx)) {
-        refresh_playlist_widget();
-        save_user_playlist();
+    if (!g_app.pl_list) return;
+    int *pos_list = NULL;
+    int pos_count = 0;
+    if (XmListGetSelectedPos(g_app.pl_list, &pos_list, &pos_count) && pos_count > 0 && pos_list) {
+        int *indices = (int *)malloc((size_t)pos_count * sizeof(int));
+        if (indices) {
+            for (int i = 0; i < pos_count; ++i) indices[i] = pos_list[i] - 1;
+            if (ck_playlist_remove_many(&g_app.playlist, indices, (size_t)pos_count) > 0) {
+                refresh_playlist_widget();
+                save_user_playlist();
+            }
+            free(indices);
+        }
+        XtFree((char *)pos_list);
     }
+}
+
+static void on_pl_key_eh(Widget w, XtPointer cd, XEvent *event, Boolean *cont)
+{
+    (void)w; (void)cd;
+    *cont = True;
+    if (!event || event->type != KeyPress) return;
+    KeySym ks = XLookupKeysym(&event->xkey, 0);
+    if (ks == XK_Delete || ks == XK_BackSpace) {
+        on_pl_remove_cb(NULL, NULL, NULL);
+        *cont = False;
+    }
+}
+
+static void on_seek_wheel_eh(Widget w, XtPointer cd, XEvent *event, Boolean *cont)
+{
+    (void)w; (void)cd;
+    *cont = True;
+    if (!event || event->type != ButtonPress) return;
+    if (event->xbutton.button != Button4 && event->xbutton.button != Button5) return;
+    if (!g_app.last_state.has_track || g_app.last_state.is_stream) return;
+    int64_t delta = (event->xbutton.button == Button4) ? 5000000LL : -5000000LL;
+    int64_t target = (int64_t)g_app.last_state.position_us + delta;
+    if (target < 0) target = 0;
+    ck_audio_engine_seek_us(g_app.engine, (uint64_t)target);
 }
 
 static void on_pl_clear_cb(Widget w, XtPointer cd, XtPointer call_data)
@@ -1822,42 +2509,341 @@ static void on_jump_to_track_cb(Widget w, XtPointer cd, XtPointer call_data)
     XmProcessTraversal(g_app.jump_filter, XmTRAVERSE_CURRENT);
 }
 
-/* ---------- Track Info Dialog (Alt+3 / Ctrl+I) ---------- */
+/* ---------- Open URL / Stream Dialog (Ctrl+U) ---------- */
+
+static void open_url_action(bool enqueue)
+{
+    if (!g_app.url_field) return;
+    char *url = XmTextFieldGetString(g_app.url_field);
+    if (url) {
+        char *p = url;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (p[0]) {
+            open_or_enqueue_path(p, enqueue);
+        }
+        XtFree(url);
+    }
+    if (g_app.url_dlg) XtUnmanageChild(g_app.url_dlg);
+}
+
+static void on_url_play_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd; (void)call_data;
+    open_url_action(false);
+}
+
+static void on_url_enqueue_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd; (void)call_data;
+    open_url_action(true);
+}
+
+static void on_open_url_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd; (void)call_data;
+    if (!g_app.url_dlg) {
+        Widget shell = XmCreateDialogShell(g_app.toplevel, "openUrlShell", NULL, 0);
+        XtVaSetValues(shell, XmNtitle, "Open URL / Internet Radio Stream", NULL);
+        g_app.url_dlg = XtVaCreateWidget("urlForm", xmFormWidgetClass, shell,
+                                         XmNmarginWidth, 10, XmNmarginHeight, 10,
+                                         XmNwidth, 480, NULL);
+        XmString lxs = XmStringCreateLocalized("Stream URL (HTTP/HTTPS Icecast, Shoutcast, .m3u, .pls):");
+        Widget lbl = XtVaCreateManagedWidget("urlLbl", xmLabelWidgetClass, g_app.url_dlg,
+                                             XmNlabelString, lxs,
+                                             XmNtopAttachment, XmATTACH_FORM,
+                                             XmNleftAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(lxs);
+
+        g_app.url_field = XtVaCreateManagedWidget("urlField", xmTextFieldWidgetClass, g_app.url_dlg,
+                                                  XmNtopAttachment, XmATTACH_WIDGET,
+                                                  XmNtopWidget, lbl, XmNtopOffset, 6,
+                                                  XmNleftAttachment, XmATTACH_FORM,
+                                                  XmNrightAttachment, XmATTACH_FORM, NULL);
+        XtAddCallback(g_app.url_field, XmNactivateCallback, on_url_play_cb, NULL);
+
+        XmString cxs = XmStringCreateLocalized("Cancel");
+        Widget bc = XtVaCreateManagedWidget("urlCancel", xmPushButtonWidgetClass, g_app.url_dlg,
+                                            XmNlabelString, cxs, XmNmarginWidth, 10,
+                                            XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.url_field, XmNtopOffset, 10,
+                                            XmNrightAttachment, XmATTACH_FORM,
+                                            XmNbottomAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(cxs);
+        XtAddCallback(bc, XmNactivateCallback, on_unmanage_client_cb, g_app.url_dlg);
+
+        XmString exs = XmStringCreateLocalized("Add to Playlist");
+        Widget be = XtVaCreateManagedWidget("urlEnq", xmPushButtonWidgetClass, g_app.url_dlg,
+                                            XmNlabelString, exs, XmNmarginWidth, 10,
+                                            XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.url_field, XmNtopOffset, 10,
+                                            XmNrightAttachment, XmATTACH_WIDGET, XmNrightWidget, bc, XmNrightOffset, 8,
+                                            XmNbottomAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(exs);
+        XtAddCallback(be, XmNactivateCallback, on_url_enqueue_cb, NULL);
+
+        XmString pxs = XmStringCreateLocalized("Play Now");
+        Widget bp = XtVaCreateManagedWidget("urlPlay", xmPushButtonWidgetClass, g_app.url_dlg,
+                                            XmNlabelString, pxs, XmNmarginWidth, 12,
+                                            XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.url_field, XmNtopOffset, 10,
+                                            XmNrightAttachment, XmATTACH_WIDGET, XmNrightWidget, be, XmNrightOffset, 8,
+                                            XmNbottomAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(pxs);
+        XtAddCallback(bp, XmNactivateCallback, on_url_play_cb, NULL);
+    }
+    XmTextFieldSetString(g_app.url_field, "https://");
+    XtManageChild(g_app.url_dlg);
+    XmProcessTraversal(g_app.url_field, XmTRAVERSE_CURRENT);
+}
+
+/* ---------- Demos & Curated Independent Internet Radio Dialog ---------- */
+
+static void update_demos_desc(int sel_pos_1based)
+{
+    if (!g_app.demos_desc_label) return;
+    if (sel_pos_1based <= 1) {
+        set_label_text(g_app.demos_desc_label,
+                       "Offline Classical MIDI Demo: 10 complete public-domain J.S. Bach compositions (BWV 846..565).");
+    } else {
+        int ridx = sel_pos_1based - 2;
+        if (ridx >= 0 && ridx < ck_audio_radio_station_count()) {
+            const CkRadioStation *rs = ck_audio_radio_station_get(ridx);
+            char desc[320];
+            snprintf(desc, sizeof(desc), "%s  -  %s", rs->genre, rs->description);
+            set_label_text(g_app.demos_desc_label, desc);
+        }
+    }
+}
+
+static void on_demos_select_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd;
+    XmListCallbackStruct *cbs = (XmListCallbackStruct *)call_data;
+    if (cbs) update_demos_desc(cbs->item_position);
+}
+
+static void activate_demos_selection(bool enqueue)
+{
+    if (!g_app.demos_list) return;
+    int *pos = NULL;
+    int cnt = 0;
+    int sel = 1;
+    if (XmListGetSelectedPos(g_app.demos_list, &pos, &cnt) && cnt > 0 && pos) {
+        sel = pos[0];
+        XtFree((char *)pos);
+    }
+    if (sel <= 1) {
+        if (enqueue) {
+            char demo_m3u[PATH_MAX];
+            if (resolve_demo_playlist_path(demo_m3u, sizeof(demo_m3u))) {
+                ck_playlist_load_file(&g_app.playlist, demo_m3u, false);
+                refresh_playlist_widget();
+                save_user_playlist();
+            }
+        } else {
+            load_demo_playlist(true);
+        }
+    } else {
+        int ridx = sel - 2;
+        if (ridx >= 0 && ridx < ck_audio_radio_station_count()) {
+            const CkRadioStation *rs = ck_audio_radio_station_get(ridx);
+            if (!enqueue) {
+                ck_playlist_clear(&g_app.playlist);
+                g_app.playlist_name[0] = '\0';
+            }
+            int idx = ck_playlist_add_file(&g_app.playlist, rs->url, rs->name, -1);
+            refresh_playlist_widget();
+            save_user_playlist();
+            if (idx >= 0 && !enqueue) {
+                play_playlist_index(idx, true, false);
+            }
+        }
+    }
+    if (!enqueue && g_app.demos_dlg) XtUnmanageChild(g_app.demos_dlg);
+}
+
+static void on_demos_play_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd; (void)call_data;
+    activate_demos_selection(false);
+}
+
+static void on_demos_add_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd; (void)call_data;
+    activate_demos_selection(true);
+}
+
+static void on_demos_radio_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd; (void)call_data;
+    if (!g_app.demos_dlg) {
+        Widget shell = XmCreateDialogShell(g_app.toplevel, "demosRadioShell", NULL, 0);
+        XtVaSetValues(shell, XmNtitle, "Demos & Curated Independent Radio", NULL);
+        g_app.demos_dlg = XtVaCreateWidget("demosForm", xmFormWidgetClass, shell,
+                                           XmNmarginWidth, 10, XmNmarginHeight, 10,
+                                           XmNwidth, 540, XmNheight, 370, NULL);
+
+        XmString hxs = XmStringCreateLocalized("Choose an offline classical MIDI demo or an independent listener-supported radio stream:");
+        Widget hdr = XtVaCreateManagedWidget("demosHdr", xmLabelWidgetClass, g_app.demos_dlg,
+                                             XmNlabelString, hxs,
+                                             XmNalignment, XmALIGNMENT_BEGINNING,
+                                             XmNtopAttachment, XmATTACH_FORM,
+                                             XmNleftAttachment, XmATTACH_FORM,
+                                             XmNrightAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(hxs);
+
+        XmString cxs = XmStringCreateLocalized("Close");
+        Widget bc = XtVaCreateManagedWidget("demosClose", xmPushButtonWidgetClass, g_app.demos_dlg,
+                                            XmNlabelString, cxs, XmNmarginWidth, 12,
+                                            XmNbottomAttachment, XmATTACH_FORM,
+                                            XmNrightAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(cxs);
+        XtAddCallback(bc, XmNactivateCallback, on_unmanage_client_cb, g_app.demos_dlg);
+
+        XmString axs = XmStringCreateLocalized("Add to Playlist");
+        Widget ba = XtVaCreateManagedWidget("demosAdd", xmPushButtonWidgetClass, g_app.demos_dlg,
+                                            XmNlabelString, axs, XmNmarginWidth, 10,
+                                            XmNbottomAttachment, XmATTACH_FORM,
+                                            XmNrightAttachment, XmATTACH_WIDGET, XmNrightWidget, bc, XmNrightOffset, 8, NULL);
+        XmStringFree(axs);
+        XtAddCallback(ba, XmNactivateCallback, on_demos_add_cb, NULL);
+
+        XmString pxs = XmStringCreateLocalized("Play Now");
+        Widget bp = XtVaCreateManagedWidget("demosPlay", xmPushButtonWidgetClass, g_app.demos_dlg,
+                                            XmNlabelString, pxs, XmNmarginWidth, 12,
+                                            XmNbottomAttachment, XmATTACH_FORM,
+                                            XmNrightAttachment, XmATTACH_WIDGET, XmNrightWidget, ba, XmNrightOffset, 8, NULL);
+        XmStringFree(pxs);
+        XtAddCallback(bp, XmNactivateCallback, on_demos_play_cb, NULL);
+
+        XmString dxs = XmStringCreateLocalized("");
+        g_app.demos_desc_label = XtVaCreateManagedWidget("demosDesc", xmLabelWidgetClass, g_app.demos_dlg,
+                                                         XmNlabelString, dxs,
+                                                         XmNalignment, XmALIGNMENT_BEGINNING,
+                                                         XmNbottomAttachment, XmATTACH_WIDGET,
+                                                         XmNbottomWidget, bc, XmNbottomOffset, 8,
+                                                         XmNleftAttachment, XmATTACH_FORM,
+                                                         XmNrightAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(dxs);
+
+        Arg args[4];
+        int n = 0;
+        XtSetArg(args[n], XmNselectionPolicy, XmBROWSE_SELECT); n++;
+        XtSetArg(args[n], XmNvisibleItemCount, 12); n++;
+        g_app.demos_list = XmCreateScrolledList(g_app.demos_dlg, "demosList", args, n);
+        XtVaSetValues(XtParent(g_app.demos_list),
+                      XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, hdr, XmNtopOffset, 6,
+                      XmNleftAttachment, XmATTACH_FORM,
+                      XmNrightAttachment, XmATTACH_FORM,
+                      XmNbottomAttachment, XmATTACH_WIDGET,
+                      XmNbottomWidget, g_app.demos_desc_label, XmNbottomOffset, 6, NULL);
+        XtAddCallback(g_app.demos_list, XmNbrowseSelectionCallback, on_demos_select_cb, NULL);
+        XtAddCallback(g_app.demos_list, XmNdefaultActionCallback, on_demos_play_cb, NULL);
+
+        int n_radio = ck_audio_radio_station_count();
+        XmString *items = (XmString *)calloc((size_t)(1 + n_radio), sizeof(XmString));
+        if (items) {
+            items[0] = XmStringCreateLocalized("[DEMO]  J.S. Bach Masterworks (10 Public-Domain MIDI Tracks)");
+            for (int i = 0; i < n_radio; ++i) {
+                const CkRadioStation *rs = ck_audio_radio_station_get(i);
+                char row[256];
+                snprintf(row, sizeof(row), "[RADIO] %s  (%s)", rs->name, rs->genre);
+                items[1 + i] = XmStringCreateLocalized(row);
+            }
+            XmListAddItemsUnselected(g_app.demos_list, items, 1 + n_radio, 1);
+            for (int i = 0; i < 1 + n_radio; ++i) XmStringFree(items[i]);
+            free(items);
+            XmListSelectPos(g_app.demos_list, 1, False);
+            update_demos_desc(1);
+        }
+        XtManageChild(g_app.demos_list);
+    }
+    XtManageChild(g_app.demos_dlg);
+}
+
+/* ---------- Track Info Dialog (Alt+3 / Ctrl+I) + Embedded Album Art ---------- */
+
+static void draw_info_album_art(void)
+{
+    if (!g_app.info_art_canvas || !XtIsRealized(g_app.info_art_canvas)) return;
+    Display *dpy = XtDisplay(g_app.info_art_canvas);
+    Window win = XtWindow(g_app.info_art_canvas);
+    Dimension w = 0, h = 0;
+    XtVaGetValues(g_app.info_art_canvas, XmNwidth, &w, XmNheight, &h, NULL);
+    if (w < 16 || h < 16) return;
+
+    GC gc = XCreateGC(dpy, win, 0, NULL);
+    XSetForeground(dpy, gc, g_app.col_lcd_bg);
+    XFillRectangle(dpy, win, gc, 0, 0, w, h);
+
+    refresh_art_cache_if_needed(&g_app.last_state);
+    if (g_app.has_art_cache && g_app.art_w > 0 && g_app.art_h > 0) {
+        int dw = (int)w - 4, dh = (int)h - 4;
+        if (g_app.art_w > g_app.art_h) {
+            dh = (dw * g_app.art_h) / g_app.art_w;
+        } else {
+            dw = (dh * g_app.art_w) / g_app.art_h;
+        }
+        int dx = ((int)w - dw) / 2;
+        int dy = ((int)h - dh) / 2;
+        draw_rgb24_scaled(dpy, win, gc, g_app.art_rgb, g_app.art_w, g_app.art_h, dx, dy, dw, dh);
+    } else if (g_app.lcd_rt) {
+        XSetForeground(dpy, gc, g_app.col_lcd_dim);
+        XmString xs = XmStringCreateLocalized("No Cover Art");
+        XmStringDraw(dpy, win, g_app.lcd_rt, xs, gc, 4, (Position)(h / 2 - 8),
+                     (Dimension)(w - 8), XmALIGNMENT_CENTER, XmSTRING_DIRECTION_L_TO_R, NULL);
+        XmStringFree(xs);
+    }
+    XFreeGC(dpy, gc);
+}
+
+static void on_info_art_expose_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd; (void)call_data;
+    draw_info_album_art();
+}
 
 static void on_track_info_cb(Widget w, XtPointer cd, XtPointer call_data)
 {
     (void)w; (void)cd; (void)call_data;
-    static Widget info_dlg = NULL;
-    static Widget info_text = NULL;
-    if (!info_dlg) {
+    if (!g_app.info_dlg) {
         Widget shell = XmCreateDialogShell(g_app.toplevel, "trackInfoShell", NULL, 0);
         XtVaSetValues(shell, XmNtitle, "Track Information", NULL);
-        info_dlg = XtVaCreateWidget("infoForm", xmFormWidgetClass, shell,
-                                    XmNmarginWidth, 10, XmNmarginHeight, 10,
-                                    XmNwidth, 460, XmNheight, 260, NULL);
+        g_app.info_dlg = XtVaCreateWidget("infoForm", xmFormWidgetClass, shell,
+                                          XmNmarginWidth, 10, XmNmarginHeight, 10,
+                                          XmNwidth, 540, XmNheight, 270, NULL);
         XmString close_xs = XmStringCreateLocalized("Close");
-        Widget btn_close = XtVaCreateManagedWidget("btnInfoClose", xmPushButtonWidgetClass, info_dlg,
+        Widget btn_close = XtVaCreateManagedWidget("btnInfoClose", xmPushButtonWidgetClass, g_app.info_dlg,
                                                    XmNlabelString, close_xs,
                                                    XmNbottomAttachment, XmATTACH_FORM,
                                                    XmNrightAttachment, XmATTACH_FORM,
                                                    XmNmarginWidth, 14, NULL);
         XmStringFree(close_xs);
-        XtAddCallback(btn_close, XmNactivateCallback, on_unmanage_client_cb, info_dlg);
+        XtAddCallback(btn_close, XmNactivateCallback, on_unmanage_client_cb, g_app.info_dlg);
+
+        Widget art_frame = XtVaCreateManagedWidget("infoArtFrame", xmFrameWidgetClass, g_app.info_dlg,
+                                                   XmNshadowType, XmSHADOW_IN,
+                                                   XmNtopAttachment, XmATTACH_FORM,
+                                                   XmNleftAttachment, XmATTACH_FORM, NULL);
+        g_app.info_art_canvas = XtVaCreateManagedWidget("infoArtCanvas", xmDrawingAreaWidgetClass, art_frame,
+                                                        XmNwidth, 132, XmNheight, 132,
+                                                        XmNbackground, g_app.col_lcd_bg, NULL);
+        XtAddCallback(g_app.info_art_canvas, XmNexposeCallback, on_info_art_expose_cb, NULL);
 
         Arg targs[6];
         int tn = 0;
         XtSetArg(targs[tn], XmNeditable, False); tn++;
         XtSetArg(targs[tn], XmNeditMode, XmMULTI_LINE_EDIT); tn++;
         XtSetArg(targs[tn], XmNwordWrap, True); tn++;
-        info_text = XmCreateScrolledText(info_dlg, "infoText", targs, tn);
-        XtVaSetValues(XtParent(info_text),
+        g_app.info_text = XmCreateScrolledText(g_app.info_dlg, "infoText", targs, tn);
+        XtVaSetValues(XtParent(g_app.info_text),
                       XmNtopAttachment, XmATTACH_FORM,
-                      XmNleftAttachment, XmATTACH_FORM,
+                      XmNleftAttachment, XmATTACH_WIDGET,
+                      XmNleftWidget, art_frame,
+                      XmNleftOffset, 10,
                       XmNrightAttachment, XmATTACH_FORM,
                       XmNbottomAttachment, XmATTACH_WIDGET,
                       XmNbottomWidget, btn_close,
                       XmNbottomOffset, 8, NULL);
-        XtManageChild(info_text);
+        XtManageChild(g_app.info_text);
     }
 
     char buf[4096];
@@ -1866,18 +2852,29 @@ static void on_track_info_cb(Widget w, XtPointer cd, XtPointer call_data)
         snprintf(buf, sizeof(buf), "No track is currently loaded.");
     } else {
         char dur_s[16];
-        format_mm_ss(st->duration_us, dur_s, sizeof(dur_s));
+        if (st->is_stream) snprintf(dur_s, sizeof(dur_s), "LIVE");
+        else format_mm_ss(st->duration_us, dur_s, sizeof(dur_s));
+        char rg_s[48];
+        if (fabs(st->replaygain_db) >= 0.05) {
+            snprintf(rg_s, sizeof(rg_s), "%+.2f dB (%s)",
+                     st->replaygain_db, st->replaygain_enabled ? "Applied" : "Bypassed");
+        } else {
+            snprintf(rg_s, sizeof(rg_s), "None");
+        }
         snprintf(buf, sizeof(buf),
                  "Title:       %.255s\n"
+                 "Now Playing: %.255s\n"
                  "Artist/Info: %.159s\n"
                  "Album:       %.159s\n"
-                 "File:        %.1024s\n"
+                 "Location:    %.1024s\n"
                  "Format:      %.23s\n"
                  "Duration:    %.15s\n"
                  "Sample Rate: %d Hz (%s)\n"
                  "%s:     %d\n"
+                 "ReplayGain:  %s\n"
                  "Output:      %.159s\n",
                  st->title[0] ? st->title : "(Untitled)",
+                 st->stream_title[0] ? st->stream_title : (st->title[0] ? st->title : "(None)"),
                  st->artist[0] ? st->artist : "(None)",
                  st->album[0] ? st->album : "(None)",
                  st->path,
@@ -1887,10 +2884,12 @@ static void on_track_info_cb(Widget w, XtPointer cd, XtPointer call_data)
                  st->channels == 1 ? "Mono" : "Stereo",
                  st->is_midi ? "Tempo (BPM)" : "Bitrate (kbps)",
                  st->is_midi ? (int)(st->current_bpm + 0.5) : st->bitrate_kbps,
+                 rg_s,
                  st->backend_label);
     }
-    XmTextSetString(info_text, buf);
-    XtManageChild(info_dlg);
+    XmTextSetString(g_app.info_text, buf);
+    XtManageChild(g_app.info_dlg);
+    draw_info_album_art();
 }
 
 static void on_open_sound_settings_cb(Widget w, XtPointer cd, XtPointer call_data)
@@ -1972,7 +2971,193 @@ static void init_midi_config_listener(void)
 #endif
 }
 
-/* ---------- Classic Winamp Keyboard Shortcuts & X11 IPC ---------- */
+/* ---------- Drag-and-Drop (Xdnd v5 + Motif DropSite for dtfile) ---------- */
+
+static int hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void url_unescape(const char *src, char *dst, size_t dst_len)
+{
+    size_t j = 0;
+    for (size_t i = 0; src[i] && j + 1 < dst_len; ++i) {
+        if (src[i] == '%' && src[i + 1] && src[i + 2]) {
+            int hi = hex_val(src[i + 1]);
+            int lo = hex_val(src[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                dst[j++] = (char)((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        }
+        dst[j++] = src[i];
+    }
+    dst[j] = '\0';
+}
+
+static void handle_dropped_uri_list(const char *data, size_t len, bool enqueue_all)
+{
+    if (!data || len == 0) return;
+    char *copy = (char *)malloc(len + 1);
+    if (!copy) return;
+    memcpy(copy, data, len);
+    copy[len] = '\0';
+
+    bool first = true;
+    char *saveptr = NULL;
+    for (char *line = strtok_r(copy, "\r\n", &saveptr);
+         line != NULL;
+         line = strtok_r(NULL, "\r\n", &saveptr)) {
+        while (*line == ' ' || *line == '\t') ++line;
+        if (!line[0] || line[0] == '#') continue;
+
+        char path[PATH_MAX];
+        if (strncasecmp(line, "file://", 7) == 0) {
+            const char *p = line + 7;
+            if (strncasecmp(p, "localhost/", 10) == 0) p += 9;
+            url_unescape(p, path, sizeof(path));
+        } else {
+            snprintf(path, sizeof(path), "%s", line);
+        }
+        if (path[0]) {
+            open_or_enqueue_path(path, enqueue_all || !first);
+            first = false;
+        }
+    }
+    free(copy);
+}
+
+static void motif_drop_transfer_cb(Widget w, XtPointer cd, Atom *seltype, Atom *type,
+                                   XtPointer value, unsigned long *length, int *format)
+{
+    (void)w; (void)seltype; (void)type; (void)format;
+    bool enqueue = ((intptr_t)cd != 0);
+    if (value && length && *length > 0) {
+        handle_dropped_uri_list((const char *)value, (size_t)*length, enqueue);
+    }
+    if (value) XtFree((char *)value);
+}
+
+static void on_motif_drop_proc(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w;
+    XmDropProcCallbackStruct *cbs = (XmDropProcCallbackStruct *)call_data;
+    if (!cbs || !cbs->dragContext) return;
+    Display *dpy = XtDisplay(g_app.toplevel);
+
+    XmDropTransferEntryRec entries[2];
+    entries[0].target = XInternAtom(dpy, "FILE_NAME", False);
+    entries[0].client_data = cd;
+    entries[1].target = XA_STRING;
+    entries[1].client_data = cd;
+
+    Arg args[4];
+    int n = 0;
+    XtSetArg(args[n], XmNdropTransfers, entries); n++;
+    XtSetArg(args[n], XmNnumDropTransfers, 2); n++;
+    XtSetArg(args[n], XmNtransferProc, motif_drop_transfer_cb); n++;
+    XmDropTransferStart(cbs->dragContext, args, n);
+}
+
+static void register_motif_drop_site(Widget w, bool enqueue)
+{
+    if (!w) return;
+    Display *dpy = XtDisplay(g_app.toplevel);
+    Atom targets[2];
+    targets[0] = XInternAtom(dpy, "FILE_NAME", False);
+    targets[1] = XA_STRING;
+    Arg args[6];
+    int n = 0;
+    XtSetArg(args[n], XmNimportTargets, targets); n++;
+    XtSetArg(args[n], XmNnumImportTargets, 2); n++;
+    XtSetArg(args[n], XmNdropSiteOperations, XmDROP_COPY | XmDROP_LINK); n++;
+    XtSetArg(args[n], XmNdropProc, on_motif_drop_proc); n++;
+    XtSetArg(args[n], XmNclientData, (XtPointer)(intptr_t)(enqueue ? 1 : 0)); n++;
+    XmDropSiteRegister(w, args, n);
+}
+
+/* ---------- Live CDE Palette & Theme Sync ---------- */
+
+static void refresh_cde_palette_live(void)
+{
+    if (!g_app.toplevel || !XtIsRealized(g_app.toplevel)) return;
+    Display *dpy = XtDisplay(g_app.toplevel);
+    int screen = DefaultScreen(dpy);
+    Colormap cmap = DefaultColormap(dpy, screen);
+
+    CdePalette pal;
+    if (cde_palette_read(dpy, screen, cmap, &pal)) {
+        g_app.col_bg = pal.set[pal.secondary].bg.pixel;
+        g_app.col_fg = pal.set[pal.secondary].fg.pixel;
+        g_app.col_top_shadow = pal.set[pal.secondary].ts.pixel;
+        g_app.col_bot_shadow = pal.set[pal.secondary].bs.pixel;
+        g_app.col_select = pal.set[pal.secondary].sc.pixel;
+    } else if (g_app.main_form) {
+        XtVaGetValues(g_app.main_form,
+                      XmNbackground, &g_app.col_bg,
+                      XmNforeground, &g_app.col_fg,
+                      XmNtopShadowColor, &g_app.col_top_shadow,
+                      XmNbottomShadowColor, &g_app.col_bot_shadow, NULL);
+    }
+    g_app.icon_cache_valid = false;
+    draw_lcd_canvas();
+    if (g_app.show_eq) draw_eq_canvas();
+    render_dynamic_icon(&g_app.last_state);
+}
+
+static void root_property_filter_cb(Widget w, XtPointer cd, XEvent *event, Boolean *cont)
+{
+    (void)w; (void)cd;
+    *cont = True;
+    if (!event || event->type != PropertyNotify) return;
+    if (event->xproperty.atom == g_app.atom_resource_mgr ||
+        event->xproperty.atom == g_app.atom_customize_data) {
+        refresh_cde_palette_live();
+    }
+}
+
+/* ---------- MPRIS2 D-Bus Callbacks ---------- */
+
+static void mpris_on_play(void *u) { (void)u; on_play_cb(NULL, NULL, NULL); }
+static void mpris_on_pause(void *u) { (void)u; ck_audio_engine_pause(g_app.engine, true); }
+static void mpris_on_play_pause(void *u) {
+    (void)u;
+    if (!g_app.last_state.playing) on_play_cb(NULL, NULL, NULL);
+    else on_pause_cb(NULL, NULL, NULL);
+}
+static void mpris_on_stop(void *u) { (void)u; on_stop_cb(NULL, NULL, NULL); }
+static void mpris_on_next(void *u) { (void)u; on_next_cb(NULL, NULL, NULL); }
+static void mpris_on_prev(void *u) { (void)u; on_prev_cb(NULL, NULL, NULL); }
+static void mpris_on_seek_delta(int64_t off, void *u) {
+    (void)u;
+    if (!g_app.last_state.has_track || g_app.last_state.is_stream) return;
+    int64_t t = (int64_t)g_app.last_state.position_us + off;
+    if (t < 0) t = 0;
+    ck_audio_engine_seek_us(g_app.engine, (uint64_t)t);
+}
+static void mpris_on_set_vol(int pct, void *u) {
+    (void)u;
+    g_app.volume_percent = pct;
+    if (g_app.vol_scale) XmScaleSetValue(g_app.vol_scale, pct);
+    ck_audio_engine_set_volume(g_app.engine, pct);
+    save_app_config();
+}
+static void mpris_on_set_shuffle(bool sh, void *u) { (void)u; set_shuffle_enabled(sh); }
+static void mpris_on_set_repeat(CkRepeatMode m, void *u) { (void)u; set_repeat_mode(m); }
+static void mpris_on_raise(void *u) {
+    (void)u;
+    if (g_app.toplevel && XtIsRealized(g_app.toplevel)) {
+        XMapRaised(XtDisplay(g_app.toplevel), XtWindow(g_app.toplevel));
+    }
+}
+static void on_quit_cb(Widget w, XtPointer cd, XtPointer call_data);
+static void mpris_on_quit(void *u) { (void)u; on_quit_cb(NULL, NULL, NULL); }
+
+/* ---------- Classic Winamp & Media Key Shortcuts + X11 IPC / Xdnd ---------- */
 
 static void toplevel_key_handler(Widget w, XtPointer cd, XEvent *event, Boolean *cont)
 {
@@ -1982,6 +3167,16 @@ static void toplevel_key_handler(Widget w, XtPointer cd, XEvent *event, Boolean 
     XKeyEvent *kev = &event->xkey;
     KeySym ks = XLookupKeysym(kev, 0);
 
+    /* Hardware media keys (work regardless of Shift/NumLock modifiers) */
+    switch (ks) {
+    case XF86XK_AudioPlay:  mpris_on_play_pause(NULL); return;
+    case XF86XK_AudioPause: on_pause_cb(NULL, NULL, NULL); return;
+    case XF86XK_AudioStop:  on_stop_cb(NULL, NULL, NULL); return;
+    case XF86XK_AudioNext:  on_next_cb(NULL, NULL, NULL); return;
+    case XF86XK_AudioPrev:  on_prev_cb(NULL, NULL, NULL); return;
+    default: break;
+    }
+
     /* Alt+3 -> Track Info */
     if ((kev->state & Mod1Mask) && ks == XK_3) {
         on_track_info_cb(NULL, NULL, NULL);
@@ -1990,6 +3185,17 @@ static void toplevel_key_handler(Widget w, XtPointer cd, XEvent *event, Boolean 
     if (kev->state & (ControlMask | Mod1Mask)) return;
 
     switch (ks) {
+    case XK_Left:
+    case XK_Right: {
+        if (g_app.last_state.has_track && !g_app.last_state.is_stream) {
+            int64_t step = (kev->state & ShiftMask) ? 30000000LL : 5000000LL;
+            if (ks == XK_Left) step = -step;
+            int64_t target = (int64_t)g_app.last_state.position_us + step;
+            if (target < 0) target = 0;
+            ck_audio_engine_seek_us(g_app.engine, (uint64_t)target);
+        }
+        break;
+    }
     case XK_z: case XK_Z: on_prev_cb(NULL, NULL, NULL); break;
     case XK_x: case XK_X: on_play_cb(NULL, NULL, NULL); break;
     case XK_c: case XK_C: case XK_space: on_pause_cb(NULL, NULL, NULL); break;
@@ -2009,14 +3215,65 @@ static void toplevel_event_handler(Widget w, XtPointer cd, XEvent *event, Boolea
     *cont = True;
     if (!event) return;
 
+    Display *dpy = XtDisplay(g_app.toplevel);
+    Window win = XtWindow(g_app.toplevel);
+
     if (event->type == UnmapNotify) {
         g_app.iconified = true;
     } else if (event->type == MapNotify) {
         g_app.iconified = false;
+    } else if (event->type == SelectionNotify &&
+               event->xselection.selection == g_app.atom_xdnd_selection) {
+        if (event->xselection.property != None) {
+            Atom actual = None;
+            int format = 0;
+            unsigned long nitems = 0, after = 0;
+            unsigned char *prop = NULL;
+            if (XGetWindowProperty(dpy, win, event->xselection.property, 0, 65536, True,
+                                   AnyPropertyType, &actual, &format, &nitems, &after, &prop) == Success &&
+                prop && nitems > 0) {
+                handle_dropped_uri_list((const char *)prop, (size_t)nitems, false);
+                XFree(prop);
+            } else if (prop) {
+                XFree(prop);
+            }
+        }
+        if (g_app.xdnd_source_win != None) {
+            XClientMessageEvent fin;
+            memset(&fin, 0, sizeof(fin));
+            fin.type = ClientMessage;
+            fin.window = g_app.xdnd_source_win;
+            fin.message_type = g_app.atom_xdnd_finished;
+            fin.format = 32;
+            fin.data.l[0] = (long)win;
+            fin.data.l[1] = 1;
+            fin.data.l[2] = (long)g_app.atom_xdnd_action_copy;
+            XSendEvent(dpy, g_app.xdnd_source_win, False, NoEventMask, (XEvent *)&fin);
+            g_app.xdnd_source_win = None;
+        }
     } else if (event->type == ClientMessage) {
-        Display *dpy = XtDisplay(g_app.toplevel);
-        Window win = XtWindow(g_app.toplevel);
-        if (event->xclient.message_type == g_app.atom_reload_midi) {
+        if (event->xclient.message_type == g_app.atom_xdnd_enter) {
+            g_app.xdnd_source_win = (Window)event->xclient.data.l[0];
+            g_app.xdnd_has_uri_list = true;
+        } else if (event->xclient.message_type == g_app.atom_xdnd_position) {
+            Window src = (Window)event->xclient.data.l[0];
+            g_app.xdnd_source_win = src;
+            XClientMessageEvent st;
+            memset(&st, 0, sizeof(st));
+            st.type = ClientMessage;
+            st.window = src;
+            st.message_type = g_app.atom_xdnd_status;
+            st.format = 32;
+            st.data.l[0] = (long)win;
+            st.data.l[1] = g_app.xdnd_has_uri_list ? 1 : 0;
+            st.data.l[4] = (long)g_app.atom_xdnd_action_copy;
+            XSendEvent(dpy, src, False, NoEventMask, (XEvent *)&st);
+        } else if (event->xclient.message_type == g_app.atom_xdnd_drop) {
+            g_app.xdnd_source_win = (Window)event->xclient.data.l[0];
+            Time ts = (Time)event->xclient.data.l[2];
+            XConvertSelection(dpy, g_app.atom_xdnd_selection, g_app.atom_uri_list,
+                              g_app.atom_xdnd_selection, win, ts ? ts : CurrentTime);
+        } else if (event->xclient.message_type == g_app.atom_reload_midi) {
             reload_midi_config();
         } else if (event->xclient.message_type == g_app.atom_open_file ||
                    event->xclient.message_type == g_app.atom_enqueue_file) {
@@ -2069,11 +3326,14 @@ static void on_quit_cb(Widget w, XtPointer cd, XtPointer call_data)
     if (g_app.ui_timer != 0) { XtRemoveTimeOut(g_app.ui_timer); g_app.ui_timer = 0; }
     if (g_app.cfg_input_id != 0) { XtRemoveInput(g_app.cfg_input_id); g_app.cfg_input_id = 0; }
     if (g_app.cfg_inotify_fd >= 0) { close(g_app.cfg_inotify_fd); g_app.cfg_inotify_fd = -1; }
+    if (g_app.mpris) { ck_audio_mpris_destroy(g_app.mpris); g_app.mpris = NULL; }
     if (g_app.engine) { ck_audio_engine_destroy(g_app.engine); g_app.engine = NULL; }
     if (g_app.toplevel && XtDisplay(g_app.toplevel)) {
         Display *dpy = XtDisplay(g_app.toplevel);
         if (g_app.lcd_backbuf != None) XFreePixmap(dpy, g_app.lcd_backbuf);
         if (g_app.lcd_gc) XFreeGC(dpy, g_app.lcd_gc);
+        if (g_app.eq_backbuf != None) XFreePixmap(dpy, g_app.eq_backbuf);
+        if (g_app.eq_gc) XFreeGC(dpy, g_app.eq_gc);
         if (g_app.dyn_icon_pixmap != None) XFreePixmap(dpy, g_app.dyn_icon_pixmap);
         if (g_app.icon_gc) XFreeGC(dpy, g_app.icon_gc);
     }
@@ -2113,6 +3373,9 @@ int main(int argc, char **argv)
     memset(&g_app, 0, sizeof(g_app));
     g_app.last_seek_permille = -1;
     g_app.cfg_inotify_fd = -1;
+    g_app.eq_drag_col = -1;
+    g_app.eq_last_click_col = -1;
+    g_app.active_custom_eq = -1;
     ssize_t exe_n = readlink("/proc/self/exe", g_app.exec_path, sizeof(g_app.exec_path) - 1);
     if (exe_n > 0) g_app.exec_path[exe_n] = '\0';
     else snprintf(g_app.exec_path, sizeof(g_app.exec_path), "%s", argv[0]);
@@ -2170,6 +3433,8 @@ int main(int argc, char **argv)
     g_app.playlist.repeat_mode = (CkRepeatMode)config_read_int(CK_AUDIO_CONF, "repeat_mode", CK_REPEAT_ALL);
     g_app.vis_mode        = (CkVisMode)config_read_int(CK_AUDIO_CONF, "vis_mode", VIS_SPECTRUM);
     g_app.time_remaining  = config_read_int(CK_AUDIO_CONF, "time_remaining", 0) != 0;
+    g_app.replaygain_enabled = config_read_int(CK_AUDIO_CONF, "replaygain", 1) != 0;
+    g_app.icon_album_art  = config_read_int(CK_AUDIO_CONF, "icon_album_art", 0) != 0;
     g_app.crossfade_mode  = (CkCrossfadeMode)config_read_int(CK_AUDIO_CONF, "crossfade_mode", CK_CROSSFADE_STANDARD);
     g_app.show_eq         = config_read_int(CK_AUDIO_CONF, "show_eq", 0) != 0;
     g_app.show_pl         = config_read_int(CK_AUDIO_CONF, "show_pl", 1) != 0;
@@ -2180,10 +3445,18 @@ int main(int argc, char **argv)
         snprintf(key, sizeof(key), "eq_band_%d", i);
         g_app.eq_band_tenths[i] = config_read_int(CK_AUDIO_CONF, key, 0);
     }
+    {
+        char eq_path[PATH_MAX] = {0};
+        config_build_path(eq_path, sizeof(eq_path), CK_AUDIO_EQ_PRESET_FILE);
+        if (eq_path[0]) {
+            g_app.custom_eq_count = ck_audio_custom_eq_load(eq_path, g_app.custom_eq, CK_AUDIO_MAX_CUSTOM_EQ);
+        }
+    }
 
     ck_audio_engine_set_volume(g_app.engine, g_app.volume_percent);
     ck_audio_engine_set_balance(g_app.engine, g_app.balance_percent);
     ck_audio_engine_set_crossfade(g_app.engine, g_app.crossfade_mode);
+    ck_audio_engine_set_replaygain(g_app.engine, g_app.replaygain_enabled);
     apply_eq_to_engine();
 
     XtSetLanguageProc(NULL, NULL, NULL);
@@ -2245,10 +3518,11 @@ int main(int argc, char **argv)
                             XmNlabelString, f_xs, XmNmnemonic, 'F', XmNsubMenuId, file_menu, NULL);
     XmStringFree(f_xs);
     add_menu_item(file_menu, "miOpen", "Open Audio / MIDI File...", "Ctrl<Key>o", "Ctrl+O", on_open_file_cb, NULL);
+    add_menu_item(file_menu, "miOpenUrl", "Open URL / Stream...", "Ctrl<Key>u", "Ctrl+U", on_open_url_cb, NULL);
     add_menu_item(file_menu, "miAddFile", "Add File to Playlist...", NULL, "L", on_add_file_cb, NULL);
     add_menu_item(file_menu, "miAddFolder", "Add Folder to Playlist...", NULL, NULL, on_add_folder_cb, NULL);
     XtVaCreateManagedWidget("sepF1", xmSeparatorWidgetClass, file_menu, NULL);
-    add_menu_item(file_menu, "miDemo", "Load Demo Playlist: J.S. Bach Masterworks", NULL, NULL, on_pl_demo_cb, NULL);
+    add_menu_item(file_menu, "miDemos", "Demos & Radio...", NULL, NULL, on_demos_radio_cb, NULL);
     add_menu_item(file_menu, "miInfo", "Track Info...", "Ctrl<Key>i", "Ctrl+I", on_track_info_cb, NULL);
     XtVaCreateManagedWidget("sepF2", xmSeparatorWidgetClass, file_menu, NULL);
     add_menu_item(file_menu, "miExit", "Exit", "Ctrl<Key>q", "Ctrl+Q", on_quit_cb, NULL);
@@ -2395,6 +3669,21 @@ int main(int argc, char **argv)
     }
 
     XtVaCreateManagedWidget("sepO1", xmSeparatorWidgetClass, opt_menu, NULL);
+    XmString rg_xs = XmStringCreateLocalized("ReplayGain Normalization");
+    g_app.menu_toggle_replaygain = XtVaCreateManagedWidget("miReplayGain", xmToggleButtonWidgetClass, opt_menu,
+                                                           XmNlabelString, rg_xs,
+                                                           XmNset, g_app.replaygain_enabled ? True : False, NULL);
+    XmStringFree(rg_xs);
+    XtAddCallback(g_app.menu_toggle_replaygain, XmNvalueChangedCallback, on_menu_replaygain_cb, NULL);
+
+    XmString ia_xs = XmStringCreateLocalized("Album Art in Desktop Icon");
+    g_app.menu_toggle_icon_art = XtVaCreateManagedWidget("miIconArt", xmToggleButtonWidgetClass, opt_menu,
+                                                         XmNlabelString, ia_xs,
+                                                         XmNset, g_app.icon_album_art ? True : False, NULL);
+    XmStringFree(ia_xs);
+    XtAddCallback(g_app.menu_toggle_icon_art, XmNvalueChangedCallback, on_menu_icon_art_cb, NULL);
+
+    XtVaCreateManagedWidget("sepO2", xmSeparatorWidgetClass, opt_menu, NULL);
     add_menu_item(opt_menu, "miSoundCfg", "Sound & MIDI Settings...", NULL, NULL, on_open_sound_settings_cb, NULL);
     add_menu_item(opt_menu, "miMixer", "Audio Volume Mixer...", NULL, NULL, on_open_mixer_cb, NULL);
 
@@ -2501,8 +3790,11 @@ int main(int argc, char **argv)
                                               XmNvalue, g_app.volume_percent,
                                               XmNshowValue, False,
                                               XmNscaleWidth, 160,
+                                              XmNhighlightThickness, 0,
                                               XmNtopAttachment, XmATTACH_FORM,
+                                              XmNtopOffset, 0,
                                               XmNbottomAttachment, XmATTACH_FORM,
+                                              XmNbottomOffset, 5,
                                               XmNleftAttachment, XmATTACH_WIDGET,
                                               XmNleftWidget, vol_lbl,
                                               XmNleftOffset, 4, NULL);
@@ -2525,8 +3817,11 @@ int main(int argc, char **argv)
                                               XmNvalue, g_app.balance_percent,
                                               XmNshowValue, False,
                                               XmNscaleWidth, 110,
+                                              XmNhighlightThickness, 0,
                                               XmNtopAttachment, XmATTACH_FORM,
+                                              XmNtopOffset, 0,
                                               XmNbottomAttachment, XmATTACH_FORM,
+                                              XmNbottomOffset, 5,
                                               XmNleftAttachment, XmATTACH_WIDGET,
                                               XmNleftWidget, bal_lbl,
                                               XmNleftOffset, 4, NULL);
@@ -2546,6 +3841,7 @@ int main(int argc, char **argv)
                                                XmNrightAttachment, XmATTACH_FORM, NULL);
     XtAddCallback(g_app.seek_scale, XmNdragCallback, on_seek_drag_cb, NULL);
     XtAddCallback(g_app.seek_scale, XmNvalueChangedCallback, on_seek_changed_cb, NULL);
+    XtAddEventHandler(g_app.seek_scale, ButtonPressMask, False, on_seek_wheel_eh, NULL);
 
     /* Classic Winamp Transport Bar */
     Widget trans_form = XtVaCreateManagedWidget("transportForm", xmFormWidgetClass, g_app.deck_form,
@@ -2629,80 +3925,53 @@ int main(int argc, char **argv)
     XmStringFree(eq_on_xs);
     XtAddCallback(g_app.eq_toggle_on, XmNvalueChangedCallback, on_eq_on_cb, NULL);
 
-    Widget preset_pd = XmCreatePulldownMenu(eq_top, "eqPresetMenu", NULL, 0);
-    int n_presets = ck_audio_eq_preset_count();
-    for (int i = 0; i < n_presets; ++i) {
-        const CkAudioEqPreset *p = ck_audio_eq_preset_get(i);
-        add_menu_item(preset_pd, "eqPresetItem", p->name, NULL, NULL, on_eq_preset_cb, (XtPointer)(intptr_t)i);
-    }
+    g_app.eq_preset_menu = XmCreatePulldownMenu(eq_top, "eqPresetMenu", NULL, 0);
+    rebuild_eq_preset_menu();
     XmString pr_xs = XmStringCreateLocalized("Preset:");
     Arg pargs[4];
     int pn = 0;
     XtSetArg(pargs[pn], XmNlabelString, pr_xs); pn++;
-    XtSetArg(pargs[pn], XmNsubMenuId, preset_pd); pn++;
-    Widget preset_opt = XmCreateOptionMenu(eq_top, "eqPresetOpt", pargs, pn);
+    XtSetArg(pargs[pn], XmNsubMenuId, g_app.eq_preset_menu); pn++;
+    g_app.eq_preset_opt = XmCreateOptionMenu(eq_top, "eqPresetOpt", pargs, pn);
     XmStringFree(pr_xs);
-    XtManageChild(preset_opt);
+    XtManageChild(g_app.eq_preset_opt);
 
-    XmString rst_xs = XmStringCreateLocalized("Flat / Reset");
+    XmString save_xs = XmStringCreateLocalized("Save...");
+    Widget btn_save_eq = XtVaCreateManagedWidget("eqSavePreset", xmPushButtonWidgetClass, eq_top,
+                                                 XmNlabelString, save_xs, XmNmarginWidth, 6, NULL);
+    XmStringFree(save_xs);
+    XtAddCallback(btn_save_eq, XmNactivateCallback, on_eq_save_preset_cb, NULL);
+
+    XmString del_xs = XmStringCreateLocalized("Delete");
+    g_app.eq_btn_del_preset = XtVaCreateManagedWidget("eqDelPreset", xmPushButtonWidgetClass, eq_top,
+                                                      XmNlabelString, del_xs, XmNmarginWidth, 6,
+                                                      XmNsensitive, False, NULL);
+    XmStringFree(del_xs);
+    XtAddCallback(g_app.eq_btn_del_preset, XmNactivateCallback, on_eq_delete_preset_cb, NULL);
+
+    XmString rst_xs = XmStringCreateLocalized("Flat");
     Widget btn_rst = XtVaCreateManagedWidget("eqReset", xmPushButtonWidgetClass, eq_top,
-                                             XmNlabelString, rst_xs,
-                                             XmNmarginWidth, 8, NULL);
+                                             XmNlabelString, rst_xs, XmNmarginWidth, 8, NULL);
     XmStringFree(rst_xs);
     XtAddCallback(btn_rst, XmNactivateCallback, on_eq_preset_cb, (XtPointer)0);
 
-    Widget eq_sliders = XtVaCreateManagedWidget("eqSliders", xmFormWidgetClass, eq_form,
-                                                XmNfractionBase, 11,
-                                                XmNtopAttachment, XmATTACH_WIDGET,
-                                                XmNtopWidget, eq_top,
-                                                XmNtopOffset, 6,
-                                                XmNleftAttachment, XmATTACH_FORM,
-                                                XmNrightAttachment, XmATTACH_FORM,
-                                                XmNbottomAttachment, XmATTACH_FORM, NULL);
-
-    for (int col = 0; col < 11; ++col) {
-        Widget col_form = XtVaCreateManagedWidget("eqCol", xmFormWidgetClass, eq_sliders,
-                                                  XmNtopAttachment, XmATTACH_FORM,
-                                                  XmNbottomAttachment, XmATTACH_FORM,
-                                                  XmNleftAttachment, XmATTACH_POSITION,
-                                                  XmNleftPosition, col,
-                                                  XmNrightAttachment, XmATTACH_POSITION,
-                                                  XmNrightPosition, col + 1, NULL);
-
-        const char *lbl_txt = (col == 0) ? "Pre" : CK_AUDIO_EQ_LABELS[col - 1];
-        XmString lxs = XmStringCreateLocalized((char *)lbl_txt);
-        Widget lbl = XtVaCreateManagedWidget("eqLbl", xmLabelWidgetClass, col_form,
-                                             XmNlabelString, lxs,
-                                             XmNbottomAttachment, XmATTACH_FORM,
-                                             XmNleftAttachment, XmATTACH_FORM,
-                                             XmNrightAttachment, XmATTACH_FORM, NULL);
-        XmStringFree(lxs);
-
-        int init_val = (col == 0) ? g_app.eq_preamp_tenths : g_app.eq_band_tenths[col - 1];
-        Widget sc = XtVaCreateManagedWidget("eqScale", xmScaleWidgetClass, col_form,
-                                            XmNorientation, XmVERTICAL,
-                                            XmNminimum, -120, XmNmaximum, 120,
-                                            XmNvalue, init_val,
-                                            XmNshowValue, False,
-                                            XmNscaleHeight, 92,
-                                            XmNtopAttachment, XmATTACH_FORM,
-                                            XmNbottomAttachment, XmATTACH_WIDGET,
-                                            XmNbottomWidget, lbl,
-                                            XmNbottomOffset, 2,
-                                            XmNleftAttachment, XmATTACH_FORM,
-                                            XmNleftOffset, 10,
-                                            XmNrightAttachment, XmATTACH_FORM,
-                                            XmNrightOffset, 10, NULL);
-        if (col == 0) {
-            g_app.eq_preamp_scale = sc;
-            XtAddCallback(sc, XmNdragCallback, on_eq_preamp_cb, NULL);
-            XtAddCallback(sc, XmNvalueChangedCallback, on_eq_preamp_cb, NULL);
-        } else {
-            g_app.eq_band_scales[col - 1] = sc;
-            XtAddCallback(sc, XmNdragCallback, on_eq_band_cb, (XtPointer)(intptr_t)(col - 1));
-            XtAddCallback(sc, XmNvalueChangedCallback, on_eq_band_cb, (XtPointer)(intptr_t)(col - 1));
-        }
-    }
+    /* Custom double-buffered Interactive EQ Bar & Live Frequency-Response Curve Canvas */
+    g_app.eq_canvas = XtVaCreateManagedWidget("eqCanvas", xmDrawingAreaWidgetClass, eq_form,
+                                              XmNresizePolicy, XmRESIZE_NONE,
+                                              XmNmarginWidth, 0,
+                                              XmNmarginHeight, 0,
+                                              XmNheight, 178,
+                                              XmNwidth, 560,
+                                              XmNtopAttachment, XmATTACH_WIDGET,
+                                              XmNtopWidget, eq_top,
+                                              XmNtopOffset, 6,
+                                              XmNleftAttachment, XmATTACH_FORM,
+                                              XmNrightAttachment, XmATTACH_FORM,
+                                              XmNbottomAttachment, XmATTACH_FORM, NULL);
+    XtAddCallback(g_app.eq_canvas, XmNexposeCallback, on_eq_canvas_expose_cb, NULL);
+    XtAddCallback(g_app.eq_canvas, XmNresizeCallback, on_eq_canvas_expose_cb, NULL);
+    XtAddCallback(g_app.eq_canvas, XmNinputCallback, on_eq_canvas_input_cb, NULL);
+    XtAddEventHandler(g_app.eq_canvas, Button1MotionMask, False, on_eq_canvas_motion_eh, NULL);
 
     /* ---------- Collapsible Playlist Editor Deck ---------- */
     g_app.pl_frame = XtVaCreateWidget("plFrame", xmFrameWidgetClass, g_app.main_form,
@@ -2765,7 +4034,7 @@ int main(int argc, char **argv)
 
     Arg largs[6];
     int ln = 0;
-    XtSetArg(largs[ln], XmNselectionPolicy, XmBROWSE_SELECT); ln++;
+    XtSetArg(largs[ln], XmNselectionPolicy, XmEXTENDED_SELECT); ln++;
     XtSetArg(largs[ln], XmNvisibleItemCount, 10); ln++;
     XtSetArg(largs[ln], XmNscrollBarDisplayPolicy, XmAS_NEEDED); ln++;
     g_app.pl_list = XmCreateScrolledList(pl_form, "plList", largs, ln);
@@ -2779,7 +4048,12 @@ int main(int argc, char **argv)
                   XmNbottomWidget, pl_btns,
                   XmNbottomOffset, 6, NULL);
     XtAddCallback(g_app.pl_list, XmNdefaultActionCallback, on_pl_default_action_cb, NULL);
+    XtAddEventHandler(g_app.pl_list, KeyPressMask, False, on_pl_key_eh, NULL);
     XtManageChild(g_app.pl_list);
+
+    /* Register Motif DropSites on Main Deck LCD (play) and Playlist (enqueue) */
+    register_motif_drop_site(g_app.lcd_canvas, false);
+    register_motif_drop_site(g_app.pl_list, true);
 
     apply_collapsible_layout(false);
 
@@ -2805,7 +4079,7 @@ int main(int argc, char **argv)
         XtVaGetValues(g_app.deck_form, XmNy, &dy, XmNheight, &dh, NULL);
         g_app.base_h = (Dimension)(dy + dh + 10);
         if (g_app.base_h < 210) g_app.base_h = 210;
-        g_app.eq_h = 158;
+        g_app.eq_h = 224;
         g_app.pl_default_h = 240;
         g_app.saved_pl_h = g_app.pl_default_h;
 
@@ -2824,6 +4098,10 @@ int main(int argc, char **argv)
             XChangeWindowAttributes(dpy, XtWindow(g_app.lcd_canvas),
                                     CWBitGravity | CWBackPixmap, &swa);
         }
+        if (g_app.eq_canvas && XtIsRealized(g_app.eq_canvas)) {
+            XChangeWindowAttributes(dpy, XtWindow(g_app.eq_canvas),
+                                    CWBitGravity | CWBackPixmap, &swa);
+        }
     }
 
     /* Static symbolic icon */
@@ -2840,17 +4118,55 @@ int main(int argc, char **argv)
     g_app.atom_enqueue_file = XInternAtom(dpy, CK_AUDIO_ENQUEUE_ATOM, False);
     g_app.atom_open_path    = XInternAtom(dpy, CK_AUDIO_PATH_ATOM, False);
     g_app.atom_reload_midi  = XInternAtom(dpy, CK_MIDI_RELOAD_ATOM, False);
+    g_app.atom_xdnd_aware       = XInternAtom(dpy, "XdndAware", False);
+    g_app.atom_xdnd_enter       = XInternAtom(dpy, "XdndEnter", False);
+    g_app.atom_xdnd_position    = XInternAtom(dpy, "XdndPosition", False);
+    g_app.atom_xdnd_status      = XInternAtom(dpy, "XdndStatus", False);
+    g_app.atom_xdnd_drop        = XInternAtom(dpy, "XdndDrop", False);
+    g_app.atom_xdnd_selection   = XInternAtom(dpy, "XdndSelection", False);
+    g_app.atom_xdnd_finished    = XInternAtom(dpy, "XdndFinished", False);
+    g_app.atom_xdnd_action_copy = XInternAtom(dpy, "XdndActionCopy", False);
+    g_app.atom_uri_list         = XInternAtom(dpy, "text/uri-list", False);
+    g_app.atom_resource_mgr     = XInternAtom(dpy, "RESOURCE_MANAGER", False);
+    g_app.atom_customize_data   = XInternAtom(dpy, "CUSTOMIZE_DATA", False);
     {
         unsigned long marker = 1UL;
         XChangeProperty(dpy, XtWindow(g_app.toplevel), g_app.atom_client,
                         XA_CARDINAL, 32, PropModeReplace, (const unsigned char *)&marker, 1);
+        Atom xdnd_ver = 5;
+        XChangeProperty(dpy, XtWindow(g_app.toplevel), g_app.atom_xdnd_aware,
+                        XA_ATOM, 32, PropModeReplace, (const unsigned char *)&xdnd_ver, 1);
     }
     if (!force_new_window) {
         XSetSelectionOwner(dpy, g_app.atom_singleton, XtWindow(g_app.toplevel), CurrentTime);
     }
-    XtAddEventHandler(g_app.toplevel, StructureNotifyMask | NoEventMask, True, toplevel_event_handler, NULL);
+    XtAddEventHandler(g_app.toplevel, StructureNotifyMask | PropertyChangeMask | NoEventMask,
+                      True, toplevel_event_handler, NULL);
     XtAddEventHandler(g_app.toplevel, KeyPressMask, False, toplevel_key_handler, NULL);
+    /* Watch live CDE palette / resource changes on the root window */
+    XSelectInput(dpy, RootWindow(dpy, screen), PropertyChangeMask);
+    XtRegisterDrawable(dpy, RootWindow(dpy, screen), g_app.toplevel);
+    XtAddEventHandler(g_app.toplevel, PropertyChangeMask, False, root_property_filter_cb, NULL);
     init_midi_config_listener();
+
+    /* Start MPRIS2 D-Bus service (org.mpris.MediaPlayer2.ck_audio) */
+    {
+        CkMprisCallbacks mcbs = {
+            .on_play = mpris_on_play,
+            .on_pause = mpris_on_pause,
+            .on_play_pause = mpris_on_play_pause,
+            .on_stop = mpris_on_stop,
+            .on_next = mpris_on_next,
+            .on_prev = mpris_on_prev,
+            .on_seek_delta_us = mpris_on_seek_delta,
+            .on_set_volume = mpris_on_set_vol,
+            .on_set_shuffle = mpris_on_set_shuffle,
+            .on_set_repeat = mpris_on_set_repeat,
+            .on_raise = mpris_on_raise,
+            .on_quit = mpris_on_quit
+        };
+        g_app.mpris = ck_audio_mpris_create(&mcbs, NULL);
+    }
 
     Atom wm_delete = XmInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XmAddWMProtocolCallback(g_app.toplevel, wm_delete, on_quit_cb, NULL);

@@ -2,6 +2,38 @@
 
 ## 2026-11-20
 
+- Enhance **`ck-audio`** with interactive custom equalizer bars and live
+  frequency-response curve, Internet Radio / Icecast streaming, **`Demos &
+  Radio...`** dialog, `dtfile` drag-and-drop, `MPRIS2` D-Bus & media-key
+  control, playlist multi-select, embedded album art, ReplayGain normalization,
+  and live CDE palette sync (`src/ck-audio/ck-audio.c`,
+  `src/ck-audio/audio_dsp.{c,h}`, `src/ck-audio/audio_engine.{c,h}`,
+  `src/ck-audio/playlist.{c,h}`, `src/ck-audio/audio_mpris.{c,h}`, `Makefile`,
+  `tests/ck_audio_test.c`, `docs/tools/ck-audio.md`,
+  `docs/images/ck-audio-1.png`):
+  - **Interactive custom EQ bars, live frequency-response curve & custom user
+    presets:** Replaces static `XmScale` EQ sliders with a double-buffered
+    custom Motif `XmDrawingArea` showing a smooth composite frequency-response
+    curve (`20 Hz`–`20 kHz`) above 11 interactive columns (`Pre` + `60 Hz`–`16
+    kHz`) with live numeric dB readouts, live segmented per-band energy meters
+    rising inside each trough during playback, and draggable Motif-beveled
+    thumbs (drag, mouse wheel `±1 dB`, double-click reset), plus **`Save...`**
+    and **`Delete`** custom user presets stored in `~/.config/ck-core/ck-audio.eq`.
+  - **Internet Radio / Shoutcast streaming & `File → Demos & Radio...`:** Adds
+    **File → Open URL...** (`Ctrl+U`) for HTTP/HTTPS Icecast/Shoutcast streams
+    with live ICY `StreamTitle` marquee updates and `[LIVE]` playlist badges,
+    plus **File → Demos & Radio...** combining the 10-track J.S. Bach MIDI demo
+    playlist with 13 curated independent listener-supported music radio
+    stations (SomaFM, Radio Paradise, Nightride FM, Venice Classic Radio).
+  - **Drag-and-drop, `MPRIS2`, media keys, ReplayGain, album art & live CDE
+    palette sync:** Adds Xdnd v5 + Motif `XmDropSiteRegister` drop support from
+    `dtfile`, `org.mpris.MediaPlayer2.ck_audio` D-Bus service (`libdbus-1`) and
+    `XF86Audio*` media-key handling, `XmEXTENDED_SELECT` multi-track removal
+    (`Delete`/`BackSpace`), mouse-wheel volume/seek and `Left`/`Right` arrow
+    `±5 s` seeking, `REPLAYGAIN_TRACK_GAIN` / `R128_TRACK_GAIN` normalization,
+    embedded cover art in **Track Info (`Alt+3`)** and optionally in the dynamic
+    desktop icon, and live `RESOURCE_MANAGER` / `CUSTOMIZE_DATA` CDE palette
+    synchronization.
 - Add **`ck-audio`** Winamp-inspired native CK Core Motif Audio & MIDI Player
   with collapsible 10-band graphic equalizer, playlist editor (`.m3u` / `.pls`),
   smooth equal-power seamless crossfading, real-time spectrum/oscilloscope LCD,

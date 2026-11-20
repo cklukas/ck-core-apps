@@ -26,6 +26,13 @@ typedef enum {
 } CkPlaylistSortMode;
 
 typedef struct {
+    const char *name;
+    const char *genre;
+    const char *url;
+    const char *description;
+} CkRadioStation;
+
+typedef struct {
     char path[PATH_MAX];
     char title[256];
     char artist[160];
@@ -36,6 +43,7 @@ typedef struct {
     int sample_rate;
     int channels;
     bool is_midi;
+    bool is_stream;
     bool probed;
 } CkPlaylistItem;
 
@@ -59,10 +67,15 @@ void ck_playlist_init(CkAudioPlaylist *pl);
 void ck_playlist_free(CkAudioPlaylist *pl);
 void ck_playlist_clear(CkAudioPlaylist *pl);
 
-/* File classification helpers */
+/* File & stream classification helpers */
+bool ck_audio_is_url(const char *path);
 bool ck_audio_is_midi_path(const char *path);
 bool ck_audio_is_playlist_path(const char *path);
 bool ck_audio_is_supported_media_path(const char *path);
+
+/* Curated independent internet radio stations */
+int ck_audio_radio_station_count(void);
+const CkRadioStation *ck_audio_radio_station_get(int idx);
 
 /* Probe metadata & duration for a single item */
 void ck_playlist_probe_item(CkPlaylistItem *item);
@@ -75,6 +88,7 @@ bool ck_playlist_save_file(const CkAudioPlaylist *pl, const char *playlist_path)
 
 /* Editing & sorting */
 bool ck_playlist_remove(CkAudioPlaylist *pl, int index);
+int ck_playlist_remove_many(CkAudioPlaylist *pl, const int *indices, size_t count);
 int ck_playlist_move(CkAudioPlaylist *pl, int index, int delta);
 void ck_playlist_sort(CkAudioPlaylist *pl, CkPlaylistSortMode mode);
 

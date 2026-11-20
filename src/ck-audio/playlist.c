@@ -53,6 +53,107 @@ static void title_from_filename(const char *path, char *out, size_t out_len)
     }
 }
 
+static const CkRadioStation g_radio_stations[] = {
+    {
+        "SomaFM: Groove Salad",
+        "Ambient / Downtempo",
+        "https://ice1.somafm.com/groovesalad-128-mp3",
+        "Listener-supported ambient & downtempo beats from San Francisco (128k MP3)"
+    },
+    {
+        "SomaFM: Drone Zone",
+        "Deep Ambient",
+        "https://ice1.somafm.com/dronezone-128-mp3",
+        "Atmospheric space & ambient soundscapes with minimal beats (128k MP3)"
+    },
+    {
+        "SomaFM: Space Station Soma",
+        "Space Electronic",
+        "https://ice1.somafm.com/spacestation-128-mp3",
+        "Mid-tempo spacey electronica & ambient grooves (128k MP3)"
+    },
+    {
+        "SomaFM: DEF CON Radio",
+        "Hacker / Electronic",
+        "https://ice1.somafm.com/defcon-128-mp3",
+        "Music for hacking & coding — classic SomaFM DEF CON stream (128k MP3)"
+    },
+    {
+        "SomaFM: Secret Agent",
+        "Lounge / Spy Jazz",
+        "https://ice1.somafm.com/secretagent-128-mp3",
+        "Downtempo spy-fi, lounge & cinematic jazz (128k MP3)"
+    },
+    {
+        "SomaFM: Deep Space One",
+        "Space / Sci-Fi Ambient",
+        "https://ice1.somafm.com/deepspaceone-128-mp3",
+        "Deep ambient electronic, experimental & space exploration (128k MP3)"
+    },
+    {
+        "SomaFM: Underground 80s",
+        "80s Synthpop / New Wave",
+        "https://ice1.somafm.com/u80s-128-mp3",
+        "Early 80s UK synthpop, new wave & underground classics (128k MP3)"
+    },
+    {
+        "SomaFM: Synphaera",
+        "Electronic / Berlin School",
+        "https://ice1.somafm.com/synphaera-128-mp3",
+        "Modern Berlin-school synthesizer & ambient electronica (128k MP3)"
+    },
+    {
+        "Radio Paradise: Main Mix",
+        "Eclectic Rock / Indie",
+        "https://stream.radioparadise.com/aac-320",
+        "Independent listener-supported commercial-free eclectic mix (320k AAC)"
+    },
+    {
+        "Radio Paradise: Mellow Mix",
+        "Mellow / Acoustic",
+        "https://stream.radioparadise.com/mellow-320",
+        "Relaxed acoustic, chill rock & mellow classics (320k AAC)"
+    },
+    {
+        "Radio Paradise: Rock Mix",
+        "Classic & Modern Rock",
+        "https://stream.radioparadise.com/rock-320",
+        "Commercial-free independent rock curation (320k AAC)"
+    },
+    {
+        "Nightride FM",
+        "Synthwave / Retrowave",
+        "https://stream.nightride.fm/nightride.mp3",
+        "Independent 24/7 synthwave, outrun & retro-futuristic electronic"
+    },
+    {
+        "Venice Classic Radio",
+        "Classical / Baroque",
+        "https://uk2.streamingpulse.com/ssl/vcr1",
+        "Independent classical & Baroque music broadcast from Venice, Italy"
+    }
+};
+
+int ck_audio_radio_station_count(void)
+{
+    return (int)(sizeof(g_radio_stations) / sizeof(g_radio_stations[0]));
+}
+
+const CkRadioStation *ck_audio_radio_station_get(int idx)
+{
+    int n = ck_audio_radio_station_count();
+    if (idx < 0 || idx >= n) return &g_radio_stations[0];
+    return &g_radio_stations[idx];
+}
+
+bool ck_audio_is_url(const char *path)
+{
+    if (!path) return false;
+    return strncasecmp(path, "http://", 7) == 0 ||
+           strncasecmp(path, "https://", 8) == 0 ||
+           strncasecmp(path, "icyx://", 7) == 0;
+}
+
 bool ck_audio_is_midi_path(const char *path)
 {
     const char *ext = path_extension(path);
@@ -112,8 +213,19 @@ static void probe_wav_header(CkPlaylistItem *item)
 void ck_playlist_probe_item(CkPlaylistItem *item)
 {
     if (!item || !item->path[0]) return;
-    item->is_midi = ck_audio_is_midi_path(item->path);
+    item->is_stream = ck_audio_is_url(item->path);
+    item->is_midi = !item->is_stream && ck_audio_is_midi_path(item->path);
     item->probed = true;
+
+    if (item->is_stream) {
+        snprintf(item->format_badge, sizeof(item->format_badge), "STREAM");
+        item->sample_rate = 48000;
+        item->channels = 2;
+        if (!item->title[0]) {
+            snprintf(item->title, sizeof(item->title), "%.255s", item->path);
+        }
+        return;
+    }
 
     if (item->is_midi) {
         snprintf(item->format_badge, sizeof(item->format_badge), "MIDI");
@@ -264,7 +376,7 @@ int ck_playlist_add_file(CkAudioPlaylist *pl, const char *path,
     CkPlaylistItem *it = &pl->items[pl->count];
     memset(it, 0, sizeof(*it));
     char resolved[PATH_MAX];
-    if (realpath(path, resolved)) {
+    if (!ck_audio_is_url(path) && realpath(path, resolved)) {
         snprintf(it->path, sizeof(it->path), "%s", resolved);
     } else {
         snprintf(it->path, sizeof(it->path), "%s", path);
@@ -553,6 +665,34 @@ bool ck_playlist_remove(CkAudioPlaylist *pl, int index)
     return true;
 }
 
+static int cmp_int_desc(const void *a, const void *b)
+{
+    int ia = *(const int *)a;
+    int ib = *(const int *)b;
+    return (ib > ia) - (ib < ia);
+}
+
+int ck_playlist_remove_many(CkAudioPlaylist *pl, const int *indices, size_t count)
+{
+    if (!pl || !indices || count == 0) return 0;
+    int *sorted = (int *)malloc(count * sizeof(int));
+    if (!sorted) return 0;
+    memcpy(sorted, indices, count * sizeof(int));
+    qsort(sorted, count, sizeof(int), cmp_int_desc);
+
+    int removed = 0;
+    int prev = -1;
+    for (size_t i = 0; i < count; ++i) {
+        if (sorted[i] == prev) continue;
+        prev = sorted[i];
+        if (ck_playlist_remove(pl, sorted[i])) {
+            removed++;
+        }
+    }
+    free(sorted);
+    return removed;
+}
+
 int ck_playlist_move(CkAudioPlaylist *pl, int index, int delta)
 {
     if (!pl || index < 0 || (size_t)index >= pl->count || delta == 0) return index;
@@ -749,7 +889,9 @@ void ck_playlist_format_display(const CkPlaylistItem *item, int one_based_num,
 {
     if (!item || !buf || len == 0) return;
     char dur_s[16] = "--:--";
-    if (item->duration_us > 0) {
+    if (item->is_stream) {
+        snprintf(dur_s, sizeof(dur_s), "LIVE");
+    } else if (item->duration_us > 0) {
         uint64_t secs = item->duration_us / 1000000ULL;
         unsigned int m = (unsigned int)(secs / 60ULL);
         unsigned int s = (unsigned int)(secs % 60ULL);

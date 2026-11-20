@@ -11,7 +11,9 @@
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
+#include <libavutil/opt.h>
 #include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
 #endif
 
 #include <alsa/asoundlib.h>
@@ -68,6 +70,7 @@ struct CkAudioEngine {
 
     char path[PATH_MAX];
     char title[256];
+    char stream_title[256];
     char artist[160];
     char album[160];
     char format_badge[24];
@@ -77,6 +80,15 @@ struct CkAudioEngine {
     double current_bpm;
     int sample_rate;
     int channels;
+    bool is_stream;
+    bool replaygain_enabled;
+    double replaygain_db;
+    unsigned int icy_poll_tick;
+
+    /* Embedded cover art (128x128 RGB24 max) */
+    uint8_t *art_rgb;
+    int art_w;
+    int art_h;
 
     /* MIDI source (FluidSynth in-process PCM synth) */
     CkSmfSong smf_song;
@@ -217,6 +229,13 @@ static void close_source_locked(CkAudioEngine *eng)
     eng->has_track = false;
     eng->playing = false;
     eng->paused = false;
+    eng->is_stream = false;
+    eng->stream_title[0] = '\0';
+    eng->replaygain_db = 0.0;
+    free(eng->art_rgb);
+    eng->art_rgb = NULL;
+    eng->art_w = 0;
+    eng->art_h = 0;
     eng->eof_reached = false;
     eng->xfade_trigger = false;
     eng->position_us = 0;
@@ -306,6 +325,108 @@ static size_t render_midi_block_locked(CkAudioEngine *eng, int16_t *out_stereo, 
 }
 
 #ifdef HAVE_FFMPEG
+static void parse_icy_stream_title(const char *icy, char *out, size_t out_len)
+{
+    if (!icy || !out || out_len == 0) return;
+    const char *p = strstr(icy, "StreamTitle='");
+    if (!p) return;
+    p += 13;
+    const char *end = strstr(p, "';");
+    if (!end) end = strchr(p, '\'');
+    size_t n = end ? (size_t)(end - p) : strlen(p);
+    if (n >= out_len) n = out_len - 1;
+    memcpy(out, p, n);
+    out[n] = '\0';
+}
+
+static void poll_icy_metadata_locked(CkAudioEngine *eng)
+{
+    if (!eng->is_stream || !eng->av_fmt) return;
+    if ((++eng->icy_poll_tick % 48u) != 1u) return; /* ~0.5s cadence */
+
+    uint8_t *icy_pkt = NULL;
+    if (av_opt_get(eng->av_fmt, "icy_metadata_packet", AV_OPT_SEARCH_CHILDREN, &icy_pkt) >= 0 && icy_pkt) {
+        char next_title[256] = {0};
+        parse_icy_stream_title((const char *)icy_pkt, next_title, sizeof(next_title));
+        av_free(icy_pkt);
+        if (next_title[0]) {
+            snprintf(eng->stream_title, sizeof(eng->stream_title), "%s", next_title);
+        }
+    }
+    AVDictionaryEntry *st_tag = av_dict_get(eng->av_fmt->metadata, "StreamTitle", NULL, 0);
+    if (st_tag && st_tag->value && st_tag->value[0]) {
+        snprintf(eng->stream_title, sizeof(eng->stream_title), "%s", st_tag->value);
+    }
+}
+
+static double parse_replaygain_db(AVDictionary *meta)
+{
+    if (!meta) return 0.0;
+    AVDictionaryEntry *e = av_dict_get(meta, "REPLAYGAIN_TRACK_GAIN", NULL, AV_DICT_IGNORE_SUFFIX);
+    if (!e) e = av_dict_get(meta, "replaygain_track_gain", NULL, AV_DICT_IGNORE_SUFFIX);
+    if (e && e->value) {
+        double v = strtod(e->value, NULL);
+        if (v >= -18.0 && v <= 18.0) return v;
+    }
+    e = av_dict_get(meta, "R128_TRACK_GAIN", NULL, AV_DICT_IGNORE_SUFFIX);
+    if (e && e->value) {
+        double v = strtod(e->value, NULL) / 256.0;
+        if (v >= -18.0 && v <= 18.0) return v;
+    }
+    return 0.0;
+}
+
+static void extract_attached_art_locked(CkAudioEngine *eng, AVFormatContext *fmt)
+{
+    if (!eng || !fmt) return;
+    for (unsigned int i = 0; i < fmt->nb_streams; ++i) {
+        AVStream *st = fmt->streams[i];
+        if (!st || !(st->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
+        const AVPacket *pkt = &st->attached_pic;
+        if (!pkt->data || pkt->size <= 0) continue;
+
+        const AVCodec *codec = avcodec_find_decoder(st->codecpar->codec_id);
+        if (!codec) continue;
+        AVCodecContext *dec = avcodec_alloc_context3(codec);
+        if (!dec) continue;
+        if (avcodec_parameters_to_context(dec, st->codecpar) < 0 ||
+            avcodec_open2(dec, codec, NULL) < 0) {
+            avcodec_free_context(&dec);
+            continue;
+        }
+        AVFrame *frm = av_frame_alloc();
+        if (frm && avcodec_send_packet(dec, pkt) >= 0 && avcodec_receive_frame(dec, frm) == 0 &&
+            frm->width > 0 && frm->height > 0) {
+            int dw = 128, dh = 128;
+            if (frm->width > frm->height) {
+                dh = (frm->height * 128) / frm->width;
+                if (dh < 16) dh = 16;
+            } else {
+                dw = (frm->width * 128) / frm->height;
+                if (dw < 16) dw = 16;
+            }
+            struct SwsContext *sws = sws_getContext(frm->width, frm->height, (enum AVPixelFormat)frm->format,
+                                                    dw, dh, AV_PIX_FMT_RGB24, SWS_BILINEAR, NULL, NULL, NULL);
+            if (sws) {
+                uint8_t *rgb = (uint8_t *)malloc((size_t)dw * (size_t)dh * 3u);
+                if (rgb) {
+                    uint8_t *dst[1] = { rgb };
+                    int linesize[1] = { dw * 3 };
+                    sws_scale(sws, (const uint8_t *const *)frm->data, frm->linesize, 0, frm->height, dst, linesize);
+                    free(eng->art_rgb);
+                    eng->art_rgb = rgb;
+                    eng->art_w = dw;
+                    eng->art_h = dh;
+                }
+                sws_freeContext(sws);
+            }
+        }
+        if (frm) av_frame_free(&frm);
+        avcodec_free_context(&dec);
+        if (eng->art_rgb) break;
+    }
+}
+
 static bool ffmpeg_fill_fifo_locked(CkAudioEngine *eng)
 {
     if (!eng->av_fmt || !eng->av_dec || !eng->av_swr || eng->av_eof) return false;
@@ -367,6 +488,7 @@ static bool ffmpeg_fill_fifo_locked(CkAudioEngine *eng)
 
 static size_t render_ffmpeg_block_locked(CkAudioEngine *eng, int16_t *out_stereo, size_t frames)
 {
+    poll_icy_metadata_locked(eng);
     ffmpeg_fill_fifo_locked(eng);
     size_t avail = eng->av_fifo_len - eng->av_fifo_pos;
     if (avail == 0) {
@@ -631,6 +753,7 @@ CkAudioEngine *ck_audio_engine_create(const CkMidiConfig *midi_cfg, bool headles
     eng->headless_mode = headless_mode;
     eng->fl_sfont_id = -1;
     eng->crossfade_mode = CK_CROSSFADE_STANDARD;
+    eng->replaygain_enabled = true;
     if (midi_cfg) {
         eng->midi_cfg = *midi_cfg;
     } else {
@@ -782,7 +905,19 @@ static bool load_track_locked(CkAudioEngine *eng, const char *path, bool reset_d
     } else {
 #ifdef HAVE_FFMPEG
         AVFormatContext *fmt = NULL;
-        if (avformat_open_input(&fmt, path, NULL, NULL) == 0 && fmt) {
+        AVDictionary *opts = NULL;
+        bool is_url = ck_audio_is_url(path);
+        if (is_url) {
+            av_dict_set(&opts, "icy", "1", 0);
+            av_dict_set(&opts, "reconnect", "1", 0);
+            av_dict_set(&opts, "reconnect_streamed", "1", 0);
+            av_dict_set(&opts, "reconnect_delay_max", "5", 0);
+            av_dict_set(&opts, "timeout", "8000000", 0);
+            av_dict_set(&opts, "user_agent", "CK-Core-Audio/1.0", 0);
+        }
+        int open_rc = avformat_open_input(&fmt, path, NULL, &opts);
+        av_dict_free(&opts);
+        if (open_rc == 0 && fmt) {
             if (avformat_find_stream_info(fmt, NULL) >= 0) {
                 int aidx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
                 if (aidx >= 0) {
@@ -812,8 +947,18 @@ static bool load_track_locked(CkAudioEngine *eng, const char *path, bool reset_d
                             eng->av_eof = false;
                             eng->src_kind = SRC_FFMPEG;
                             eng->has_track = true;
-                            if (fmt->duration != AV_NOPTS_VALUE && fmt->duration > 0) {
+                            eng->is_stream = is_url;
+                            eng->icy_poll_tick = 0;
+                            if (!is_url && fmt->duration != AV_NOPTS_VALUE && fmt->duration > 0) {
                                 eng->duration_us = (uint64_t)fmt->duration;
+                            }
+                            eng->replaygain_db = parse_replaygain_db(fmt->metadata);
+                            if (eng->replaygain_db == 0.0) {
+                                eng->replaygain_db = parse_replaygain_db(st->metadata);
+                            }
+                            ck_audio_dsp_set_replaygain(&eng->dsp, eng->replaygain_enabled, eng->replaygain_db);
+                            if (!is_url) {
+                                extract_attached_art_locked(eng, fmt);
                             }
                             eng->sample_rate = dec->sample_rate;
 #if LIBAVUTIL_VERSION_MAJOR >= 58
@@ -835,9 +980,13 @@ static bool load_track_locked(CkAudioEngine *eng, const char *path, bool reset_d
                                 snprintf(eng->format_badge, sizeof(eng->format_badge), "AUDIO");
                             }
                             AVDictionaryEntry *tag = av_dict_get(fmt->metadata, "title", NULL, 0);
+                            if (!tag) tag = av_dict_get(fmt->metadata, "icy-name", NULL, 0);
                             if (tag && tag->value) snprintf(eng->title, sizeof(eng->title), "%s", tag->value);
                             tag = av_dict_get(fmt->metadata, "artist", NULL, 0);
+                            if (!tag) tag = av_dict_get(fmt->metadata, "icy-genre", NULL, 0);
                             if (tag && tag->value) snprintf(eng->artist, sizeof(eng->artist), "%s", tag->value);
+                            tag = av_dict_get(fmt->metadata, "StreamTitle", NULL, 0);
+                            if (tag && tag->value) snprintf(eng->stream_title, sizeof(eng->stream_title), "%s", tag->value);
                             tag = av_dict_get(fmt->metadata, "album", NULL, 0);
                             if (tag && tag->value) snprintf(eng->album, sizeof(eng->album), "%s", tag->value);
                             ok = true;
@@ -891,7 +1040,7 @@ bool ck_audio_engine_crossfade_to(CkAudioEngine *eng, const char *path)
     pthread_mutex_lock(&eng->lock);
 
     int xf_ms = ck_audio_crossfade_ms(eng->crossfade_mode);
-    bool can_fade = (xf_ms > 0 && eng->has_track && eng->playing && !eng->paused);
+    bool can_fade = (xf_ms > 0 && eng->has_track && eng->playing && !eng->paused && !eng->is_stream);
     if (can_fade) {
         size_t max_frames = ((size_t)xf_ms * (size_t)AUDIO_OUT_SR) / 1000u;
         capture_outgoing_tail_locked(eng, max_frames);
@@ -1026,7 +1175,7 @@ void ck_audio_engine_seek_us(CkAudioEngine *eng, uint64_t target_us)
 {
     if (!eng) return;
     pthread_mutex_lock(&eng->lock);
-    if (!eng->has_track) {
+    if (!eng->has_track || eng->is_stream) {
         pthread_mutex_unlock(&eng->lock);
         return;
     }
@@ -1122,6 +1271,43 @@ void ck_audio_engine_apply_eq_preset(CkAudioEngine *eng, int preset_idx)
     pthread_mutex_unlock(&eng->lock);
 }
 
+void ck_audio_engine_set_replaygain(CkAudioEngine *eng, bool enabled)
+{
+    if (!eng) return;
+    pthread_mutex_lock(&eng->lock);
+    eng->replaygain_enabled = enabled;
+    ck_audio_dsp_set_replaygain(&eng->dsp, enabled, eng->replaygain_db);
+    pthread_mutex_unlock(&eng->lock);
+}
+
+double ck_audio_engine_eval_eq_db(CkAudioEngine *eng, double freq_hz)
+{
+    if (!eng) return 0.0;
+    pthread_mutex_lock(&eng->lock);
+    double db = ck_audio_dsp_eval_eq_db(&eng->dsp, freq_hz);
+    pthread_mutex_unlock(&eng->lock);
+    return db;
+}
+
+bool ck_audio_engine_copy_album_art(CkAudioEngine *eng, uint8_t *out_rgb,
+                                    size_t max_bytes, int *out_w, int *out_h)
+{
+    if (!eng || !out_rgb || !out_w || !out_h) return false;
+    pthread_mutex_lock(&eng->lock);
+    bool ok = false;
+    if (eng->art_rgb && eng->art_w > 0 && eng->art_h > 0) {
+        size_t need = (size_t)eng->art_w * (size_t)eng->art_h * 3u;
+        if (need <= max_bytes) {
+            memcpy(out_rgb, eng->art_rgb, need);
+            *out_w = eng->art_w;
+            *out_h = eng->art_h;
+            ok = true;
+        }
+    }
+    pthread_mutex_unlock(&eng->lock);
+    return ok;
+}
+
 void ck_audio_engine_get_state(CkAudioEngine *eng, CkAudioLiveState *out_state)
 {
     if (!eng || !out_state) return;
@@ -1131,6 +1317,10 @@ void ck_audio_engine_get_state(CkAudioEngine *eng, CkAudioLiveState *out_state)
     out_state->playing = eng->playing;
     out_state->paused = eng->paused;
     out_state->is_midi = (eng->src_kind == SRC_MIDI);
+    out_state->is_stream = eng->is_stream;
+    out_state->has_album_art = (eng->art_rgb != NULL && eng->art_w > 0 && eng->art_h > 0);
+    out_state->replaygain_enabled = eng->replaygain_enabled;
+    out_state->replaygain_db = eng->replaygain_db;
     out_state->eof_reached = eng->eof_reached;
     out_state->eof_serial = eng->eof_serial;
     out_state->xfade_trigger = eng->xfade_trigger;
@@ -1141,6 +1331,7 @@ void ck_audio_engine_get_state(CkAudioEngine *eng, CkAudioLiveState *out_state)
     out_state->duration_us = eng->duration_us;
     snprintf(out_state->path, sizeof(out_state->path), "%s", eng->path);
     snprintf(out_state->title, sizeof(out_state->title), "%s", eng->title);
+    snprintf(out_state->stream_title, sizeof(out_state->stream_title), "%s", eng->stream_title);
     snprintf(out_state->artist, sizeof(out_state->artist), "%s", eng->artist);
     snprintf(out_state->album, sizeof(out_state->album), "%s", eng->album);
     snprintf(out_state->format_badge, sizeof(out_state->format_badge), "%s", eng->format_badge);

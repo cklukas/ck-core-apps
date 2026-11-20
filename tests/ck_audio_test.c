@@ -15,6 +15,7 @@
 #include "../src/ck-audio/audio_dsp.h"
 #include "../src/ck-audio/audio_engine.h"
 #include "../src/ck-audio/audio_icon_layout.h"
+#include "../src/ck-audio/audio_mpris.h"
 #include "../src/ck-audio/playlist.h"
 
 #include <assert.h>
@@ -268,6 +269,85 @@ static void test_headless_engine_and_crossfade(void)
     printf("  [OK] test_headless_engine_and_crossfade\n");
 }
 
+static void test_radio_presets_replaygain_and_mpris(const char *work_dir)
+{
+    /* Curated independent radio stations */
+    int nr = ck_audio_radio_station_count();
+    assert(nr >= 10);
+    for (int i = 0; i < nr; ++i) {
+        const CkRadioStation *rs = ck_audio_radio_station_get(i);
+        assert(rs && rs->name && rs->name[0]);
+        assert(ck_audio_is_url(rs->url));
+    }
+
+    /* Multi-select playlist removal */
+    CkAudioPlaylist pl;
+    ck_playlist_init(&pl);
+    assert(ck_playlist_load_file(&pl, "assets/midi/bach-masterworks.m3u", true));
+    assert(pl.count == 10);
+    int rem_idx[3] = { 1, 5, 8 };
+    assert(ck_playlist_remove_many(&pl, rem_idx, 3) == 3);
+    assert(pl.count == 7);
+    ck_playlist_free(&pl);
+
+    /* Custom EQ presets round-trip */
+    char eq_file[512];
+    snprintf(eq_file, sizeof(eq_file), "%s/custom.eq", work_dir);
+    CkAudioCustomEqPreset wlist[2];
+    memset(wlist, 0, sizeof(wlist));
+    snprintf(wlist[0].name, sizeof(wlist[0].name), "Studio Warm");
+    wlist[0].preamp_db = 1.5;
+    wlist[0].band_db[0] = 3.0;
+    wlist[0].band_db[9] = -2.0;
+    snprintf(wlist[1].name, sizeof(wlist[1].name), "Late Night");
+    wlist[1].preamp_db = -2.0;
+    wlist[1].band_db[4] = 2.5;
+    assert(ck_audio_custom_eq_save(eq_file, wlist, 2));
+
+    CkAudioCustomEqPreset rlist[4];
+    int nload = ck_audio_custom_eq_load(eq_file, rlist, 4);
+    assert(nload == 2);
+    assert(strcmp(rlist[0].name, "Studio Warm") == 0);
+    assert(fabs(rlist[0].preamp_db - 1.5) < 0.05);
+    assert(fabs(rlist[0].band_db[0] - 3.0) < 0.05);
+    unlink(eq_file);
+
+    /* Analytical EQ curve & ReplayGain attenuation + 10-band live energy */
+    CkAudioDsp dsp;
+    ck_audio_dsp_init(&dsp, 48000);
+    ck_audio_dsp_set_volume(&dsp, 100);
+    ck_audio_dsp_set_eq_enabled(&dsp, true);
+    ck_audio_dsp_set_band(&dsp, 4, 9.0); /* 1 kHz +9 dB */
+    assert(ck_audio_dsp_eval_eq_db(&dsp, 1000.0) > 8.0);
+    assert(fabs(ck_audio_dsp_eval_eq_db(&dsp, 60.0)) < 1.5);
+
+    ck_audio_dsp_reset_state(&dsp);
+    ck_audio_dsp_set_eq_enabled(&dsp, false);
+    double rms_0 = measure_sine_rms(&dsp, 1000.0);
+    CkAudioVisFrame vis;
+    ck_audio_dsp_get_vis(&dsp, &vis);
+    assert(vis.eq_levels[4] > 20); /* 1 kHz live EQ band meter active */
+
+    ck_audio_dsp_reset_state(&dsp);
+    ck_audio_dsp_set_replaygain(&dsp, true, -6.02);
+    double rms_rg = measure_sine_rms(&dsp, 1000.0);
+    assert(rms_rg < rms_0 * 0.55 && rms_rg > rms_0 * 0.45);
+
+    /* MPRIS2 lifecycle (tolerates headless no-session-bus gracefully) */
+    CkMprisCallbacks cbs;
+    memset(&cbs, 0, sizeof(cbs));
+    CkAudioMpris *m = ck_audio_mpris_create(&cbs, NULL);
+    assert(m != NULL);
+    CkAudioLiveState st;
+    memset(&st, 0, sizeof(st));
+    snprintf(st.title, sizeof(st.title), "MPRIS Test");
+    ck_audio_mpris_update(m, &st, 80, false, CK_REPEAT_ALL);
+    ck_audio_mpris_poll(m);
+    ck_audio_mpris_destroy(m);
+
+    printf("  [OK] test_radio_presets_replaygain_and_mpris\n");
+}
+
 int main(void)
 {
     const char *tmp_base = getenv("TMPDIR");
@@ -282,6 +362,7 @@ int main(void)
     test_dsp_eq_balance_and_vis();
     test_icon_layout();
     test_headless_engine_and_crossfade();
+    test_radio_presets_replaygain_and_mpris(work_dir);
 
     rmdir(work_dir);
     printf("All ck-audio tests PASSED.\n");

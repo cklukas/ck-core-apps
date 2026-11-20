@@ -16,8 +16,14 @@ description: Winamp-inspired native CK Core Motif audio and MIDI player with col
 
 - **Classic Winamp layout in a single collapsible Motif window:**
   - **Main Player Deck:** Double-buffered sunken LCD readout with a large clickable `MM:SS` pixel-digital clock (**Elapsed** / **Remaining** `-MM:SS`), clickable **16-Band Spectrum Analyzer** (with peak-hold dots) / **Stereo Oscilloscope** / **Off** visualizer, marquee-scrolling track title, and live codec/bitrate/BPM/sample-rate/channel badges; native `XmScale` **Volume** (`0%`–`100%`), **Stereo Balance** (`L`–`Center`–`R` with center detent), and full-width seek scrubber; transport buttons (`|<<`, `Play`, `Pause`, `Stop`, `>>|`, `Open...`) plus `Shuffle`, `Repeat`, **`[EQ]`**, and **`[PL]`** toggles.
-  - **Collapsible 10-Band Graphic Equalizer (`[EQ]` / `Ctrl+E`):** Collapsed by default; expands below the main deck with an **`EQ On`** toggle, 12 built-in presets (*Flat*, *Classical*, *Rock*, *Pop*, *Jazz*, *Full Bass*, *Full Bass & Treble*, *Headphones*, *Club*, *Live*, *Techno*, *Soft*), **Flat / Reset**, vertical **Preamp** (`-12 dB`..`+12 dB`), and 10 vertical peaking biquad frequency bands (`60 Hz`, `170 Hz`, `310 Hz`, `600 Hz`, `1 kHz`, `3 kHz`, `6 kHz`, `12 kHz`, `14 kHz`, `16 kHz`).
-  - **Collapsible Playlist Editor (`[PL]` / `Ctrl+P`):** Expanded by default; includes `XmScrolledList` track numbering and durations, **`+ File`**, **`+ Folder`**, **`+ Bach`** (demo playlist), **`- Rem`**, **`Up`**, **`Down`**, **`Load...`**, and **`Save...`** (`.m3u` / `.m3u8` and `.pls`), plus **Sort** (*Title*, *Filename*, *Path*, *Duration*, *Reverse*, *Randomize*) and total playlist time.
+  - **Collapsible Interactive 10-Band Graphic Equalizer (`[EQ]` / `Ctrl+E`):** Collapsed by default; expands below the main deck with an **`EQ On`** toggle, 12 built-in presets (*Flat*, *Classical*, *Rock*, *Pop*, *Jazz*, *Full Bass*, *Full Bass & Treble*, *Headphones*, *Club*, *Live*, *Techno*, *Soft*), **`Save...`** / **`Delete`** custom user presets (persisted in `~/.config/ck-core/ck-audio.eq`), **Flat / Reset**, and a custom double-buffered **`XmDrawingArea`** equalizer canvas featuring:
+    - A smooth real-time **composite frequency-response curve** (`20 Hz`–`20 kHz`) rendered above the faders.
+    - 11 interactive vertical bar controls (**Preamp** + `60 Hz`, `170 Hz`, `310 Hz`, `600 Hz`, `1 kHz`, `3 kHz`, `6 kHz`, `12 kHz`, `14 kHz`, `16 kHz`) with **live numeric dB readouts** (`-12.0`..`+12.0 dB`), **live segmented real-time band energy meters** rising inside each trough during playback, and 3D Motif-beveled draggable thumbs (drag, mouse wheel `±1 dB`, or double-click to reset to `0.0 dB`).
+  - **Collapsible Playlist Editor (`[PL]` / `Ctrl+P`):** Expanded by default; uses `XmEXTENDED_SELECT` multi-selection (`Delete` / `BackSpace` removes all selected tracks) with track numbering, durations (`[LIVE]` for streams), **`+ File`**, **`+ Folder`**, **`+ Bach`** (demo playlist), **`- Rem`**, **`Up`**, **`Down`**, **`Load...`**, and **`Save...`** (`.m3u` / `.m3u8` and `.pls`), plus **Sort** (*Title*, *Filename*, *Path*, *Duration*, *Reverse*, *Randomize*) and total playlist time.
+- **Drag-and-Drop from `dtfile`:** Supports dropping audio files, `.mid` files, folders, or `.m3u`/`.pls` playlists directly onto the `ck-audio` window or playlist (via Xdnd v5 `text/uri-list` and Motif `XmDropSiteRegister`) to play or enqueue them.
+- **Internet Radio / Icecast / Shoutcast Streaming (`File → Open URL...`, `Ctrl+U`) & `File → Demos & Radio...`:** Streams HTTP/HTTPS MP3/AAC/OGG/Opus Internet Radio via FFmpeg `libavformat` with automatic reconnect and live **ICY `StreamTitle`** marquee updates. **File → Demos & Radio...** opens a unified dialog offering the bundled 10-track public-domain J.S. Bach MIDI demo playlist alongside a curated directory of 13 independent, listener-supported music radio stations (SomaFM channels, Radio Paradise Main/Mellow/Rock, Nightride FM, and Venice Classic Radio).
+- **Hardware Media Keys & `MPRIS2` D-Bus Control (`org.mpris.MediaPlayer2.ck_audio`):** Handles `XF86AudioPlay`, `XF86AudioPause`, `XF86AudioStop`, `XF86AudioNext`, and `XF86AudioPrev` keys, exposes the standard `org.mpris.MediaPlayer2` / `org.mpris.MediaPlayer2.Player` D-Bus interface (`Play`, `Pause`, `PlayPause`, `Stop`, `Next`, `Previous`, `Seek`, `Volume`, `Shuffle`, `LoopStatus`, `Metadata`, `PlaybackStatus`, `PropertiesChanged`), and supports mouse-wheel volume (`±5%`) over the main LCD, mouse-wheel seek (`±5 s`) over the seek bar, and `Left`/`Right` arrow `±5 s` (`Shift` `±30 s`) seeking.
+- **Embedded Album Art, ReplayGain & Live CDE Palette Sync:** Parses `REPLAYGAIN_TRACK_GAIN` / `R128_TRACK_GAIN` tags (**Options → ReplayGain Normalization**, enabled by default), decodes embedded MP3/FLAC/M4A cover art (`AV_DISPOSITION_ATTACHED_PIC`) for display inside **Track Info (`Alt+3` / `Ctrl+I`)** and optionally inside the dynamic desktop icon (**Options → Album Art in Desktop Icon**), and watches `RESOURCE_MANAGER` / `CUSTOMIZE_DATA` `PropertyNotify` events to adapt LCD and icon accents live when switching CDE palettes without restarting.
 - **Unified digital audio + General MIDI DSP pipeline:** Decodes `.mp3`, `.flac`, `.ogg`, `.opus`, `.wav`, `.m4a`, `.aac`, `.aiff`, `.au`, `.snd`, and `.wma` via FFmpeg (`libavformat`, `libavcodec`, `libswresample`) and synthesizes `.mid`, `.midi`, `.kar`, and `.rmi` via `libfluidsynth` into the same `48 kHz` stereo DSP pipeline so the 10-band Graphic EQ, Preamp, Volume, Stereo Balance, Spectrum Analyzer, and Oscilloscope work identically on both digital audio and MIDI tracks. Listens live to `~/.config/ck-core/midi.conf` (`inotify` + `_CK_MIDI_RELOAD_CONFIG`) for SoundFont changes from [`ck-sound`](ck-sound.md).
 - **Smooth equal-power seamless crossfading (`Options → Smooth Crossfade`):** Supports **Off (Gapless)**, **Short (`1.5 s`)**, and **Standard (`4.0 s`, default)** equal-power cosine/sine crossfades triggered both automatically at the end of each track and on manual track switches (`>>|`, `|<<`, or playlist double-click).
 - **Bundled 10-track Public-Domain J.S. Bach Masterworks demo playlist (`assets/midi/bach-masterworks.m3u`):** Pre-loaded automatically on first launch (or via **File → Load Demo Playlist: J.S. Bach Masterworks** / **`+ Bach`**):
@@ -38,19 +44,24 @@ description: Winamp-inspired native CK Core Motif audio and MIDI player with col
 | Action | Menu item | Shortcut |
 | --- | --- | --- |
 | Open audio or MIDI file | **File → Open Audio / MIDI File...** | `Ctrl+O` |
+| Open Internet Radio / stream URL | **File → Open URL...** | `Ctrl+U` |
 | Add file to playlist | **File → Add File to Playlist...** | `L` |
 | Add folder to playlist | **File → Add Folder to Playlist...** | — |
-| Load J.S. Bach demo playlist | **File → Load Demo Playlist: J.S. Bach Masterworks** | — |
-| Inspect track metadata | **File → Track Info...** | `Ctrl+I` / `Alt+3` |
+| Open Demos & Internet Radio dialog | **File → Demos & Radio...** | — |
+| Inspect track metadata & album art | **File → Track Info...** | `Ctrl+I` / `Alt+3` |
 | Exit player | **File → Exit** | `Ctrl+Q` |
-| Previous / Play / Pause / Stop / Next | **Play → ...** | `Z` / `X` / `C` (`Space`) / `V` / `B` |
+| Previous / Play / Pause / Stop / Next | **Play → ...** | `Z` / `X` / `C` (`Space`) / `V` / `B` or `XF86Audio*` |
+| Seek `±5 s` (`Shift`: `±30 s`) | Keyboard / seek wheel | `Left` / `Right` |
 | Jump to Track quick search | **Play → Jump to Track...** | `J` |
+| Remove selected playlist track(s) | **Playlist → Remove Selected** | `Delete` / `BackSpace` |
 | Toggle 10-Band Equalizer | **View → 10-Band Equalizer** (or **`[EQ]`**) | `Ctrl+E` |
 | Toggle Playlist Editor | **View → Playlist Editor** (or **`[PL]`**) | `Ctrl+P` |
 | Cycle Spectrum / Oscilloscope / Off | **View → Visualizer → ...** (or click LCD visualizer) | — |
 | Toggle Elapsed / Remaining clock | **View → Show Remaining Time** (or click LCD clock) | — |
 | Toggle Shuffle / Repeat | **Options → Shuffle / Repeat → ...** | `S` / `R` |
 | Smooth Crossfade (`Off` / `1.5 s` / `4.0 s`) | **Options → Smooth Crossfade → ...** | — |
+| ReplayGain loudness normalization | **Options → ReplayGain Normalization** | — |
+| Show embedded album art in icon | **Options → Album Art in Desktop Icon** | — |
 
 ## Command-line options and persistence
 
@@ -62,6 +73,7 @@ ck-audio [--new-window] [--enqueue] [--demo] [-session <session_id>] [<file-or-p
 - `--demo`: Load and immediately start playing the bundled 10-track J.S. Bach Masterworks playlist.
 - `--new-window`: Start an independent player window instead of forwarding to the running singleton.
 - **Configuration & session state:**
-  - `~/.config/ck-core/ck-audio.conf`: persists volume, balance, shuffle, repeat mode, visualizer mode, remaining-time toggle, crossfade mode, `[EQ]`/`[PL]` visibility, EQ enabled/preamp/10 bands, and active track index.
+  - `~/.config/ck-core/ck-audio.conf`: persists volume, balance, shuffle, repeat mode, visualizer mode, remaining-time toggle, ReplayGain toggle, album-art icon toggle, crossfade mode, `[EQ]`/`[PL]` visibility, EQ enabled/preamp/10 bands, and active track index.
+  - `~/.config/ck-core/ck-audio.eq`: persists user-saved custom 10-band equalizer presets.
   - `~/.config/ck-core/ck-audio.m3u`: persists the active playlist across launches.
   - CDE session (`DtSessionSavePath` / `DtSessionRestorePath`): saves and restores window geometry, panel visibility, volume, crossfade mode, and active track.

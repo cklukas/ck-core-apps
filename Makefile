@@ -239,17 +239,19 @@ AUDIO_FFMPEG_LIBS   := $(if $(VIDEO_LIBS),$(VIDEO_LIBS),)
 CK_AUDIO_CORE_SRCS  := src/ck-audio/audio_dsp.c \
                        src/ck-audio/playlist.c \
                        src/ck-audio/audio_engine.c \
-                       src/ck-audio/audio_icon_layout.c
+                       src/ck-audio/audio_icon_layout.c \
+                       src/ck-audio/audio_mpris.c
 CK_AUDIO_CORE_HDRS  := src/ck-audio/audio_dsp.h \
                        src/ck-audio/playlist.h \
                        src/ck-audio/audio_engine.h \
-                       src/ck-audio/audio_icon_layout.h
+                       src/ck-audio/audio_icon_layout.h \
+                       src/ck-audio/audio_mpris.h
 
 $(BUILD_DIR)/ck-audio-test: tests/ck_audio_test.c $(CK_AUDIO_CORE_SRCS) $(CK_AUDIO_CORE_HDRS) $(CK_MIDI_SHARED_SRCS) $(CK_MIDI_SHARED_HDRS) src/shared/config_utils.c src/shared/config_utils.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(FLUIDSYNTH_CFLAGS) $(AUDIO_FFMPEG_CFLAGS) $(PULSE_SIMPLE_CFLAGS) tests/ck_audio_test.c \
+	$(CC) $(CFLAGS) $(FLUIDSYNTH_CFLAGS) $(AUDIO_FFMPEG_CFLAGS) $(PULSE_SIMPLE_CFLAGS) $(DBUS_CFLAGS) tests/ck_audio_test.c \
 		$(CK_AUDIO_CORE_SRCS) $(CK_MIDI_SHARED_SRCS) src/shared/config_utils.c \
-		-o $@ $(FLUIDSYNTH_LIBS) $(AUDIO_FFMPEG_LIBS) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) -lasound -lpthread -lm
+		-o $@ $(FLUIDSYNTH_LIBS) $(AUDIO_FFMPEG_LIBS) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) -lasound -lpthread -lm
 
 CK_VIDEO_CORE_SRCS := src/ck-video/video_engine.c \
                       src/ck-video/video_icon_layout.c \
@@ -350,7 +352,7 @@ $(BIN_DIR)/ck-midi: src/ck-midi/ck-midi.c src/ck-midi/icons/ck-midi.l.pm src/ck-
 
 # ck-audio
 $(BIN_DIR)/ck-audio: src/ck-audio/ck-audio.c src/ck-audio/icons/ck-audio.l.pm src/ck-audio/icons/ck-audio.m.pm $(CK_AUDIO_CORE_SRCS) $(CK_AUDIO_CORE_HDRS) $(CK_MIDI_SHARED_SRCS) $(CK_MIDI_SHARED_HDRS) src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR) $(BUILD_DIR)/share/ck-core/midi/.staged
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(FLUIDSYNTH_CFLAGS) $(AUDIO_FFMPEG_CFLAGS) $(PULSE_SIMPLE_CFLAGS) src/ck-audio/ck-audio.c $(CK_AUDIO_CORE_SRCS) $(CK_MIDI_SHARED_SRCS) src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(FLUIDSYNTH_LIBS) $(AUDIO_FFMPEG_LIBS) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) -lasound -lpthread -lm
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(FLUIDSYNTH_CFLAGS) $(AUDIO_FFMPEG_CFLAGS) $(PULSE_SIMPLE_CFLAGS) $(DBUS_CFLAGS) src/ck-audio/ck-audio.c $(CK_AUDIO_CORE_SRCS) $(CK_MIDI_SHARED_SRCS) src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(FLUIDSYNTH_LIBS) $(AUDIO_FFMPEG_LIBS) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) -lasound -lpthread -lm
 
 # ck-video
 $(BIN_DIR)/ck-video: src/ck-video/ck-video.c src/ck-video/icons/ck-video.l.pm src/ck-video/icons/ck-video.m.pm $(CK_VIDEO_CORE_SRCS) $(CK_VIDEO_CORE_HDRS) src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR)

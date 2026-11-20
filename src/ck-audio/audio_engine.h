@@ -23,6 +23,10 @@ typedef struct {
     bool playing;
     bool paused;
     bool is_midi;
+    bool is_stream;
+    bool has_album_art;
+    bool replaygain_enabled;
+    double replaygain_db;
     bool eof_reached;
     uint64_t eof_serial;
     bool xfade_trigger;
@@ -35,6 +39,7 @@ typedef struct {
 
     char path[PATH_MAX];
     char title[256];
+    char stream_title[256];
     char artist[160];
     char album[160];
     char format_badge[24];
@@ -76,6 +81,14 @@ void ck_audio_engine_set_eq_enabled(CkAudioEngine *eng, bool enabled);
 void ck_audio_engine_set_eq_preamp(CkAudioEngine *eng, double db);
 void ck_audio_engine_set_eq_band(CkAudioEngine *eng, int band, double db);
 void ck_audio_engine_apply_eq_preset(CkAudioEngine *eng, int preset_idx);
+void ck_audio_engine_set_replaygain(CkAudioEngine *eng, bool enabled);
+
+/* Evaluate composite 10-band + preamp EQ curve at freq_hz (dB) */
+double ck_audio_engine_eval_eq_db(CkAudioEngine *eng, double freq_hz);
+
+/* Copy decoded embedded cover art (RGB24) if available for the current track */
+bool ck_audio_engine_copy_album_art(CkAudioEngine *eng, uint8_t *out_rgb,
+                                    size_t max_bytes, int *out_w, int *out_h);
 
 /* Snapshot live playback & visualizer state */
 void ck_audio_engine_get_state(CkAudioEngine *eng, CkAudioLiveState *out_state);

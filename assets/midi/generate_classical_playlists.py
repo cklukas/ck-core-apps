@@ -276,21 +276,22 @@ def gen_smetana_moldau(out_dir: str):
         ("F#5", 0.5), ("A5", 0.5), ("D6", 0.5), ("F#5", 0.5),
         ("G5", 1.5), ("R", 0.5),
     ]
-    add_seq(clari, 1, polka, t, vel=94, legato=0.84)
-    add_seq(strings, 2, [(p, d, 84) for p, d in polka], t, vel=84, legato=0.82)
-    for bar in range(12):
-        bt = t + bar * 2.0
-        root = "G2" if bar in (0, 2, 4, 6, 7, 8, 11) else ("C3" if bar in (5, 9) else "D2")
-        chd = ["G3", "B3", "D4"] if root == "G2" else (["C4", "E4", "G4"] if root == "C3" else ["D3", "F#3", "A3"])
-        add_note(bass, 5, root, bt, 0.5, vel=88, legato=0.75)
-        add_chord(horns, 3, chd, bt + 0.5, 0.45, vel=72, legato=0.75)
-        add_note(bass, 5, "D3" if root == "G2" else root, bt + 1.0, 0.5, vel=80, legato=0.75)
-        add_chord(horns, 3, chd, bt + 1.5, 0.45, vel=70, legato=0.75)
-    t += 24.0
-    segs.append((24.0, 106.0))
+    for rep in range(2):
+        add_seq(clari, 1, polka, t + rep * 24.0, vel=92 + rep * 6, legato=0.84)
+        add_seq(strings, 2, [(p, d, 84 + rep * 6) for p, d in polka], t + rep * 24.0, vel=84 + rep * 6, legato=0.82)
+        for bar in range(12):
+            bt = t + rep * 24.0 + bar * 2.0
+            root = "G2" if bar in (0, 2, 4, 6, 7, 8, 11) else ("C3" if bar in (5, 9) else "D2")
+            chd = ["G3", "B3", "D4"] if root == "G2" else (["C4", "E4", "G4"] if root == "C3" else ["D3", "F#3", "A3"])
+            add_note(bass, 5, root, bt, 0.5, vel=88, legato=0.75)
+            add_chord(horns, 3, chd, bt + 0.5, 0.45, vel=72, legato=0.75)
+            add_note(bass, 5, "D3" if root == "G2" else root, bt + 1.0, 0.5, vel=80, legato=0.75)
+            add_chord(horns, 3, chd, bt + 1.5, 0.45, vel=70, legato=0.75)
+    t += 48.0
+    segs.append((48.0, 106.0))
 
-    # --- Section 5: Moonlight & Water Nymphs (4/4, slow 74 BPM, 6 bars = 24 beats) ---
-    set_sec(t, 74.0, 4, 4)
+    # --- Section 5: Moonlight & Water Nymphs (4/4, slow 72 BPM, 12 bars = 48 beats) ---
+    set_sec(t, 72.0, 4, 4)
     nymph_chords = [
         ("Ab2", ["Ab3", "C4", "Eb4", "Ab4"], "Eb5"),
         ("Db2", ["Db3", "F3", "Ab3", "Db4"], "F5"),
@@ -299,32 +300,46 @@ def gen_smetana_moldau(out_dir: str):
         ("F2",  ["F3", "Ab3", "C4", "F4"],   "G5"),
         ("B2",  ["B3", "D#4", "F#4", "B4"],  "F#5"),
     ]
-    for bar, (bn, arp, top) in enumerate(nymph_chords):
-        bt = t + bar * 4.0
-        add_note(bass, 5, bn, bt, 3.8, vel=66)
-        add_note(strings, 2, top, bt, 3.8, vel=72, legato=0.98)
-        for k in range(8):
-            add_note(harp, 4, arp[k % 4], bt + k * 0.5, 0.6, vel=62 + (k % 2) * 6, legato=0.98)
-            add_note(flute, 0, arp[(k + 2) % 4], bt + k * 0.5, 0.48, vel=54, legato=0.96)
-    t += 24.0
-    segs.append((24.0, 74.0))
+    for rep in range(2):
+        for bar, (bn, arp, top) in enumerate(nymph_chords):
+            bt = t + (rep * 6 + bar) * 4.0
+            add_note(bass, 5, bn, bt, 3.8, vel=64 + rep * 6)
+            add_note(strings, 2, top, bt, 3.8, vel=70 + rep * 6, legato=0.98)
+            for k in range(8):
+                add_note(harp, 4, arp[k % 4], bt + k * 0.5, 0.6, vel=62 + (k % 2) * 6, legato=0.98)
+                add_note(flute, 0, arp[(k + 2) % 4], bt + k * 0.5, 0.48, vel=54 + rep * 4, legato=0.96)
+    t += 48.0
+    segs.append((48.0, 72.0))
 
-    # --- Section 6: St. John's Rapids (6/8, turbulent 138 BPM, 8 bars = 24 beats) ---
+    # --- Section 6: Return of the Main Moldau Theme (6/8, 116 BPM, 16 bars = 48 beats) ---
+    set_sec(t, 116.0, 6, 8)
+    add_seq(strings, 2, moldau_melody, t, vel=100, legato=0.96)
+    add_seq(flute, 0, [(p, d, 86) for p, d in moldau_melody], t, vel=86, legato=0.95)
+    add_seq(clari, 1, [(n(p) - 12 if n(p) > 0 else -1, d, 76) for p, d in moldau_melody], t, vel=76)
+    for bar, (bn, chd) in enumerate(bass_prog):
+        bt = t + bar * 3.0
+        add_note(bass, 5, bn, bt, 2.8, vel=90)
+        for k in range(6):
+            add_note(harp, 4, chd[k % 3], bt + k * 0.5, 0.48, vel=72)
+    t += 48.0
+    segs.append((48.0, 116.0))
+
+    # --- Section 7: St. John's Rapids (6/8, turbulent 138 BPM, 16 bars = 48 beats) ---
     set_sec(t, 138.0, 6, 8)
     rapids_run = ["E4", "F4", "G4", "A4", "Bb4", "C5", "B4", "A4", "G4", "F#4", "E4", "D#4"]
-    for bar in range(8):
+    for bar in range(16):
         bt = t + bar * 3.0
         shift = (bar % 4) * 2
         for k, pn in enumerate(rapids_run):
-            add_note(strings, 2, n(pn) + shift, bt + k * 0.25, 0.24, vel=94 + (k % 3) * 6, legato=0.9)
-        add_chord(horns, 3, ["E3", "B3", "E4"] if bar % 2 == 0 else ["B2", "F#3", "B3"], bt, 1.4, vel=106)
-        add_note(timp, 6, "E2" if bar % 2 == 0 else "B2", bt, 0.4, vel=108)
-        add_note(timp, 6, "E2", bt + 1.5, 0.4, vel=98)
-        add_note(bass, 5, "E2" if bar % 2 == 0 else "B1", bt, 2.8, vel=104)
-    t += 24.0
-    segs.append((24.0, 138.0))
+            add_note(strings, 2, n(pn) + shift, bt + k * 0.25, 0.24, vel=96 + (k % 3) * 6, legato=0.9)
+        add_chord(horns, 3, ["E3", "B3", "E4"] if bar % 2 == 0 else ["B2", "F#3", "B3"], bt, 1.4, vel=108)
+        add_note(timp, 6, "E2" if bar % 2 == 0 else "B2", bt, 0.4, vel=110)
+        add_note(timp, 6, "E2", bt + 1.5, 0.4, vel=100)
+        add_note(bass, 5, "E2" if bar % 2 == 0 else "B1", bt, 2.8, vel=106)
+    t += 48.0
+    segs.append((48.0, 138.0))
 
-    # --- Section 7: Vysehrad Climax in E Major (Piu moto 144 BPM, 8 bars = 24 beats) ---
+    # --- Section 8: Vysehrad Climax in E Major (Piu moto 144 BPM, 16 bars = 48 beats) ---
     set_sec(t, 144.0, 6, 8)
     climax = [
         ("B4", 0.5), ("E5", 1.0), ("F#5", 0.5), ("G#5", 1.0),
@@ -336,16 +351,17 @@ def gen_smetana_moldau(out_dir: str):
         ("A5", 1.0), ("G#5", 0.5), ("F#5", 1.5),
         ("E5", 3.0),
     ]
-    add_seq(strings, 2, climax, t, vel=110, legato=0.96)
-    add_seq(horns, 3, [(n(p) - 12 if n(p) > 0 else -1, d, 102) for p, d in climax], t, vel=102)
-    add_seq(flute, 0, [(p, d, 96) for p, d in climax], t, vel=96)
-    for bar in range(8):
-        bt = t + bar * 3.0
-        bn = ["E2", "E2", "A2", "B2", "E2", "C#2", "B2", "E2"][bar]
-        add_note(bass, 5, bn, bt, 2.9, vel=104)
-        add_note(timp, 6, "E2" if bn == "E2" else "B2", bt, 0.5, vel=100)
-    t += 24.0
-    segs.append((24.0, 144.0))
+    for rep in range(2):
+        add_seq(strings, 2, climax, t + rep * 24.0, vel=108 + rep * 4, legato=0.96)
+        add_seq(horns, 3, [(n(p) - 12 if n(p) > 0 else -1, d, 102) for p, d in climax], t + rep * 24.0, vel=102)
+        add_seq(flute, 0, [(p, d, 96) for p, d in climax], t + rep * 24.0, vel=96)
+        for bar in range(8):
+            bt = t + rep * 24.0 + bar * 3.0
+            bn = ["E2", "E2", "A2", "B2", "E2", "C#2", "B2", "E2"][bar]
+            add_note(bass, 5, bn, bt, 2.9, vel=104)
+            add_note(timp, 6, "E2" if bn == "E2" else "B2", bt, 0.5, vel=100)
+    t += 48.0
+    segs.append((48.0, 144.0))
 
     # --- Section 8: Distant Fade & Two Final Chords (92 BPM, 4 bars = 12 beats) ---
     set_sec(t, 92.0, 6, 8)

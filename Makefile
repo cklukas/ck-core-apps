@@ -611,7 +611,13 @@ uninstall-audio-assets:
 	$(RM) "$(MIDI_ICON_DEST)/ck-audio.m.pm" "$(MIDI_ICON_DEST)/ck-audio.l.pm"
 	$(RM) "$(MIDI_DEMO_DEST)/bach-masterworks.m3u" \
 	      "$(MIDI_DEMO_DEST)/smetana-masterworks.m3u" \
-	      "$(MIDI_DEMO_DEST)/mozart-masterworks.m3u"
+	      "$(MIDI_DEMO_DEST)/mozart-masterworks.m3u" \
+	      "$(MIDI_DEMO_DEST)/japan-yatsuhashi-kengyo.m3u" \
+	      "$(MIDI_DEMO_DEST)/japan-rentaro-taki.m3u" \
+	      "$(MIDI_DEMO_DEST)/japan-classical-tradition.m3u" \
+	      "$(MIDI_DEMO_DEST)/china-abing.m3u" \
+	      "$(MIDI_DEMO_DEST)/china-liu-tianhua.m3u" \
+	      "$(MIDI_DEMO_DEST)/china-classical-tradition.m3u"
 	$(RM) "$(DESKTOP_DEST)/ck-audio.desktop"
 
 install-video-assets:

@@ -36,6 +36,7 @@
 #include <Xm/Label.h>
 #include <Xm/List.h>
 #include <Xm/MessageB.h>
+#include <Xm/Notebook.h>
 #include <Xm/Protocols.h>
 #include <Xm/PushB.h>
 #include <Xm/RowColumn.h>
@@ -165,10 +166,13 @@ typedef struct {
     bool has_art_cache;
     char art_cached_path[PATH_MAX];
 
-    /* Demos & Radio dialog */
+    /* Demos & Radio tabbed dialog */
     Widget demos_dlg;
+    Widget demos_notebook;
     Widget demos_list;
     Widget demos_desc_label;
+    Widget radio_list;
+    Widget radio_desc_label;
 
     /* Open URL dialog */
     Widget url_dlg;
@@ -621,6 +625,30 @@ static void set_playlist_name_from_path(const char *path)
     }
     if (strcasecmp(base, "mozart-masterworks.m3u") == 0) {
         snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "W.A. Mozart");
+        return;
+    }
+    if (strcasecmp(base, "japan-yatsuhashi-kengyo.m3u") == 0) {
+        snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "Y. Kengyo");
+        return;
+    }
+    if (strcasecmp(base, "japan-rentaro-taki.m3u") == 0) {
+        snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "R. Taki");
+        return;
+    }
+    if (strcasecmp(base, "japan-classical-tradition.m3u") == 0) {
+        snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "Japan Trad.");
+        return;
+    }
+    if (strcasecmp(base, "china-abing.m3u") == 0) {
+        snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "Abing");
+        return;
+    }
+    if (strcasecmp(base, "china-liu-tianhua.m3u") == 0) {
+        snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "Liu Tianhua");
+        return;
+    }
+    if (strcasecmp(base, "china-classical-tradition.m3u") == 0) {
+        snprintf(g_app.playlist_name, sizeof(g_app.playlist_name), "China Trad.");
         return;
     }
     char tmp[128];
@@ -2610,7 +2638,7 @@ static void on_open_url_cb(Widget w, XtPointer cd, XtPointer call_data)
     XmProcessTraversal(g_app.url_field, XmTRAVERSE_CURRENT);
 }
 
-/* ---------- Demos & Curated Independent Internet Radio Dialog ---------- */
+/* ---------- Demos & Curated Independent Internet Radio Tabbed Dialog ---------- */
 
 typedef struct {
     const char *m3u_file;
@@ -2618,37 +2646,74 @@ typedef struct {
     const char *description;
 } CkDemoPlaylistEntry;
 
-static const CkDemoPlaylistEntry CK_DEMO_PLAYLISTS[3] = {
+static const CkDemoPlaylistEntry CK_DEMO_PLAYLISTS[9] = {
     {
         "bach-masterworks.m3u",
-        "[DEMO]  J.S. Bach Masterworks (10 Public-Domain MIDI Tracks)",
-        "Offline Classical MIDI Demo: 10 public-domain J.S. Bach works (BWV 846..565)."
+        "[Germany]  J.S. Bach - Baroque Masterworks (10 MIDI Tracks)",
+        "Germany (1685-1750): Prelude BWV 846, Minuets, Inventions, Air, Jesu Joy, Toccata in D Minor."
     },
     {
         "smetana-masterworks.m3u",
-        "[DEMO]  Bedrich Smetana Masterworks (7 Public-Domain MIDI Tracks - Die Moldau)",
-        "Offline Romantic MIDI Demo: Vltava (Die Moldau) with tempo/meter shifts, Vysehrad & Bartered Bride."
+        "[Czechia]  Bedrich Smetana - Romantic Masterworks (7 MIDI Tracks)",
+        "Czechia (1824-1884): Vltava (Die Moldau) with live river tempo/meter shifts, Vysehrad & Bartered Bride."
     },
     {
         "mozart-masterworks.m3u",
-        "[DEMO]  W.A. Mozart Masterworks (8 Public-Domain MIDI Tracks)",
-        "Offline Classical MIDI Demo: Eine kleine Nachtmusik, Turkish March, Sym. 40, Figaro & Requiem."
+        "[Austria]  W.A. Mozart - Classical Masterworks (8 MIDI Tracks)",
+        "Austria (1756-1791): Eine kleine Nachtmusik, Turkish March, Sym. 40, Figaro, Clarinet Adagio & Requiem."
+    },
+    {
+        "japan-yatsuhashi-kengyo.m3u",
+        "[Japan]    Yatsuhashi Kengyo - Koto Masterworks (3 MIDI Tracks)",
+        "Japan (1614-1685): Rokudan no Shirabe, Midare & Hachidan no Shirabe (Koto & Shakuhachi)."
+    },
+    {
+        "japan-rentaro-taki.m3u",
+        "[Japan]    Rentaro Taki - Meiji Classical Works (4 MIDI Tracks)",
+        "Japan (1879-1903): Kojo no Tsuki (Moon over the Ruined Castle), Hana, Hakone Hachi-ri & Minuet."
+    },
+    {
+        "japan-classical-tradition.m3u",
+        "[Japan]    Edo & Heian Classical Tradition (4 MIDI Tracks)",
+        "Japan (Heian/Edo): Sakura Sakura, Etenraku (Gagaku court music), Kuroda Bushi & Edo Komoriuta."
+    },
+    {
+        "china-abing.m3u",
+        "[China]    Abing (Hua Yanjun) - Erhu & Pipa Masterworks (4 MIDI Tracks)",
+        "China (1893-1950): Erquan Yingyue (Moon Reflected on Second Spring), Ting Song, Han Chun Feng Qu & Da Lang Tao Sha."
+    },
+    {
+        "china-liu-tianhua.m3u",
+        "[China]    Liu Tianhua - Erhu Classical Works (4 MIDI Tracks)",
+        "China (1895-1932): Liang Xiao, Kong Shan Niao Yu (Birds in Empty Mountain), Bing Zhong Yin & Guang Ming Xing."
+    },
+    {
+        "china-classical-tradition.m3u",
+        "[China]    Tang / Ming / Qing Classical Tradition (4 MIDI Tracks)",
+        "China (Tang/Ming/Qing): Chun Jiang Hua Yue Ye (Moonlit River in Spring), Mo Li Hua, Gao Shan Liu Shui & Yu Zhou Chang Wan."
     }
 };
+
+#define CK_DEMO_PLAYLIST_COUNT 9
 
 static void update_demos_desc(int sel_pos_1based)
 {
     if (!g_app.demos_desc_label) return;
-    if (sel_pos_1based >= 1 && sel_pos_1based <= 3) {
-        set_label_text(g_app.demos_desc_label, CK_DEMO_PLAYLISTS[sel_pos_1based - 1].description);
-    } else {
-        int ridx = sel_pos_1based - 4;
-        if (ridx >= 0 && ridx < ck_audio_radio_station_count()) {
-            const CkRadioStation *rs = ck_audio_radio_station_get(ridx);
-            char desc[320];
-            snprintf(desc, sizeof(desc), "%s  -  %s", rs->genre, rs->description);
-            set_label_text(g_app.demos_desc_label, desc);
-        }
+    int idx = sel_pos_1based - 1;
+    if (idx >= 0 && idx < CK_DEMO_PLAYLIST_COUNT) {
+        set_label_text(g_app.demos_desc_label, CK_DEMO_PLAYLISTS[idx].description);
+    }
+}
+
+static void update_radio_desc(int sel_pos_1based)
+{
+    if (!g_app.radio_desc_label) return;
+    int ridx = sel_pos_1based - 1;
+    if (ridx >= 0 && ridx < ck_audio_radio_station_count()) {
+        const CkRadioStation *rs = ck_audio_radio_station_get(ridx);
+        char desc[320];
+        snprintf(desc, sizeof(desc), "%s  -  %s", rs->genre, rs->description);
+        set_label_text(g_app.radio_desc_label, desc);
     }
 }
 
@@ -2659,30 +2724,53 @@ static void on_demos_select_cb(Widget w, XtPointer cd, XtPointer call_data)
     if (cbs) update_demos_desc(cbs->item_position);
 }
 
+static void on_radio_select_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd;
+    XmListCallbackStruct *cbs = (XmListCallbackStruct *)call_data;
+    if (cbs) update_radio_desc(cbs->item_position);
+}
+
 static void activate_demos_selection(bool enqueue)
 {
-    if (!g_app.demos_list) return;
-    int *pos = NULL;
-    int cnt = 0;
-    int sel = 1;
-    if (XmListGetSelectedPos(g_app.demos_list, &pos, &cnt) && cnt > 0 && pos) {
-        sel = pos[0];
-        XtFree((char *)pos);
+    int cur_page = 1;
+    if (g_app.demos_notebook) {
+        XtVaGetValues(g_app.demos_notebook, XmNcurrentPageNumber, &cur_page, NULL);
     }
-    if (sel >= 1 && sel <= 3) {
-        const char *m3u_name = CK_DEMO_PLAYLISTS[sel - 1].m3u_file;
-        if (enqueue) {
-            char demo_m3u[PATH_MAX];
-            if (resolve_named_demo_playlist_path(m3u_name, demo_m3u, sizeof(demo_m3u))) {
-                ck_playlist_load_file(&g_app.playlist, demo_m3u, false);
-                refresh_playlist_widget();
-                save_user_playlist();
+
+    if (cur_page == 1) {
+        if (!g_app.demos_list) return;
+        int *pos = NULL;
+        int cnt = 0;
+        int sel = 1;
+        if (XmListGetSelectedPos(g_app.demos_list, &pos, &cnt) && cnt > 0 && pos) {
+            sel = pos[0];
+            XtFree((char *)pos);
+        }
+        int idx = sel - 1;
+        if (idx >= 0 && idx < CK_DEMO_PLAYLIST_COUNT) {
+            const char *m3u_name = CK_DEMO_PLAYLISTS[idx].m3u_file;
+            if (enqueue) {
+                char demo_m3u[PATH_MAX];
+                if (resolve_named_demo_playlist_path(m3u_name, demo_m3u, sizeof(demo_m3u))) {
+                    ck_playlist_load_file(&g_app.playlist, demo_m3u, false);
+                    refresh_playlist_widget();
+                    save_user_playlist();
+                }
+            } else {
+                load_named_demo_playlist(m3u_name, true);
             }
-        } else {
-            load_named_demo_playlist(m3u_name, true);
         }
     } else {
-        int ridx = sel - 4;
+        if (!g_app.radio_list) return;
+        int *pos = NULL;
+        int cnt = 0;
+        int sel = 1;
+        if (XmListGetSelectedPos(g_app.radio_list, &pos, &cnt) && cnt > 0 && pos) {
+            sel = pos[0];
+            XtFree((char *)pos);
+        }
+        int ridx = sel - 1;
         if (ridx >= 0 && ridx < ck_audio_radio_station_count()) {
             const CkRadioStation *rs = ck_audio_radio_station_get(ridx);
             if (!enqueue) {
@@ -2720,16 +2808,7 @@ static void on_demos_radio_cb(Widget w, XtPointer cd, XtPointer call_data)
         XtVaSetValues(shell, XmNtitle, "Demos & Curated Independent Radio", NULL);
         g_app.demos_dlg = XtVaCreateWidget("demosForm", xmFormWidgetClass, shell,
                                            XmNmarginWidth, 10, XmNmarginHeight, 10,
-                                           XmNwidth, 540, XmNheight, 370, NULL);
-
-        XmString hxs = XmStringCreateLocalized("Choose an offline classical MIDI demo or an independent listener-supported radio stream:");
-        Widget hdr = XtVaCreateManagedWidget("demosHdr", xmLabelWidgetClass, g_app.demos_dlg,
-                                             XmNlabelString, hxs,
-                                             XmNalignment, XmALIGNMENT_BEGINNING,
-                                             XmNtopAttachment, XmATTACH_FORM,
-                                             XmNleftAttachment, XmATTACH_FORM,
-                                             XmNrightAttachment, XmATTACH_FORM, NULL);
-        XmStringFree(hxs);
+                                           XmNwidth, 580, XmNheight, 410, NULL);
 
         XmString cxs = XmStringCreateLocalized("Close");
         Widget bc = XtVaCreateManagedWidget("demosClose", xmPushButtonWidgetClass, g_app.demos_dlg,
@@ -2755,23 +2834,57 @@ static void on_demos_radio_cb(Widget w, XtPointer cd, XtPointer call_data)
         XmStringFree(pxs);
         XtAddCallback(bp, XmNactivateCallback, on_demos_play_cb, NULL);
 
-        XmString dxs = XmStringCreateLocalized("");
-        g_app.demos_desc_label = XtVaCreateManagedWidget("demosDesc", xmLabelWidgetClass, g_app.demos_dlg,
-                                                         XmNlabelString, dxs,
+        /* Native Motif XmNotebook with separate Demo Playlists and Internet Radio tabs */
+        g_app.demos_notebook = XtVaCreateManagedWidget("demosNotebook", xmNotebookWidgetClass, g_app.demos_dlg,
+                                                       XmNorientation, XmVERTICAL,
+                                                       XmNbindingType, XmNONE,
+                                                       XmNbackPagePlacement, XmTOP_RIGHT,
+                                                       XmNbackPageSize, 0,
+                                                       XmNtopAttachment, XmATTACH_FORM,
+                                                       XmNleftAttachment, XmATTACH_FORM,
+                                                       XmNrightAttachment, XmATTACH_FORM,
+                                                       XmNbottomAttachment, XmATTACH_WIDGET,
+                                                       XmNbottomWidget, bc, XmNbottomOffset, 8, NULL);
+        Widget scroller = XtNameToWidget(g_app.demos_notebook, "PageScroller");
+        if (scroller) XtUnmanageChild(scroller);
+
+        /* --- Tab 1: Demo Playlists (by Country & Composer) --- */
+        Widget demo_page = XtVaCreateManagedWidget("demoPlaylistsPage", xmFormWidgetClass, g_app.demos_notebook,
+                                                   XmNnotebookChildType, XmPAGE,
+                                                   XmNpageNumber, 1,
+                                                   XmNmarginWidth, 8, XmNmarginHeight, 8, NULL);
+        XmString t1xs = XmStringCreateLocalized("Demo Playlists");
+        XtVaCreateManagedWidget("demoTabBtn", xmPushButtonWidgetClass, g_app.demos_notebook,
+                                XmNnotebookChildType, XmMAJOR_TAB,
+                                XmNpageNumber, 1,
+                                XmNlabelString, t1xs, NULL);
+        XmStringFree(t1xs);
+
+        XmString dhxs = XmStringCreateLocalized("Offline public-domain classical MIDI playlists (grouped by country & composer):");
+        Widget dhdr = XtVaCreateManagedWidget("demosHdr", xmLabelWidgetClass, demo_page,
+                                              XmNlabelString, dhxs,
+                                              XmNalignment, XmALIGNMENT_BEGINNING,
+                                              XmNtopAttachment, XmATTACH_FORM,
+                                              XmNleftAttachment, XmATTACH_FORM,
+                                              XmNrightAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(dhxs);
+
+        XmString ddxs = XmStringCreateLocalized("");
+        g_app.demos_desc_label = XtVaCreateManagedWidget("demosDesc", xmLabelWidgetClass, demo_page,
+                                                         XmNlabelString, ddxs,
                                                          XmNalignment, XmALIGNMENT_BEGINNING,
-                                                         XmNbottomAttachment, XmATTACH_WIDGET,
-                                                         XmNbottomWidget, bc, XmNbottomOffset, 8,
+                                                         XmNbottomAttachment, XmATTACH_FORM,
                                                          XmNleftAttachment, XmATTACH_FORM,
                                                          XmNrightAttachment, XmATTACH_FORM, NULL);
-        XmStringFree(dxs);
+        XmStringFree(ddxs);
 
-        Arg args[4];
-        int n = 0;
-        XtSetArg(args[n], XmNselectionPolicy, XmBROWSE_SELECT); n++;
-        XtSetArg(args[n], XmNvisibleItemCount, 12); n++;
-        g_app.demos_list = XmCreateScrolledList(g_app.demos_dlg, "demosList", args, n);
+        Arg dargs[4];
+        int dn = 0;
+        XtSetArg(dargs[dn], XmNselectionPolicy, XmBROWSE_SELECT); dn++;
+        XtSetArg(dargs[dn], XmNvisibleItemCount, 10); dn++;
+        g_app.demos_list = XmCreateScrolledList(demo_page, "demosList", dargs, dn);
         XtVaSetValues(XtParent(g_app.demos_list),
-                      XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, hdr, XmNtopOffset, 6,
+                      XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, dhdr, XmNtopOffset, 6,
                       XmNleftAttachment, XmATTACH_FORM,
                       XmNrightAttachment, XmATTACH_FORM,
                       XmNbottomAttachment, XmATTACH_WIDGET,
@@ -2779,27 +2892,76 @@ static void on_demos_radio_cb(Widget w, XtPointer cd, XtPointer call_data)
         XtAddCallback(g_app.demos_list, XmNbrowseSelectionCallback, on_demos_select_cb, NULL);
         XtAddCallback(g_app.demos_list, XmNdefaultActionCallback, on_demos_play_cb, NULL);
 
-        int n_demos = 3;
+        XmString ditems[CK_DEMO_PLAYLIST_COUNT];
+        for (int i = 0; i < CK_DEMO_PLAYLIST_COUNT; ++i) {
+            ditems[i] = XmStringCreateLocalized((char *)CK_DEMO_PLAYLISTS[i].label);
+        }
+        XmListAddItemsUnselected(g_app.demos_list, ditems, CK_DEMO_PLAYLIST_COUNT, 1);
+        for (int i = 0; i < CK_DEMO_PLAYLIST_COUNT; ++i) XmStringFree(ditems[i]);
+        XmListSelectPos(g_app.demos_list, 1, False);
+        update_demos_desc(1);
+        XtManageChild(g_app.demos_list);
+
+        /* --- Tab 2: Curated Independent Internet Radio --- */
+        Widget radio_page = XtVaCreateManagedWidget("radioStationsPage", xmFormWidgetClass, g_app.demos_notebook,
+                                                    XmNnotebookChildType, XmPAGE,
+                                                    XmNpageNumber, 2,
+                                                    XmNmarginWidth, 8, XmNmarginHeight, 8, NULL);
+        XmString t2xs = XmStringCreateLocalized("Internet Radio");
+        XtVaCreateManagedWidget("radioTabBtn", xmPushButtonWidgetClass, g_app.demos_notebook,
+                                XmNnotebookChildType, XmMAJOR_TAB,
+                                XmNpageNumber, 2,
+                                XmNlabelString, t2xs, NULL);
+        XmStringFree(t2xs);
+
+        XmString rhxs = XmStringCreateLocalized("Independent, listener-supported Internet Radio stations (Icecast / Shoutcast):");
+        Widget rhdr = XtVaCreateManagedWidget("radioHdr", xmLabelWidgetClass, radio_page,
+                                              XmNlabelString, rhxs,
+                                              XmNalignment, XmALIGNMENT_BEGINNING,
+                                              XmNtopAttachment, XmATTACH_FORM,
+                                              XmNleftAttachment, XmATTACH_FORM,
+                                              XmNrightAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(rhxs);
+
+        XmString rdxs = XmStringCreateLocalized("");
+        g_app.radio_desc_label = XtVaCreateManagedWidget("radioDesc", xmLabelWidgetClass, radio_page,
+                                                         XmNlabelString, rdxs,
+                                                         XmNalignment, XmALIGNMENT_BEGINNING,
+                                                         XmNbottomAttachment, XmATTACH_FORM,
+                                                         XmNleftAttachment, XmATTACH_FORM,
+                                                         XmNrightAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(rdxs);
+
+        Arg rargs[4];
+        int rn = 0;
+        XtSetArg(rargs[rn], XmNselectionPolicy, XmBROWSE_SELECT); rn++;
+        XtSetArg(rargs[rn], XmNvisibleItemCount, 10); rn++;
+        g_app.radio_list = XmCreateScrolledList(radio_page, "radioList", rargs, rn);
+        XtVaSetValues(XtParent(g_app.radio_list),
+                      XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, rhdr, XmNtopOffset, 6,
+                      XmNleftAttachment, XmATTACH_FORM,
+                      XmNrightAttachment, XmATTACH_FORM,
+                      XmNbottomAttachment, XmATTACH_WIDGET,
+                      XmNbottomWidget, g_app.radio_desc_label, XmNbottomOffset, 6, NULL);
+        XtAddCallback(g_app.radio_list, XmNbrowseSelectionCallback, on_radio_select_cb, NULL);
+        XtAddCallback(g_app.radio_list, XmNdefaultActionCallback, on_demos_play_cb, NULL);
+
         int n_radio = ck_audio_radio_station_count();
-        int total_entries = n_demos + n_radio;
-        XmString *items = (XmString *)calloc((size_t)total_entries, sizeof(XmString));
-        if (items) {
-            for (int i = 0; i < n_demos; ++i) {
-                items[i] = XmStringCreateLocalized((char *)CK_DEMO_PLAYLISTS[i].label);
-            }
+        XmString *ritems = (XmString *)calloc((size_t)n_radio, sizeof(XmString));
+        if (ritems) {
             for (int i = 0; i < n_radio; ++i) {
                 const CkRadioStation *rs = ck_audio_radio_station_get(i);
                 char row[256];
-                snprintf(row, sizeof(row), "[RADIO] %s  (%s)", rs->name, rs->genre);
-                items[n_demos + i] = XmStringCreateLocalized(row);
+                snprintf(row, sizeof(row), "%s  (%s)", rs->name, rs->genre);
+                ritems[i] = XmStringCreateLocalized(row);
             }
-            XmListAddItemsUnselected(g_app.demos_list, items, total_entries, 1);
-            for (int i = 0; i < total_entries; ++i) XmStringFree(items[i]);
-            free(items);
-            XmListSelectPos(g_app.demos_list, 1, False);
-            update_demos_desc(1);
+            XmListAddItemsUnselected(g_app.radio_list, ritems, n_radio, 1);
+            for (int i = 0; i < n_radio; ++i) XmStringFree(ritems[i]);
+            free(ritems);
+            XmListSelectPos(g_app.radio_list, 1, False);
+            update_radio_desc(1);
         }
-        XtManageChild(g_app.demos_list);
+        XtManageChild(g_app.radio_list);
     }
     XtManageChild(g_app.demos_dlg);
 }

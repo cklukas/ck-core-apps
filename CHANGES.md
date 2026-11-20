@@ -2,6 +2,25 @@
 
 ## 2026-11-20
 
+- Add **6 separate Japan & China public-domain classical MIDI playlists**
+  (grouped strictly by country & composer, zero mixed composers), expand
+  *Vltava (Die Moldau)* to a fuller 9-section programmatic arrangement, and
+  split **File → Demos & Radio...** into separate **`Demo Playlists`** and
+  **`Internet Radio`** Motif `XmNotebook` tabs
+  (`assets/midi/generate_east_asian_playlists.py`,
+  `assets/midi/generate_classical_playlists.py`, `assets/midi/japan-*.{mid,m3u}`,
+  `assets/midi/china-*.{mid,m3u}`, `src/ck-audio/ck-audio.c`, `Makefile`,
+  `tests/ck_audio_test.c`, `docs/tools/ck-audio.md`):
+  - **9 country-labeled single-composer/tradition demo playlists:**
+    `[Germany] J.S. Bach`, `[Czechia] Bedřich Smetana`, `[Austria] W.A. Mozart`,
+    `[Japan] Yatsuhashi Kengyō`, `[Japan] Rentarō Taki`, `[Japan] Edo & Heian
+    Classical Tradition`, `[China] Abing (Hua Yanjun)`, `[China] Liu Tianhua`,
+    and `[China] Tang / Ming / Qing Classical Tradition`, using authentic GM
+    *Koto*, *Shamisen*, *Shakuhachi*, *Taiko Drum*, *Fiddle/Erhu*, and *Flute*
+    patches.
+  - **Tabbed `Demos & Radio...` dialog:** Native Motif `XmNotebook` with
+    separate **`Demo Playlists`** and **`Internet Radio`** tabs sharing
+    `Play Now`, `Add to Playlist`, and `Close` actions.
 - Add **Bedřich Smetana Masterworks** (7 tracks, featuring *Vltava / Die
   Moldau* with live river tempo & meter shifts) and **W.A. Mozart Masterworks**
   (8 tracks) public-domain MIDI demo playlists to **`ck-audio`**

@@ -99,6 +99,32 @@ static void test_bach_demo_playlist(void)
     }
     ck_playlist_free(&pl);
     printf("  [OK] test_mozart_demo_playlist (8 public-domain Mozart MIDI tracks)\n");
+
+    /* Verify all 6 separate Japan & China composer/tradition playlists (no mixed composers) */
+    const struct { const char *m3u; size_t expected; } ea_lists[6] = {
+        { "assets/midi/japan-yatsuhashi-kengyo.m3u",   3 },
+        { "assets/midi/japan-rentaro-taki.m3u",        4 },
+        { "assets/midi/japan-classical-tradition.m3u", 4 },
+        { "assets/midi/china-abing.m3u",               4 },
+        { "assets/midi/china-liu-tianhua.m3u",         4 },
+        { "assets/midi/china-classical-tradition.m3u", 4 }
+    };
+    for (int p = 0; p < 6; ++p) {
+        ck_playlist_init(&pl);
+        assert(ck_playlist_load_file(&pl, ea_lists[p].m3u, true));
+        assert(pl.count == ea_lists[p].expected);
+        for (size_t i = 0; i < pl.count; ++i) {
+            assert(pl.items[i].is_midi);
+            assert(pl.items[i].duration_us > 15000000ULL);
+            CkSmfSong s;
+            char err[128] = {0};
+            assert(ck_smf_parse_file(pl.items[i].path, &s, err, sizeof(err)));
+            assert(s.event_count > 100);
+            ck_smf_free(&s);
+        }
+        ck_playlist_free(&pl);
+    }
+    printf("  [OK] test_east_asian_demo_playlists (6 separate Japan & China composer/tradition playlists)\n");
 }
 
 static void test_playlist_roundtrip_and_navigation(const char *work_dir)

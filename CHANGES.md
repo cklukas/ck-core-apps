@@ -2,6 +2,17 @@
 
 ## 2026-11-20
 
+- Upgrade 11 **`ck-audio`** Bach & Mozart demo MIDI tracks to complete,
+  full-length **Public Domain** Mutopia Project scores (`assets/midi/bach-*.mid`,
+  `assets/midi/mozart-*.mid`, `assets/midi/mozart-masterworks.m3u`,
+  `src/ck-audio/ck-audio.c`, `tests/ck_audio_test.c`, `docs/tools/ck-audio.md`):
+  - **J.S. Bach:** full *Prelude in C Major BWV 846* (`2:20`), *Minuets in G
+    Major/Minor BWV Anh. 114–115*, *Inventions Nos. 8 & 13*, *Bourrée in E
+    Minor BWV 996*, and the complete 9.5-minute Organ *Toccata & Fugue in D
+    Minor BWV 565* (`9:32`).
+  - **W.A. Mozart:** full *Eine kleine Nachtmusik K. 525* (`5:20`), *Rondo Alla
+    Turca K. 331* (`4:15`), *Clarinet Concerto Adagio K. 622* (`5:50`), and
+    *Requiem: Dies Irae K. 626* (`1:30`, full SATB + orchestra).
 - Add **6 separate Japan & China public-domain classical MIDI playlists**
   (grouped strictly by country & composer, zero mixed composers), expand
   *Vltava (Die Moldau)* to a fuller 9-section programmatic arrangement, and

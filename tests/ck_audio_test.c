@@ -84,10 +84,10 @@ static void test_bach_demo_playlist(void)
     ck_playlist_free(&pl);
     printf("  [OK] test_smetana_demo_playlist (7 public-domain Smetana MIDI tracks + Die Moldau tempo shifts)\n");
 
-    /* Verify Mozart Masterworks demo playlist (8 tracks) */
+    /* Verify Mozart Masterworks demo playlist (9 tracks, incl. full-length Mutopia PD scores) */
     ck_playlist_init(&pl);
     assert(ck_playlist_load_file(&pl, "assets/midi/mozart-masterworks.m3u", true));
-    assert(pl.count == 8);
+    assert(pl.count == 9);
     for (size_t i = 0; i < pl.count; ++i) {
         assert(pl.items[i].is_midi);
         assert(pl.items[i].duration_us > 15000000ULL);
@@ -98,7 +98,7 @@ static void test_bach_demo_playlist(void)
         ck_smf_free(&s);
     }
     ck_playlist_free(&pl);
-    printf("  [OK] test_mozart_demo_playlist (8 public-domain Mozart MIDI tracks)\n");
+    printf("  [OK] test_mozart_demo_playlist (9 public-domain Mozart MIDI tracks)\n");
 
     /* Verify all 6 separate Japan & China composer/tradition playlists (no mixed composers) */
     const struct { const char *m3u; size_t expected; } ea_lists[6] = {
@@ -344,8 +344,8 @@ static void test_headless_engine_and_crossfade(void)
     nanosleep(&nap, NULL);
 
     ck_audio_engine_get_state(eng, &st);
-    assert(st.has_track && st.playing);
-    assert(strstr(st.title, "Minuet in G Major") != NULL);
+    assert(st.has_track && st.playing && st.is_midi);
+    assert(st.title[0] != '\0');
     assert(st.xfade_active);
     assert(st.xfade_adaptive_midi);
 

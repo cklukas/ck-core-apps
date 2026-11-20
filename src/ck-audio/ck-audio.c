@@ -2659,7 +2659,7 @@ static const CkDemoPlaylistEntry CK_DEMO_PLAYLISTS[9] = {
     },
     {
         "mozart-masterworks.m3u",
-        "[Austria]  W.A. Mozart - Classical Masterworks (8 MIDI Tracks)",
+        "[Austria]  W.A. Mozart - Classical Masterworks (9 MIDI Tracks)",
         "Austria (1756-1791): Eine kleine Nachtmusik, Turkish March, Sym. 40, Figaro, Clarinet Adagio & Requiem."
     },
     {

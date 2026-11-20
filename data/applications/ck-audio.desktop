@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Audio Player
+GenericName=Audio & MIDI Player
+Comment=Winamp-inspired Motif audio and MIDI player with 10-band equalizer, seamless crossfade, and playlists
+Exec=ck-audio %F
+Icon=Fpaudio
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;Motif;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/opus;audio/wav;audio/x-wav;audio/mp4;audio/aac;audio/x-aiff;audio/basic;audio/x-mpegurl;audio/x-scpls;audio/midi;audio/x-midi;
+StartupWMClass=CkAudio

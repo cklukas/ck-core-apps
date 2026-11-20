@@ -81,6 +81,7 @@ $output/bin/ck-tasks
 $output/bin/ck-mixer
 $output/bin/ck-sound
 $output/bin/ck-midi
+$output/bin/ck-audio
 $output/bin/ck-clock
 $output/bin/ck-calc
 $output/bin/ck-character-map

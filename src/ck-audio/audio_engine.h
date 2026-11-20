@@ -1,0 +1,83 @@
+#ifndef CK_AUDIO_ENGINE_H
+#define CK_AUDIO_ENGINE_H
+
+#include "audio_dsp.h"
+#include "../shared/midi/midi_config.h"
+
+#include <limits.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+typedef enum {
+    CK_CROSSFADE_OFF      = 0,
+    CK_CROSSFADE_SHORT    = 1, /* 1.5 s smooth equal-power crossfade */
+    CK_CROSSFADE_STANDARD = 2  /* 4.0 s smooth equal-power crossfade (default) */
+} CkCrossfadeMode;
+
+typedef struct {
+    bool has_track;
+    bool playing;
+    bool paused;
+    bool is_midi;
+    bool eof_reached;
+    uint64_t eof_serial;
+    bool xfade_trigger;
+    uint64_t xfade_serial;
+    bool xfade_active;
+    CkCrossfadeMode crossfade_mode;
+
+    uint64_t position_us;
+    uint64_t duration_us;
+
+    char path[PATH_MAX];
+    char title[256];
+    char artist[160];
+    char album[160];
+    char format_badge[24];
+    char backend_label[160];
+    char last_error[160];
+
+    int bitrate_kbps;
+    double current_bpm;
+    int sample_rate;
+    int channels;
+
+    CkAudioVisFrame vis;
+} CkAudioLiveState;
+
+typedef struct CkAudioEngine CkAudioEngine;
+
+CkAudioEngine *ck_audio_engine_create(const CkMidiConfig *midi_cfg, bool headless_mode);
+void ck_audio_engine_destroy(CkAudioEngine *eng);
+
+bool ck_audio_engine_reload_midi_config(CkAudioEngine *eng, const CkMidiConfig *midi_cfg);
+
+bool ck_audio_engine_load(CkAudioEngine *eng, const char *path);
+bool ck_audio_engine_crossfade_to(CkAudioEngine *eng, const char *path);
+void ck_audio_engine_unload(CkAudioEngine *eng);
+
+void ck_audio_engine_set_crossfade(CkAudioEngine *eng, CkCrossfadeMode mode);
+CkCrossfadeMode ck_audio_engine_get_crossfade(CkAudioEngine *eng);
+int ck_audio_crossfade_ms(CkCrossfadeMode mode);
+
+bool ck_audio_engine_play(CkAudioEngine *eng);
+void ck_audio_engine_pause(CkAudioEngine *eng, bool pause_on);
+void ck_audio_engine_stop(CkAudioEngine *eng);
+void ck_audio_engine_seek_us(CkAudioEngine *eng, uint64_t target_us);
+
+/* Live DSP / Equalizer / Volume / Balance controls */
+void ck_audio_engine_set_volume(CkAudioEngine *eng, int volume_percent);
+void ck_audio_engine_set_balance(CkAudioEngine *eng, int balance_percent);
+void ck_audio_engine_set_eq_enabled(CkAudioEngine *eng, bool enabled);
+void ck_audio_engine_set_eq_preamp(CkAudioEngine *eng, double db);
+void ck_audio_engine_set_eq_band(CkAudioEngine *eng, int band, double db);
+void ck_audio_engine_apply_eq_preset(CkAudioEngine *eng, int preset_idx);
+
+/* Snapshot live playback & visualizer state */
+void ck_audio_engine_get_state(CkAudioEngine *eng, CkAudioLiveState *out_state);
+
+#endif /* CK_AUDIO_ENGINE_H */

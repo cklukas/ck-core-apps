@@ -69,6 +69,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-mixer \
             $(BIN_DIR)/ck-sound \
             $(BIN_DIR)/ck-midi \
+            $(BIN_DIR)/ck-audio \
             $(BIN_DIR)/ck-clock \
             $(BIN_DIR)/ck-calc \
             $(BIN_DIR)/ck-character-map \
@@ -89,7 +90,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-plasma-1 \
             $(if $(VIDEO_LIBS),$(BIN_DIR)/ck-video,)
 
-.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-video-assets uninstall-video-assets install-browser check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-sound ck-midi ck-video ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-audio-assets uninstall-audio-assets install-video-assets uninstall-video-assets install-browser check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-sound ck-midi ck-audio ck-video ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -142,7 +143,7 @@ CK_CALC_LOGIC := src/ck-calc/logic/ddnum.c src/ck-calc/logic/formula_eval.c \
 
 VIDEO_TEST_TARGET := $(if $(VIDEO_LIBS),$(BUILD_DIR)/ck-video-test,)
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(VIDEO_TEST_TARGET)
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(VIDEO_TEST_TARGET)
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -162,6 +163,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-view-test
 	$(BUILD_DIR)/ck-pdf-test
 	$(BUILD_DIR)/ck-midi-test
+	$(BUILD_DIR)/ck-audio-test
 	@if test -n "$(VIDEO_TEST_TARGET)"; then $(BUILD_DIR)/ck-video-test; fi
 	$(BUILD_DIR)/ck-pkg-install-test
 
@@ -232,6 +234,23 @@ $(BUILD_DIR)/ck-midi-test: tests/ck_midi_test.c $(CK_MIDI_SHARED_SRCS) $(CK_MIDI
 		$(CK_MIDI_SHARED_SRCS) src/shared/config_utils.c \
 		-o $@ $(FLUIDSYNTH_LIBS) -lasound -lpthread -lm
 
+AUDIO_FFMPEG_CFLAGS := $(if $(VIDEO_LIBS),-DHAVE_FFMPEG $(VIDEO_CFLAGS),)
+AUDIO_FFMPEG_LIBS   := $(if $(VIDEO_LIBS),$(VIDEO_LIBS),)
+CK_AUDIO_CORE_SRCS  := src/ck-audio/audio_dsp.c \
+                       src/ck-audio/playlist.c \
+                       src/ck-audio/audio_engine.c \
+                       src/ck-audio/audio_icon_layout.c
+CK_AUDIO_CORE_HDRS  := src/ck-audio/audio_dsp.h \
+                       src/ck-audio/playlist.h \
+                       src/ck-audio/audio_engine.h \
+                       src/ck-audio/audio_icon_layout.h
+
+$(BUILD_DIR)/ck-audio-test: tests/ck_audio_test.c $(CK_AUDIO_CORE_SRCS) $(CK_AUDIO_CORE_HDRS) $(CK_MIDI_SHARED_SRCS) $(CK_MIDI_SHARED_HDRS) src/shared/config_utils.c src/shared/config_utils.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(FLUIDSYNTH_CFLAGS) $(AUDIO_FFMPEG_CFLAGS) $(PULSE_SIMPLE_CFLAGS) tests/ck_audio_test.c \
+		$(CK_AUDIO_CORE_SRCS) $(CK_MIDI_SHARED_SRCS) src/shared/config_utils.c \
+		-o $@ $(FLUIDSYNTH_LIBS) $(AUDIO_FFMPEG_LIBS) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) -lasound -lpthread -lm
+
 CK_VIDEO_CORE_SRCS := src/ck-video/video_engine.c \
                       src/ck-video/video_icon_layout.c \
                       src/ck-video/plasma_video_gen.c \
@@ -253,6 +272,7 @@ ck-tasks: $(BIN_DIR)/ck-tasks
 ck-mixer: $(BIN_DIR)/ck-mixer
 ck-sound: $(BIN_DIR)/ck-sound
 ck-midi: $(BIN_DIR)/ck-midi
+ck-audio: $(BIN_DIR)/ck-audio
 ck-video: $(BIN_DIR)/ck-video
 ck-clock: $(BIN_DIR)/ck-clock
 ck-calc: $(BIN_DIR)/ck-calc
@@ -305,9 +325,10 @@ $(BIN_DIR)/ck-mixer: src/ck-mixer/ck-mixer.c src/ck-mixer/ck-mixer-pulse.c src/c
 stage-soundfont:
 	./download_soundfont.sh
 
-$(BUILD_DIR)/share/ck-core/midi/.staged: assets/midi/canyon-horizon.mid assets/midi/bach-prelude-c.mid
+$(BUILD_DIR)/share/ck-core/midi/.staged: $(wildcard assets/midi/*.mid) $(wildcard assets/midi/*.m3u)
 	@mkdir -p $(BUILD_DIR)/share/ck-core/midi
-	@for f in assets/midi/*.mid; do \
+	@for f in assets/midi/*.mid assets/midi/*.m3u; do \
+		test -f "$$f" || continue; \
 		dst="$(BUILD_DIR)/share/ck-core/midi/$$(basename "$$f")"; \
 		if ! cmp -s "$$f" "$$dst" 2>/dev/null; then cp "$$f" "$$dst"; fi; \
 	done
@@ -326,6 +347,10 @@ $(BIN_DIR)/ck-sound: src/ck-sound/ck-sound.c src/ck-sound/icons/ck-sound.l.pm sr
 # ck-midi
 $(BIN_DIR)/ck-midi: src/ck-midi/ck-midi.c src/ck-midi/icons/ck-midi.l.pm src/ck-midi/icons/ck-midi.m.pm $(CK_MIDI_SHARED_SRCS) $(CK_MIDI_SHARED_HDRS) src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR) $(BUILD_DIR)/share/ck-core/midi/.staged
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(FLUIDSYNTH_CFLAGS) src/ck-midi/ck-midi.c $(CK_MIDI_SHARED_SRCS) src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(FLUIDSYNTH_LIBS) -lasound -lpthread -lm
+
+# ck-audio
+$(BIN_DIR)/ck-audio: src/ck-audio/ck-audio.c src/ck-audio/icons/ck-audio.l.pm src/ck-audio/icons/ck-audio.m.pm $(CK_AUDIO_CORE_SRCS) $(CK_AUDIO_CORE_HDRS) $(CK_MIDI_SHARED_SRCS) $(CK_MIDI_SHARED_HDRS) src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR) $(BUILD_DIR)/share/ck-core/midi/.staged
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(FLUIDSYNTH_CFLAGS) $(AUDIO_FFMPEG_CFLAGS) $(PULSE_SIMPLE_CFLAGS) src/ck-audio/ck-audio.c $(CK_AUDIO_CORE_SRCS) $(CK_MIDI_SHARED_SRCS) src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(FLUIDSYNTH_LIBS) $(AUDIO_FFMPEG_LIBS) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) -lasound -lpthread -lm
 
 # ck-video
 $(BIN_DIR)/ck-video: src/ck-video/ck-video.c src/ck-video/icons/ck-video.l.pm src/ck-video/icons/ck-video.m.pm $(CK_VIDEO_CORE_SRCS) $(CK_VIDEO_CORE_HDRS) src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR)
@@ -573,6 +598,17 @@ uninstall-midi-assets:
 	$(RM) "$(MIDI_DEMO_DEST)/canyon-horizon.mid" "$(MIDI_DEMO_DEST)/bach-prelude-c.mid"
 	$(RM) "$(DESKTOP_DEST)/ck-midi.desktop" "$(DESKTOP_DEST)/ck-sound.desktop" "$(DESKTOP_DEST)/ck-mixer.desktop"
 	$(RM) "$(SOUNDFONT_DEST)/TimGM6mb.sf2" "$(SOUNDFONT_DEST)/TimGM6mb.COPYING"
+
+install-audio-assets:
+	install -d "$(MIDI_ICON_DEST)" "$(MIDI_DEMO_DEST)" "$(DESKTOP_DEST)"
+	install -m 644 src/ck-audio/icons/ck-audio.m.pm src/ck-audio/icons/ck-audio.l.pm "$(MIDI_ICON_DEST)/"
+	install -m 644 assets/midi/*.mid assets/midi/*.m3u "$(MIDI_DEMO_DEST)/"
+	install -m 644 data/applications/ck-audio.desktop "$(DESKTOP_DEST)/"
+
+uninstall-audio-assets:
+	$(RM) "$(MIDI_ICON_DEST)/ck-audio.m.pm" "$(MIDI_ICON_DEST)/ck-audio.l.pm"
+	$(RM) "$(MIDI_DEMO_DEST)/bach-masterworks.m3u"
+	$(RM) "$(DESKTOP_DEST)/ck-audio.desktop"
 
 install-video-assets:
 	install -d "$(MIDI_ICON_DEST)" "$(DESKTOP_DEST)"

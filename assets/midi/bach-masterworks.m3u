@@ -1,0 +1,22 @@
+#EXTM3U
+#PLAYLIST:J.S. Bach Masterworks (Public Domain MIDI Collection)
+#EXTINF:-1,J.S. Bach - Prelude No. 1 in C Major, BWV 846
+bach-prelude-c.mid
+#EXTINF:-1,J.S. Bach - Minuet in G Major, BWV Anh. 114
+bach-minuet-g-bwv-anh114.mid
+#EXTINF:-1,J.S. Bach - Minuet in G Minor, BWV Anh. 115
+bach-minuet-gm-bwv-anh115.mid
+#EXTINF:-1,J.S. Bach - Invention No. 1 in C Major, BWV 772
+bach-invention-1-c-bwv772.mid
+#EXTINF:-1,J.S. Bach - Invention No. 8 in F Major, BWV 779
+bach-invention-8-f-bwv779.mid
+#EXTINF:-1,J.S. Bach - Invention No. 13 in A Minor, BWV 784
+bach-invention-13-am-bwv784.mid
+#EXTINF:-1,J.S. Bach - Bourree in E Minor, BWV 996
+bach-bourree-em-bwv996.mid
+#EXTINF:-1,J.S. Bach - Air on the G String, BWV 1068
+bach-air-on-the-g-string-bwv1068.mid
+#EXTINF:-1,J.S. Bach - Jesu, Joy of Man's Desiring, BWV 147
+bach-jesu-joy-bwv147.mid
+#EXTINF:-1,J.S. Bach - Toccata and Fugue in D Minor, BWV 565
+bach-toccata-dm-bwv565.mid

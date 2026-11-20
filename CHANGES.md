@@ -2,6 +2,42 @@
 
 ## 2026-11-20
 
+- Add **`ck-audio`** Winamp-inspired native CK Core Motif Audio & MIDI Player
+  with collapsible 10-band graphic equalizer, playlist editor (`.m3u` / `.pls`),
+  smooth equal-power seamless crossfading, real-time spectrum/oscilloscope LCD,
+  dynamic CDE desktop icons, and a bundled 10-track public-domain J.S. Bach
+  Masterworks MIDI demo playlist (`src/ck-audio/`, `assets/midi/`,
+  `data/applications/ck-audio.desktop`, `data/icons/generate-audio-icons.py`,
+  `tests/ck_audio_test.c`, `docs/tools/ck-audio.md`, `Makefile`,
+  `scripts/build-native.sh`, `ckdocs.yml`, `docs/apps.md`,
+  `docs/dynamic-icons.md`):
+  - **Classic Winamp layout with native CK Core Motif controls:** Single
+    vertically stacked Motif window with double-buffered sunken LCD readout
+    (clickable `MM:SS` Elapsed/Remaining LED clock, clickable 16-bar Spectrum
+    Analyzer with peak-hold dots / Stereo Oscilloscope / Off visualizer,
+    marquee track title, and format/bitrate/BPM/sample-rate badges), horizontal
+    **Volume** and **Stereo Balance** scales, full-width timeline scrubber,
+    transport controls (`|<<`, `Play`, `Pause`, `Stop`, `>>|`, `Open...`,
+    `Shuffle`, `Repeat`, **`[EQ]`**, **`[PL]`**), classic Winamp keyboard
+    shortcuts (`Z`/`X`/`C`/`V`/`B`/`S`/`R`/`L`/`J`/`Alt+3`), **Jump to Track**
+    live-search dialog, **Track Info** dialog, and single-instance X11 IPC
+    (`_CK_AUDIO_SINGLETON`, `--enqueue`, `--demo`, `--new-window`).
+  - **Unified 48 kHz stereo DSP, 10-band Graphic EQ & Seamless Crossfading:**
+    Decodes digital audio (`.mp3`, `.flac`, `.ogg`, `.opus`, `.wav`, `.m4a`,
+    `.aac`, `.aiff`, `.au`, `.wma` via FFmpeg) and synthesizes General MIDI
+    (`.mid`, `.midi`, `.kar`, `.rmi` via `libfluidsynth`) through the same
+    10-band peaking biquad equalizer (`60 Hz`–`16 kHz` + `Preamp` + 12 presets),
+    equal-power cosine/sine seamless crossfader (**Off**, **Short `1.5 s`**,
+    **Standard `4.0 s`** default), and visualizer pipeline, with live
+    `~/.config/ck-core/midi.conf` SoundFont reload and PipeWire/PulseAudio ->
+    ALSA -> headless fallback.
+  - **10-track Public-Domain J.S. Bach Masterworks demo playlist:** Bundles 10
+    complete Baroque MIDI performances (*Prelude in C Major BWV 846*, *Minuets
+    in G Major & G Minor BWV Anh. 114–115*, *Inventions Nos. 1, 8 & 13*,
+    *Bourrée in E Minor BWV 996*, *Air on the G String BWV 1068*, *Jesu, Joy of
+    Man's Desiring BWV 147*, and *Toccata and Fugue in D Minor BWV 565*) plus
+    `assets/midi/bach-masterworks.m3u`, pre-loaded into the expanded playlist on
+    first launch.
 - Host **`ck-calc`** inside an `XmMainWindow` with a zero-shadow `XmForm` work
   area, profile-aware single-row `menubar` width/height and two-line
   `displayFrame` metrics, and `aboutForm` dialog margins so neither the 6 px

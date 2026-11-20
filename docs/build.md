@@ -30,13 +30,13 @@ In addition to a C compiler (`gcc-14` / `clang`), C++20 compiler (`g++-14` / `cl
 | `libdbus-1-dev` (`-ldbus-1`) | [`ck-status`](companions/ck-status.md), [`ck-polkit-agent`](tools/ck-polkit-agent.md), [`ck-tasks`](tools/ck-tasks.md) |
 | `libgdk-pixbuf-2.0-dev`, `librsvg2-dev`, `libwebp-dev`, `libtiff-dev` | [`ck-view`](tools/ck-view.md) |
 | `libpoppler-glib-dev` | [`ck-pdf`](tools/ck-pdf.md) |
-| `libpulse-dev` (`-lpulse`), `libasound2-dev` (`-lasound`) | [`ck-mixer`](tools/ck-mixer.md), [`ck-status`](companions/ck-status.md), [`ck-sound`](tools/ck-sound.md), [`ck-midi`](tools/ck-midi.md), [`ck-video`](tools/ck-video.md) |
-| `libavcodec-dev`, `libavformat-dev`, `libswscale-dev`, `libswresample-dev`, `libavutil-dev`, `libxext-dev` | [`ck-video`](tools/ck-video.md) |
-| `libfluidsynth-dev` (`-lfluidsynth`) | [`ck-sound`](tools/ck-sound.md), [`ck-midi`](tools/ck-midi.md) |
+| `libpulse-dev` (`-lpulse`), `libasound2-dev` (`-lasound`) | [`ck-mixer`](tools/ck-mixer.md), [`ck-status`](companions/ck-status.md), [`ck-sound`](tools/ck-sound.md), [`ck-midi`](tools/ck-midi.md), [`ck-audio`](tools/ck-audio.md), [`ck-video`](tools/ck-video.md) |
+| `libavcodec-dev`, `libavformat-dev`, `libswscale-dev`, `libswresample-dev`, `libavutil-dev`, `libxext-dev` | [`ck-audio`](tools/ck-audio.md) (digital audio decoding), [`ck-video`](tools/ck-video.md) |
+| `libfluidsynth-dev` (`-lfluidsynth`) | [`ck-sound`](tools/ck-sound.md), [`ck-midi`](tools/ck-midi.md), [`ck-audio`](tools/ck-audio.md) |
 | `libwayland-dev`, `wayland-protocols` | [`ck-grab`](tools/ck-grab.md), [`ck-launch`](tools/ck-launch.md) |
 | `libxfixes-dev`, `libpng-dev` | [`ck-grab`](tools/ck-grab.md) |
 | `libcurl4-openssl-dev`, `libxft-dev`, `libfontconfig1-dev`, `libfreetype-dev` | [`ck-coins`](companions/ck-coins.md), [`ck-sound`](tools/ck-sound.md) (`libcurl`) |
-| Default GM SoundFont (`./download_soundfont.sh`) | [`ck-sound`](tools/ck-sound.md), [`ck-midi`](tools/ck-midi.md) (optional at compile time; stages `TimGM6mb.sf2`) |
+| Default GM SoundFont (`./download_soundfont.sh`) | [`ck-sound`](tools/ck-sound.md), [`ck-midi`](tools/ck-midi.md), [`ck-audio`](tools/ck-audio.md) (optional at compile time; stages `TimGM6mb.sf2`) |
 | CEF binary archive (`./download_cef.sh`) | [`ck-browser`](companions/ck-browser.md) |
 
 ## ABI preflight and unit checks
@@ -51,7 +51,7 @@ make check
 
 ## Building individual tools and `ck-browser`
 
-Any application can be built individually by target name (`ck-about`, `ck-load`, `ck-tasks`, `ck-mixer`, `ck-sound`, `ck-midi`, `ck-video`, `ck-clock`, `ck-calc`, `ck-character-map`, `ck-grab`, `ck-view`, `ck-pdf`, `ck-launch`, `ck-polkit-agent`, `ck-status`, `ck-eyes`, `ck-coins`, `ck-nibbles`, `ck-mines`, `ck-plasma-1`, `ck-browser`).
+Any application can be built individually by target name (`ck-about`, `ck-load`, `ck-tasks`, `ck-mixer`, `ck-sound`, `ck-midi`, `ck-audio`, `ck-video`, `ck-clock`, `ck-calc`, `ck-character-map`, `ck-grab`, `ck-view`, `ck-pdf`, `ck-launch`, `ck-polkit-agent`, `ck-status`, `ck-eyes`, `ck-coins`, `ck-nibbles`, `ck-mines`, `ck-plasma-1`, `ck-browser`).
 
 To stage the default General MIDI SoundFont (`TimGM6mb.sf2`, 5.7 MB, GPL-2.0) into `third_party/soundfonts/` outside Git history so out-of-the-box offline MIDI synthesis is ready immediately, run `./download_soundfont.sh` (or `make stage-soundfont`). Install or remove the MIDI/sound symbolic icons, demo `.mid` files, and staged SoundFont with `make install-midi-assets` / `make uninstall-midi-assets`.
 

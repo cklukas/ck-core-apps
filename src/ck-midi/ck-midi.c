@@ -1639,7 +1639,22 @@ static void toplevel_event_handler(Widget w, XtPointer client_data, XEvent *even
         if (event->xclient.message_type == g_app.atom_reload_cfg) {
             reload_config_if_changed();
         } else if (event->xclient.message_type == g_app.atom_open_file) {
+            XtMapWidget(g_app.toplevel);
             XMapRaised(dpy, win);
+            {
+                Atom net_active = XInternAtom(dpy, "_NET_ACTIVE_WINDOW", False);
+                XEvent aev;
+                memset(&aev, 0, sizeof(aev));
+                aev.xclient.type = ClientMessage;
+                aev.xclient.window = win;
+                aev.xclient.message_type = net_active;
+                aev.xclient.format = 32;
+                aev.xclient.data.l[0] = 2;
+                aev.xclient.data.l[1] = CurrentTime;
+                XSendEvent(dpy, DefaultRootWindow(dpy), False,
+                           SubstructureRedirectMask | SubstructureNotifyMask, &aev);
+                XFlush(dpy);
+            }
             if (event->xclient.data.l[0] != 0) {
                 Atom actual = None;
                 int format = 0;

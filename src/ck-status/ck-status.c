@@ -1454,7 +1454,21 @@ static void on_dbus_raise_tab(const char *tab_name, void *userdata) {
     g_app.daemon_hidden = false;
     XtMapWidget(g_app.toplevel);
     if (XtIsRealized(g_app.toplevel)) {
-        XMapRaised(g_app.dpy, XtWindow(g_app.toplevel));
+        Window win = XtWindow(g_app.toplevel);
+        Window root = DefaultRootWindow(g_app.dpy);
+        XMapRaised(g_app.dpy, win);
+        Atom net_active = XInternAtom(g_app.dpy, "_NET_ACTIVE_WINDOW", False);
+        XEvent aev;
+        memset(&aev, 0, sizeof(aev));
+        aev.xclient.type = ClientMessage;
+        aev.xclient.window = win;
+        aev.xclient.message_type = net_active;
+        aev.xclient.format = 32;
+        aev.xclient.data.l[0] = 2;
+        aev.xclient.data.l[1] = CurrentTime;
+        XSendEvent(g_app.dpy, root, False,
+                   SubstructureRedirectMask | SubstructureNotifyMask, &aev);
+        XFlush(g_app.dpy);
     }
     if (!tab_name) return;
     if (strcasecmp(tab_name, "notifications") == 0 || strcasecmp(tab_name, "tray") == 0 ||

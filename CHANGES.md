@@ -38,6 +38,12 @@
     Man's Desiring BWV 147*, and *Toccata and Fugue in D Minor BWV 565*) plus
     `assets/midi/bach-masterworks.m3u`, pre-loaded into the expanded playlist on
     first launch.
+- Restore minimized windows and bring background windows to the foreground with
+  active keyboard focus (`_NET_ACTIVE_WINDOW` + `XtMapWidget` + `XMapRaised`)
+  when Front Panel or desktop actions re-invoke already-running single-instance
+  **`ck-status`**, **`ck-midi`**, or **`ck-video`** windows
+  (`src/ck-status/ck-status.c`, `src/ck-midi/ck-midi.c`,
+  `src/ck-video/ck-video.c`).
 - Host **`ck-calc`** inside an `XmMainWindow` with a zero-shadow `XmForm` work
   area, profile-aware single-row `menubar` width/height and two-line
   `displayFrame` metrics, and `aboutForm` dialog margins so neither the 6 px

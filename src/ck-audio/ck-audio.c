@@ -126,7 +126,7 @@ typedef struct {
     Widget menu_toggle_pl;
     Widget menu_toggle_shuffle;
     Widget menu_repeat_items[3];
-    Widget menu_xfade_items[3];
+    Widget menu_xfade_items[4];
     Widget menu_vis_items[3];
     Widget menu_time_remaining;
     Widget menu_toggle_replaygain;
@@ -1006,7 +1006,8 @@ static void draw_lcd_canvas(void)
         if (st->sample_rate > 0) snprintf(rate_str, sizeof(rate_str), "%.1f kHz", (double)st->sample_rate / 1000.0);
         else snprintf(rate_str, sizeof(rate_str), "48.0 kHz");
 
-        const char *xf_badge = st->xfade_active ? "  |  XFADE" : "";
+        const char *xf_badge = st->xfade_adaptive_midi ? "  |  MIDI SYNC"
+                             : (st->xfade_active ? "  |  XFADE" : "");
         char rg_badge[24] = {0};
         if (st->replaygain_enabled && fabs(st->replaygain_db) >= 0.1) {
             snprintf(rg_badge, sizeof(rg_badge), "  |  RG %+.1f", st->replaygain_db);
@@ -1406,9 +1407,12 @@ static void set_repeat_mode(CkRepeatMode mode)
 
 static void set_crossfade_mode(CkCrossfadeMode mode)
 {
+    if (mode < CK_CROSSFADE_OFF || mode > CK_CROSSFADE_ADAPTIVE) {
+        mode = CK_CROSSFADE_ADAPTIVE;
+    }
     g_app.crossfade_mode = mode;
     ck_audio_engine_set_crossfade(g_app.engine, mode);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         if (g_app.menu_xfade_items[i]) {
             XmToggleButtonSetState(g_app.menu_xfade_items[i], (i == (int)mode) ? True : False, False);
         }
@@ -3435,7 +3439,7 @@ int main(int argc, char **argv)
     g_app.time_remaining  = config_read_int(CK_AUDIO_CONF, "time_remaining", 0) != 0;
     g_app.replaygain_enabled = config_read_int(CK_AUDIO_CONF, "replaygain", 1) != 0;
     g_app.icon_album_art  = config_read_int(CK_AUDIO_CONF, "icon_album_art", 0) != 0;
-    g_app.crossfade_mode  = (CkCrossfadeMode)config_read_int(CK_AUDIO_CONF, "crossfade_mode", CK_CROSSFADE_STANDARD);
+    g_app.crossfade_mode  = (CkCrossfadeMode)config_read_int(CK_AUDIO_CONF, "crossfade_mode", CK_CROSSFADE_ADAPTIVE);
     g_app.show_eq         = config_read_int(CK_AUDIO_CONF, "show_eq", 0) != 0;
     g_app.show_pl         = config_read_int(CK_AUDIO_CONF, "show_pl", 1) != 0;
     g_app.eq_enabled      = config_read_int(CK_AUDIO_CONF, "eq_enabled", 0) != 0;
@@ -3657,8 +3661,20 @@ int main(int argc, char **argv)
     XtVaCreateManagedWidget("xfCascade", xmCascadeButtonWidgetClass, opt_menu,
                             XmNlabelString, xf_xs, XmNsubMenuId, xf_sub, NULL);
     XmStringFree(xf_xs);
-    const char *xf_names[3] = { "Off (Gapless)", "Short (1.5 s)", "Standard (4.0 s, Default)" };
-    for (int i = 0; i < 3; ++i) {
+    const char *xf_names[4] = {
+        "Off (Gapless)",
+        "Short (1.5 s)",
+        "Standard (4.0 s)",
+        "Adaptive (MIDI Sync / Short Audio, Default)"
+    };
+    const int xf_order[4] = {
+        CK_CROSSFADE_ADAPTIVE,
+        CK_CROSSFADE_SHORT,
+        CK_CROSSFADE_STANDARD,
+        CK_CROSSFADE_OFF
+    };
+    for (int j = 0; j < 4; ++j) {
+        int i = xf_order[j];
         XmString xs = XmStringCreateLocalized((char *)xf_names[i]);
         g_app.menu_xfade_items[i] = XtVaCreateManagedWidget("xfItem", xmToggleButtonWidgetClass, xf_sub,
                                                             XmNlabelString, xs,

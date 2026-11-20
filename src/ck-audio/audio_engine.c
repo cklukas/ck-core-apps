@@ -65,6 +65,9 @@ struct CkAudioEngine {
     int16_t *xfade_pcm;
     size_t xfade_total_frames;
     size_t xfade_pos_frames;
+    size_t xfade_in_ramp_frames;
+    bool xfade_adaptive_midi;
+    uint64_t midi_adaptive_trigger_us;
     uint64_t position_us;
     uint64_t duration_us;
 
@@ -247,15 +250,182 @@ int ck_audio_crossfade_ms(CkCrossfadeMode mode)
     switch (mode) {
     case CK_CROSSFADE_SHORT:    return 1500;
     case CK_CROSSFADE_STANDARD: return 4000;
+    case CK_CROSSFADE_ADAPTIVE: return 1500; /* Short crossfade for normal audio; MIDI->MIDI adapts */
     case CK_CROSSFADE_OFF:
     default:                    return 0;
     }
+}
+
+static double clamp_bpm(double bpm)
+{
+    if (bpm < 40.0 || bpm != bpm) return 110.0;
+    if (bpm > 220.0) return 220.0;
+    return bpm;
+}
+
+static uint64_t compute_midi_tail_trigger_us(const CkSmfSong *song)
+{
+    if (!song || song->duration_us < 2000000ULL) return 0;
+
+    /* Find final tempo and last note-on timestamp */
+    double tail_bpm = song->initial_bpm > 1.0 ? song->initial_bpm : 110.0;
+    uint64_t last_note_on_us = 0;
+    uint64_t tail_window_start = song->duration_us > 5000000ULL ? (song->duration_us - 5000000ULL) : 0;
+    int tail_notes = 0;
+
+    for (size_t i = 0; i < song->event_count; ++i) {
+        const CkMidiEvent *ev = &song->events[i];
+        if (ev->type == CK_MIDI_EV_TEMPO && ev->aux > 0) {
+            tail_bpm = 60000000.0 / (double)ev->aux;
+        } else if (ev->type == CK_MIDI_EV_NOTE_ON && ev->data2 > 0) {
+            if (ev->time_us > last_note_on_us) last_note_on_us = ev->time_us;
+            if (ev->time_us >= tail_window_start) tail_notes++;
+        }
+    }
+
+    tail_bpm = clamp_bpm(tail_bpm);
+    double beat_us = 60000000.0 / tail_bpm;
+    double win_sec = (double)(song->duration_us - tail_window_start) / 1000000.0;
+    double density = (win_sec > 0.25) ? ((double)tail_notes / win_sec) : 2.0;
+
+    /* Dense passages trigger tighter (2 beats); lyrical/sustained endings bloom (3-4 beats) */
+    int beats = (density >= 6.0) ? 2 : (density >= 2.5 ? 3 : 4);
+    uint64_t desired_lead_us = (uint64_t)((double)beats * beat_us);
+    if (desired_lead_us < 800000ULL) desired_lead_us = 800000ULL;
+    if (desired_lead_us > 3600000ULL) desired_lead_us = 3600000ULL;
+
+    /* Anchor near the final cadence chord if the file has a long trailing decay */
+    uint64_t anchor_us = song->duration_us;
+    if (last_note_on_us > 0 && song->duration_us > last_note_on_us + (uint64_t)(beat_us * 1.5)) {
+        anchor_us = last_note_on_us + (uint64_t)(beat_us * 1.5);
+    }
+    if (anchor_us <= desired_lead_us) return 0;
+
+    uint64_t raw_trigger = anchor_us - desired_lead_us;
+    /* Quantize onto the song's beat grid so handover lands cleanly on a beat */
+    uint64_t q_beats = (uint64_t)llround((double)raw_trigger / beat_us);
+    uint64_t trig_us = (uint64_t)((double)q_beats * beat_us);
+    if (trig_us < song->duration_us / 2) trig_us = raw_trigger;
+    if (trig_us >= song->duration_us) trig_us = song->duration_us - 800000ULL;
+    return trig_us;
+}
+
+bool ck_audio_plan_adaptive_midi_xfade(const CkSmfSong *out_song, uint64_t out_pos_us,
+                                       double out_bpm, const CkSmfSong *in_song,
+                                       CkAdaptiveMidiXfadePlan *out_plan)
+{
+    if (!out_song || !in_song || !out_plan) return false;
+    memset(out_plan, 0, sizeof(*out_plan));
+
+    double bpm_out = clamp_bpm(out_bpm > 1.0 ? out_bpm : out_song->initial_bpm);
+    double bpm_in  = clamp_bpm(in_song->initial_bpm);
+
+    /* Measure outgoing note density around the handover region */
+    uint64_t out_win_lo = out_pos_us > 2500000ULL ? (out_pos_us - 2500000ULL) : 0;
+    uint64_t out_win_hi = out_pos_us + 2500000ULL;
+    if (out_song->duration_us > 0 && out_win_hi > out_song->duration_us) {
+        out_win_hi = out_song->duration_us;
+    }
+    int out_notes = 0;
+    for (size_t i = 0; i < out_song->event_count; ++i) {
+        const CkMidiEvent *ev = &out_song->events[i];
+        if (ev->type == CK_MIDI_EV_NOTE_ON && ev->data2 > 0 &&
+            ev->time_us >= out_win_lo && ev->time_us <= out_win_hi) {
+            out_notes++;
+        }
+    }
+    double out_span_s = (out_win_hi > out_win_lo) ? ((double)(out_win_hi - out_win_lo) / 1000000.0) : 1.0;
+    double out_density = (out_span_s > 0.2) ? ((double)out_notes / out_span_s) : 2.0;
+
+    /* Find incoming first note-on and opening note density */
+    bool found_first = false;
+    uint64_t first_note_us = 0;
+    int in_notes = 0;
+    for (size_t i = 0; i < in_song->event_count; ++i) {
+        const CkMidiEvent *ev = &in_song->events[i];
+        if (ev->type == CK_MIDI_EV_NOTE_ON && ev->data2 > 0) {
+            if (!found_first) {
+                found_first = true;
+                first_note_us = ev->time_us;
+            }
+            if (ev->time_us <= first_note_us + 4000000ULL) {
+                in_notes++;
+            } else {
+                break;
+            }
+        }
+    }
+    double in_span_s = 4.0;
+    if (in_song->duration_us > first_note_us) {
+        double rem_s = (double)(in_song->duration_us - first_note_us) / 1000000.0;
+        if (rem_s < in_span_s && rem_s > 0.25) in_span_s = rem_s;
+    }
+    double in_density = (double)in_notes / in_span_s;
+
+    /* Harmonize beat duration between outgoing & incoming tempos when compatible */
+    double beat_out_ms = 60000.0 / bpm_out;
+    double beat_in_ms  = 60000.0 / bpm_in;
+    double ratio = bpm_in / bpm_out;
+    double blend_beat_ms = beat_out_ms;
+    if (ratio >= 0.78 && ratio <= 1.28) {
+        blend_beat_ms = 0.5 * (beat_out_ms + beat_in_ms);
+    } else if (ratio >= 1.75 && ratio <= 2.25) {
+        blend_beat_ms = 0.5 * (beat_out_ms + beat_in_ms * 2.0);
+    } else if (ratio >= 0.44 && ratio <= 0.57) {
+        blend_beat_ms = 0.5 * (beat_out_ms + beat_in_ms * 0.5);
+    }
+
+    /* Choose beat-synced overlap length based on note density & speed */
+    double max_density = out_density > in_density ? out_density : in_density;
+    int sync_beats;
+    int min_ms, max_ms;
+    if (max_density >= 6.0 || bpm_out >= 145.0 || bpm_in >= 145.0) {
+        sync_beats = 2;
+        min_ms = 700;
+        max_ms = 1800;
+    } else if (max_density >= 2.5 || bpm_out >= 100.0) {
+        sync_beats = 3;
+        min_ms = 1100;
+        max_ms = 2600;
+    } else {
+        sync_beats = 4;
+        min_ms = 1800;
+        max_ms = 3600;
+    }
+
+    int overlap_ms = (int)lrint((double)sync_beats * blend_beat_ms);
+    if (overlap_ms < min_ms) overlap_ms = min_ms;
+    if (overlap_ms > max_ms) overlap_ms = max_ms;
+
+    /* Keep incoming opening melody crisp (0.45 beat ramp, 80..320 ms) while outgoing decays */
+    int in_ramp_ms = (int)lrint(beat_in_ms * 0.45);
+    if (in_ramp_ms < 80) in_ramp_ms = 80;
+    if (in_ramp_ms > 320) in_ramp_ms = 320;
+    if (in_ramp_ms > overlap_ms / 2) in_ramp_ms = overlap_ms / 2;
+
+    /* Trim leading dead air before first incoming note so attack lands right on the beat */
+    uint64_t in_skip_us = 0;
+    if (found_first && first_note_us > 120000ULL && first_note_us < 4000000ULL) {
+        in_skip_us = first_note_us - 40000ULL;
+    }
+
+    out_plan->overlap_ms = overlap_ms;
+    out_plan->in_ramp_ms = in_ramp_ms;
+    out_plan->in_skip_us = in_skip_us;
+    out_plan->out_bpm = bpm_out;
+    out_plan->in_bpm = bpm_in;
+    out_plan->out_density_nps = out_density;
+    out_plan->in_density_nps = in_density;
+    out_plan->sync_beats = sync_beats;
+    return true;
 }
 
 static void clear_xfade_tail_locked(CkAudioEngine *eng)
 {
     eng->xfade_total_frames = 0;
     eng->xfade_pos_frames = 0;
+    eng->xfade_in_ramp_frames = 0;
+    eng->xfade_adaptive_midi = false;
 }
 
 static void dispatch_smf_event(fluid_synth_t *synth, const CkMidiEvent *ev, bool skip_notes)
@@ -599,9 +769,19 @@ static void mix_xfade_block_locked(CkAudioEngine *eng, int16_t *in_block, size_t
     for (size_t i = 0; i < frames && eng->xfade_pos_frames < eng->xfade_total_frames; ++i) {
         size_t pos = eng->xfade_pos_frames++;
         double p = (double)pos / (double)eng->xfade_total_frames;
-        /* Equal-power cosine/sine crossfade curve */
+        /* Outgoing equal-power cosine decay; adaptive MIDI brings incoming up quickly on-beat */
         double g_out = cos(p * (M_PI * 0.5));
-        double g_in  = sin(p * (M_PI * 0.5));
+        double g_in;
+        if (eng->xfade_in_ramp_frames > 0) {
+            if (pos < eng->xfade_in_ramp_frames) {
+                double pin = (double)pos / (double)eng->xfade_in_ramp_frames;
+                g_in = sin(pin * (M_PI * 0.5));
+            } else {
+                g_in = 1.0;
+            }
+        } else {
+            g_in = sin(p * (M_PI * 0.5));
+        }
         double ol = (double)eng->xfade_pcm[pos * 2];
         double or_ = (double)eng->xfade_pcm[pos * 2 + 1];
         double il = (double)in_block[i * 2];
@@ -702,14 +882,22 @@ static void *worker_thread_fn(void *arg)
             ck_audio_dsp_process_s16(&eng->dsp, block, got);
         }
 
-        /* Trigger seamless end-of-track crossfade when remaining time <= crossfade duration */
+        /* Trigger seamless end-of-track crossfade (beat-synced cadence for adaptive MIDI) */
         int xf_ms = ck_audio_crossfade_ms(eng->crossfade_mode);
         if (xf_ms > 0 && eng->playing && !eng->xfade_trigger && !eng->eof_reached &&
-            eng->duration_us > (uint64_t)xf_ms * 2000ULL &&
-            eng->position_us < eng->duration_us &&
-            (eng->duration_us - eng->position_us) <= (uint64_t)xf_ms * 1000ULL) {
-            eng->xfade_trigger = true;
-            eng->xfade_serial++;
+            eng->position_us < eng->duration_us) {
+            bool fire_xf = false;
+            if (eng->crossfade_mode == CK_CROSSFADE_ADAPTIVE &&
+                eng->src_kind == SRC_MIDI && eng->midi_adaptive_trigger_us > 0) {
+                fire_xf = (eng->position_us >= eng->midi_adaptive_trigger_us);
+            } else if (eng->duration_us > (uint64_t)xf_ms * 2000ULL &&
+                       (eng->duration_us - eng->position_us) <= (uint64_t)xf_ms * 1000ULL) {
+                fire_xf = true;
+            }
+            if (fire_xf) {
+                eng->xfade_trigger = true;
+                eng->xfade_serial++;
+            }
         }
 
         pa_simple *pa = eng->pa;
@@ -752,7 +940,7 @@ CkAudioEngine *ck_audio_engine_create(const CkMidiConfig *midi_cfg, bool headles
     pthread_cond_init(&eng->cv, NULL);
     eng->headless_mode = headless_mode;
     eng->fl_sfont_id = -1;
-    eng->crossfade_mode = CK_CROSSFADE_STANDARD;
+    eng->crossfade_mode = CK_CROSSFADE_ADAPTIVE;
     eng->replaygain_enabled = true;
     if (midi_cfg) {
         eng->midi_cfg = *midi_cfg;
@@ -882,6 +1070,7 @@ static bool load_track_locked(CkAudioEngine *eng, const char *path, bool reset_d
                 eng->src_kind = SRC_MIDI;
                 eng->has_track = true;
                 eng->duration_us = eng->smf_song.duration_us;
+                eng->midi_adaptive_trigger_us = compute_midi_tail_trigger_us(&eng->smf_song);
                 eng->current_bpm = eng->smf_song.initial_bpm;
                 eng->bitrate_kbps = (int)(eng->smf_song.initial_bpm + 0.5);
                 eng->sample_rate = AUDIO_OUT_SR;
@@ -1041,15 +1230,57 @@ bool ck_audio_engine_crossfade_to(CkAudioEngine *eng, const char *path)
 
     int xf_ms = ck_audio_crossfade_ms(eng->crossfade_mode);
     bool can_fade = (xf_ms > 0 && eng->has_track && eng->playing && !eng->paused && !eng->is_stream);
+    CkAdaptiveMidiXfadePlan midi_plan;
+    bool use_adaptive_midi = false;
+
+    if (can_fade && eng->crossfade_mode == CK_CROSSFADE_ADAPTIVE &&
+        eng->src_kind == SRC_MIDI && eng->has_smf && ck_audio_is_midi_path(path)) {
+        CkSmfSong probe_in;
+        memset(&probe_in, 0, sizeof(probe_in));
+        char perr[64] = {0};
+        if (ck_smf_parse_file(path, &probe_in, perr, sizeof(perr))) {
+            if (ck_audio_plan_adaptive_midi_xfade(&eng->smf_song, eng->position_us,
+                                                  eng->current_bpm, &probe_in, &midi_plan)) {
+                xf_ms = midi_plan.overlap_ms;
+                use_adaptive_midi = true;
+            }
+            ck_smf_free(&probe_in);
+        }
+    }
+
     if (can_fade) {
         size_t max_frames = ((size_t)xf_ms * (size_t)AUDIO_OUT_SR) / 1000u;
         capture_outgoing_tail_locked(eng, max_frames);
+        if (use_adaptive_midi && eng->xfade_total_frames > 0) {
+            eng->xfade_in_ramp_frames = ((size_t)midi_plan.in_ramp_ms * (size_t)AUDIO_OUT_SR) / 1000u;
+            if (eng->xfade_in_ramp_frames > eng->xfade_total_frames) {
+                eng->xfade_in_ramp_frames = eng->xfade_total_frames;
+            }
+            eng->xfade_adaptive_midi = true;
+        } else {
+            eng->xfade_in_ramp_frames = 0;
+            eng->xfade_adaptive_midi = false;
+        }
     } else {
         clear_xfade_tail_locked(eng);
     }
 
     bool ok = load_track_locked(eng, path, !can_fade);
     if (ok) {
+        /* On adaptive MIDI->MIDI handover, trim leading dead air while preserving CC/Program setup */
+        if (use_adaptive_midi && eng->src_kind == SRC_MIDI && eng->has_smf &&
+            eng->fl_synth && midi_plan.in_skip_us > 0) {
+            while (eng->smf_cursor < eng->smf_song.event_count &&
+                   eng->smf_song.events[eng->smf_cursor].time_us < midi_plan.in_skip_us) {
+                const CkMidiEvent *ev = &eng->smf_song.events[eng->smf_cursor++];
+                if (ev->type == CK_MIDI_EV_TEMPO && ev->aux > 0) {
+                    eng->current_bpm = 60000000.0 / (double)ev->aux;
+                } else {
+                    dispatch_smf_event(eng->fl_synth, ev, true);
+                }
+            }
+            eng->position_us = midi_plan.in_skip_us;
+        }
         eng->playing = true;
         eng->paused = false;
         pthread_cond_broadcast(&eng->cv);
@@ -1063,8 +1294,8 @@ bool ck_audio_engine_crossfade_to(CkAudioEngine *eng, const char *path)
 void ck_audio_engine_set_crossfade(CkAudioEngine *eng, CkCrossfadeMode mode)
 {
     if (!eng) return;
-    if (mode < CK_CROSSFADE_OFF || mode > CK_CROSSFADE_STANDARD) {
-        mode = CK_CROSSFADE_STANDARD;
+    if (mode < CK_CROSSFADE_OFF || mode > CK_CROSSFADE_ADAPTIVE) {
+        mode = CK_CROSSFADE_ADAPTIVE;
     }
     pthread_mutex_lock(&eng->lock);
     eng->crossfade_mode = mode;
@@ -1326,6 +1557,7 @@ void ck_audio_engine_get_state(CkAudioEngine *eng, CkAudioLiveState *out_state)
     out_state->xfade_trigger = eng->xfade_trigger;
     out_state->xfade_serial = eng->xfade_serial;
     out_state->xfade_active = (eng->xfade_pcm != NULL && eng->xfade_pos_frames < eng->xfade_total_frames);
+    out_state->xfade_adaptive_midi = out_state->xfade_active && eng->xfade_adaptive_midi;
     out_state->crossfade_mode = eng->crossfade_mode;
     out_state->position_us = eng->position_us;
     out_state->duration_us = eng->duration_us;

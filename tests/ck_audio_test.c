@@ -231,12 +231,37 @@ static void test_headless_engine_and_crossfade(void)
     assert(ck_audio_crossfade_ms(CK_CROSSFADE_OFF) == 0);
     assert(ck_audio_crossfade_ms(CK_CROSSFADE_SHORT) == 1500);
     assert(ck_audio_crossfade_ms(CK_CROSSFADE_STANDARD) == 4000);
+    assert(ck_audio_crossfade_ms(CK_CROSSFADE_ADAPTIVE) == 1500);
+
+    /* Verify adaptive MIDI->MIDI handover planner on real Bach MIDI files */
+    CkSmfSong s_prelude, s_minuet, s_air, s_toccata;
+    char perr[128] = {0};
+    assert(ck_smf_parse_file("assets/midi/bach-prelude-c.mid", &s_prelude, perr, sizeof(perr)));
+    assert(ck_smf_parse_file("assets/midi/bach-minuet-g-bwv-anh114.mid", &s_minuet, perr, sizeof(perr)));
+    assert(ck_smf_parse_file("assets/midi/bach-air-on-the-g-string-bwv1068.mid", &s_air, perr, sizeof(perr)));
+    assert(ck_smf_parse_file("assets/midi/bach-toccata-dm-bwv565.mid", &s_toccata, perr, sizeof(perr)));
+
+    CkAdaptiveMidiXfadePlan plan_slow, plan_fast;
+    assert(ck_audio_plan_adaptive_midi_xfade(&s_air, s_air.duration_us > 2000000ULL ? s_air.duration_us - 2000000ULL : 0,
+                                             s_air.initial_bpm, &s_prelude, &plan_slow));
+    assert(ck_audio_plan_adaptive_midi_xfade(&s_toccata, s_toccata.duration_us / 2,
+                                             150.0, &s_minuet, &plan_fast));
+    assert(plan_slow.overlap_ms >= 1100 && plan_slow.overlap_ms <= 3600);
+    assert(plan_fast.overlap_ms >= 700 && plan_fast.overlap_ms <= 1800);
+    assert(plan_fast.sync_beats <= plan_slow.sync_beats);
+    assert(plan_slow.in_ramp_ms >= 80 && plan_slow.in_ramp_ms <= 320);
+    assert(plan_fast.in_ramp_ms >= 80 && plan_fast.in_ramp_ms <= 320);
+
+    ck_smf_free(&s_prelude);
+    ck_smf_free(&s_minuet);
+    ck_smf_free(&s_air);
+    ck_smf_free(&s_toccata);
 
     CkMidiConfig mcfg;
     ck_midi_config_init_defaults(&mcfg);
     CkAudioEngine *eng = ck_audio_engine_create(&mcfg, true);
     assert(eng != NULL);
-    assert(ck_audio_engine_get_crossfade(eng) == CK_CROSSFADE_STANDARD);
+    assert(ck_audio_engine_get_crossfade(eng) == CK_CROSSFADE_ADAPTIVE);
 
     assert(ck_audio_engine_load(eng, "assets/midi/bach-prelude-c.mid"));
     assert(ck_audio_engine_play(eng));
@@ -249,24 +274,25 @@ static void test_headless_engine_and_crossfade(void)
     assert(st.has_track && st.playing && st.is_midi);
     assert(st.position_us > 0);
 
-    /* Seamless crossfade to second Bach track (Short 1.5s) */
-    ck_audio_engine_set_crossfade(eng, CK_CROSSFADE_SHORT);
+    /* Adaptive MIDI->MIDI beat+note-synced crossfade (default mode) */
     assert(ck_audio_engine_crossfade_to(eng, "assets/midi/bach-minuet-g-bwv-anh114.mid"));
     nanosleep(&nap, NULL);
 
     ck_audio_engine_get_state(eng, &st);
     assert(st.has_track && st.playing);
     assert(strstr(st.title, "Minuet in G Major") != NULL);
-    assert(st.xfade_active); /* still inside 1.5s equal-power crossfade */
+    assert(st.xfade_active);
+    assert(st.xfade_adaptive_midi);
 
     ck_audio_engine_seek_us(eng, 15000000ULL);
     ck_audio_engine_get_state(eng, &st);
     assert(!st.xfade_active);
+    assert(!st.xfade_adaptive_midi);
     assert(st.position_us >= 15000000ULL);
 
     ck_audio_engine_stop(eng);
     ck_audio_engine_destroy(eng);
-    printf("  [OK] test_headless_engine_and_crossfade\n");
+    printf("  [OK] test_headless_engine_and_crossfade (adaptive MIDI beat-sync + short audio)\n");
 }
 
 static void test_radio_presets_replaygain_and_mpris(const char *work_dir)

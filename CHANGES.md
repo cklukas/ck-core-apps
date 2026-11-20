@@ -2,6 +2,17 @@
 
 ## 2026-11-20
 
+- Add **Adaptive Crossfade** (new default) to **`ck-audio`** with musical
+  beat- and note-density-synchronized MIDI-to-MIDI handovers and short `1.5 s`
+  crossfading for digital audio (`src/ck-audio/audio_engine.{c,h}`,
+  `src/ck-audio/ck-audio.c`, `tests/ck_audio_test.c`, `docs/tools/ck-audio.md`):
+  - **Options → Smooth Crossfade → Adaptive (MIDI Sync / Short Audio, Default)**
+    uses a crisp `1.5 s` equal-power crossfade for normal audio files, while
+    MIDI-to-MIDI transitions analyze both tracks' tempo (BPM), note density,
+    final cadence, and incoming first-note attack to quantize the handover onto
+    the beat grid, trim leading silence (preserving Program Change/CC setup),
+    and blend the decaying cadence under a crisp on-beat incoming entry
+    (`MIDI SYNC` LCD badge).
 - Enhance **`ck-audio`** with interactive custom equalizer bars and live
   frequency-response curve, Internet Radio / Icecast streaming, **`Demos &
   Radio...`** dialog, `dtfile` drag-and-drop, `MPRIS2` D-Bus & media-key

@@ -3,6 +3,7 @@
 
 #include "audio_dsp.h"
 #include "../shared/midi/midi_config.h"
+#include "../shared/midi/smf_parser.h"
 
 #include <limits.h>
 #include <stdbool.h>
@@ -15,8 +16,20 @@
 typedef enum {
     CK_CROSSFADE_OFF      = 0,
     CK_CROSSFADE_SHORT    = 1, /* 1.5 s smooth equal-power crossfade */
-    CK_CROSSFADE_STANDARD = 2  /* 4.0 s smooth equal-power crossfade (default) */
+    CK_CROSSFADE_STANDARD = 2, /* 4.0 s smooth equal-power crossfade */
+    CK_CROSSFADE_ADAPTIVE = 3  /* Adaptive: 1.5 s audio / beat+note synced MIDI->MIDI (default) */
 } CkCrossfadeMode;
+
+typedef struct {
+    int overlap_ms;          /* Total beat-synced fade-out length for outgoing MIDI */
+    int in_ramp_ms;          /* Crisp entry ramp for incoming MIDI so opening notes stay clear */
+    uint64_t in_skip_us;     /* Leading silence to trim before incoming first note-on */
+    double out_bpm;          /* Effective outgoing tempo */
+    double in_bpm;           /* Effective incoming tempo */
+    double out_density_nps;  /* Outgoing tail note-on density (notes/sec) */
+    double in_density_nps;   /* Incoming opening note-on density (notes/sec) */
+    int sync_beats;          /* Quantized musical beats used for handover */
+} CkAdaptiveMidiXfadePlan;
 
 typedef struct {
     bool has_track;
@@ -32,6 +45,7 @@ typedef struct {
     bool xfade_trigger;
     uint64_t xfade_serial;
     bool xfade_active;
+    bool xfade_adaptive_midi;
     CkCrossfadeMode crossfade_mode;
 
     uint64_t position_us;
@@ -68,6 +82,11 @@ void ck_audio_engine_unload(CkAudioEngine *eng);
 void ck_audio_engine_set_crossfade(CkAudioEngine *eng, CkCrossfadeMode mode);
 CkCrossfadeMode ck_audio_engine_get_crossfade(CkAudioEngine *eng);
 int ck_audio_crossfade_ms(CkCrossfadeMode mode);
+
+/* Compute musical beat- and note-density-synced handover plan between two MIDI songs */
+bool ck_audio_plan_adaptive_midi_xfade(const CkSmfSong *out_song, uint64_t out_pos_us,
+                                       double out_bpm, const CkSmfSong *in_song,
+                                       CkAdaptiveMidiXfadePlan *out_plan);
 
 bool ck_audio_engine_play(CkAudioEngine *eng);
 void ck_audio_engine_pause(CkAudioEngine *eng, bool pause_on);

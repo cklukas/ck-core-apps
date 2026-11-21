@@ -1,4 +1,5 @@
 #include "browser_app.h"
+#include "browser_dialogs.h"
 #include "browser_tab.h"
 #include "browser_ui_bridge.h"
 #include "tab_manager.h"
@@ -372,10 +373,14 @@ void BrowserApp::handle_tab_focus(BrowserTab *tab)
 class BrowserClient : public CefClient,
                       public CefLifeSpanHandler,
                       public CefDisplayHandler,
+                      public CefDialogHandler,
+                      public CefDownloadHandler,
                       public CefFindHandler,
                       public CefFocusHandler,
+                      public CefJSDialogHandler,
                       public CefKeyboardHandler,
                       public CefLoadHandler,
+                      public CefPermissionHandler,
                       public CefRequestHandler,
                       public CefContextMenuHandler {
  public:
@@ -393,6 +398,14 @@ class BrowserClient : public CefClient,
     return this;
   }
 
+  CefRefPtr<CefDialogHandler> GetDialogHandler() override {
+    return this;
+  }
+
+  CefRefPtr<CefDownloadHandler> GetDownloadHandler() override {
+    return this;
+  }
+
   CefRefPtr<CefFindHandler> GetFindHandler() override {
     return this;
   }
@@ -401,7 +414,15 @@ class BrowserClient : public CefClient,
     return this;
   }
 
+  CefRefPtr<CefJSDialogHandler> GetJSDialogHandler() override {
+    return this;
+  }
+
   CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override {
+    return this;
+  }
+
+  CefRefPtr<CefPermissionHandler> GetPermissionHandler() override {
     return this;
   }
 
@@ -949,6 +970,94 @@ class BrowserClient : public CefClient,
       }
     }
     return false;
+  }
+
+  bool OnBeforeDownload(CefRefPtr<CefBrowser> browser,
+                        CefRefPtr<CefDownloadItem> download_item,
+                        const CefString &suggested_name,
+                        CefRefPtr<CefBeforeDownloadCallback> callback) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    return ck_browser_handle_before_download(download_item, suggested_name, callback);
+  }
+
+  void OnDownloadUpdated(CefRefPtr<CefBrowser> browser,
+                         CefRefPtr<CefDownloadItem> download_item,
+                         CefRefPtr<CefDownloadItemCallback> callback) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    ck_browser_handle_download_updated(download_item, callback);
+  }
+
+  bool OnJSDialog(CefRefPtr<CefBrowser> browser,
+                  const CefString &origin_url,
+                  JSDialogType dialog_type,
+                  const CefString &message_text,
+                  const CefString &default_prompt_text,
+                  CefRefPtr<CefJSDialogCallback> callback,
+                  bool &suppress_message) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    suppress_message = false;
+    return ck_browser_handle_js_dialog(origin_url.ToString(),
+                                       dialog_type,
+                                       message_text.ToString(),
+                                       default_prompt_text.ToString(),
+                                       callback);
+  }
+
+  bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser> browser,
+                            const CefString &message_text,
+                            bool is_reload,
+                            CefRefPtr<CefJSDialogCallback> callback) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    return ck_browser_handle_before_unload_dialog(message_text.ToString(), is_reload, callback);
+  }
+
+  bool OnFileDialog(CefRefPtr<CefBrowser> browser,
+                    FileDialogMode mode,
+                    const CefString &title,
+                    const CefString &default_file_path,
+                    const std::vector<CefString> &accept_filters,
+                    const std::vector<CefString> &accept_extensions,
+                    const std::vector<CefString> &accept_descriptions,
+                    CefRefPtr<CefFileDialogCallback> callback) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    (void)accept_filters;
+    (void)accept_extensions;
+    (void)accept_descriptions;
+    return ck_browser_handle_file_dialog(mode, title.ToString(), default_file_path.ToString(), callback);
+  }
+
+  bool GetAuthCredentials(CefRefPtr<CefBrowser> browser,
+                          const CefString &origin_url,
+                          bool isProxy,
+                          const CefString &host,
+                          int port,
+                          const CefString &realm,
+                          const CefString &scheme,
+                          CefRefPtr<CefAuthCallback> callback) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    (void)origin_url;
+    (void)isProxy;
+    (void)scheme;
+    return ck_browser_handle_auth_credentials(host.ToString(), port, realm.ToString(), callback);
+  }
+
+  bool OnShowPermissionPrompt(CefRefPtr<CefBrowser> browser,
+                              uint64_t prompt_id,
+                              const CefString &requesting_origin,
+                              uint32_t requested_permissions,
+                              CefRefPtr<CefPermissionPromptCallback> callback) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    (void)prompt_id;
+    return ck_browser_handle_permission_prompt(requesting_origin.ToString(),
+                                               requested_permissions,
+                                               callback);
   }
 
   private:

@@ -803,6 +803,25 @@ Widget createStatusBar(Widget parent, StatusBarHandles *handles_out)
     Widget status_left_label = NULL;
     Widget status_left = create_status_segment(status_form, "statusMain", "", &status_left_label);
     TabManager::instance().registerStatusLabel(status_left_label);
+
+    Widget dl_frame = XmCreateFrame(status_form, xm_name("statusDownloads"), NULL, 0);
+    XtVaSetValues(dl_frame,
+                  XmNshadowType, XmSHADOW_IN,
+                  XmNmarginWidth, 2,
+                  XmNmarginHeight, 1,
+                  NULL);
+    XtManageChild(dl_frame);
+    XmString dl_xm = make_string("Downloads");
+    Widget dl_btn = XtVaCreateManagedWidget("statusDownloadsBtn",
+                                            xmPushButtonWidgetClass, dl_frame,
+                                            XmNlabelString, dl_xm,
+                                            XmNshadowThickness, 0,
+                                            XmNmarginWidth, 4,
+                                            XmNmarginHeight, 0,
+                                            NULL);
+    XmStringFree(dl_xm);
+    XtAddCallback(dl_btn, XmNactivateCallback, on_open_downloads_menu, NULL);
+
     Widget status_center = create_status_segment(status_form, "statusSecurity", "Security: None",
                                                  handles_out ? &handles_out->security_label : NULL);
     Widget status_right = create_zoom_segment(status_form);
@@ -810,13 +829,22 @@ Widget createStatusBar(Widget parent, StatusBarHandles *handles_out)
     XtVaSetValues(status_left,
                   XmNleftAttachment, XmATTACH_FORM,
                   XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 60,
+                  XmNrightPosition, 48,
                   XmNtopAttachment, XmATTACH_FORM,
                   XmNbottomAttachment, XmATTACH_FORM,
                   NULL);
+    XtVaSetValues(dl_frame,
+                  XmNleftAttachment, XmATTACH_POSITION,
+                  XmNleftPosition, 48,
+                  XmNrightAttachment, XmATTACH_POSITION,
+                  XmNrightPosition, 63,
+                  XmNtopAttachment, XmATTACH_FORM,
+                  XmNbottomAttachment, XmATTACH_FORM,
+                  XmNleftOffset, 6,
+                  NULL);
     XtVaSetValues(status_center,
                   XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 60,
+                  XmNleftPosition, 63,
                   XmNrightAttachment, XmATTACH_POSITION,
                   XmNrightPosition, 85,
                   XmNtopAttachment, XmATTACH_FORM,
@@ -834,6 +862,7 @@ Widget createStatusBar(Widget parent, StatusBarHandles *handles_out)
 
     if (handles_out) {
         handles_out->status_form = status_form;
+        handles_out->downloads_button = dl_btn;
         handles_out->security_frame = status_center;
     }
 

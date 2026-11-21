@@ -16,6 +16,7 @@ struct ToolbarHandles {
 
 struct StatusBarHandles {
     Widget status_form = NULL;
+    Widget downloads_button = NULL;
     Widget security_label = NULL;
     Widget security_frame = NULL;
 };

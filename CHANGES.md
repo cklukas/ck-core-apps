@@ -2,6 +2,26 @@
 
 ## 2026-11-21
 
+- Add **Downloads Manager** and **native Motif web dialogs** to **`ck-browser`**
+  (`src/ck-browser/download_utils.h`, `src/ck-browser/download_utils.cpp`,
+  `src/ck-browser/permission_store.h`, `src/ck-browser/permission_store.cpp`,
+  `src/ck-browser/browser_dialogs.h`, `src/ck-browser/browser_dialogs.cpp`,
+  `src/ck-browser/ui_builder.h`, `src/ck-browser/ui_builder.cpp`,
+  `src/ck-browser/browser_app.cpp`, `src/ck-browser/ck-browser.cpp`,
+  `tests/ck_browser_download_test.cpp`, `tests/ck_browser_permission_test.cpp`,
+  `Makefile`):
+  - Wires `CefDownloadHandler` to auto-save to `~/Downloads` (with `file (1).ext`
+    collision numbering, or prompt via `XmFileSelectionDialog` when
+    `download_always_ask=1`), adds a non-intrusive live **Downloads** status bar
+    indicator, and adds the **Downloads Manager** dialog (`Ctrl+J`) with
+    Pause/Resume, Cancel, Open File, and Clear Completed.
+  - Wires `CefJSDialogHandler` (`alert`, `confirm`, `prompt`, `beforeunload`),
+    `CefDialogHandler` (`<input type="file">` chooser),
+    `CefRequestHandler::GetAuthCredentials` (masked-password Motif login dialog),
+    and `CefPermissionHandler` (Allow/Deny dialog with a **"Remember for this
+    site"** checkbox persisted per-origin in `ck-browser-permissions.tsv`).
+  - Adds unit tests `ck-browser-download-test` and `ck-browser-permission-test`
+    to `make check`.
 - Add **Find in Page (`Ctrl+F`)** and **global CEF keyboard shortcuts** to
   **`ck-browser`** (`src/ck-browser/ui_builder.h`, `src/ck-browser/ui_builder.cpp`,
   `src/ck-browser/browser_ui_bridge.h`, `src/ck-browser/browser_app.cpp`,

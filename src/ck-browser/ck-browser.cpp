@@ -53,6 +53,7 @@
 #include <filesystem>
 
 #include "browser_app.h"
+#include "browser_dialogs.h"
 
 extern "C" {
 #include "../shared/about_dialog.h"
@@ -5432,7 +5433,7 @@ void on_open_downloads_menu(Widget w, XtPointer client_data, XtPointer call_data
     (void)w;
     (void)client_data;
     (void)call_data;
-    set_status_label_text("Downloads Manager (coming in Phase 3)");
+    ck_browser_show_downloads_dialog();
 }
 
 void on_open_history_menu(Widget w, XtPointer client_data, XtPointer call_data)
@@ -5524,6 +5525,8 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
     Widget status_bar = UiBuilder::createStatusBar(main_form, &status_handles);
     g_status_bar_widget = status_bar;
     g_security_label = status_handles.security_label;
+    ck_browser_dialogs_init(toplevel);
+    ck_browser_dialogs_register_downloads_button(status_handles.downloads_button);
 
     UiBuilder::FindBarHandles find_handles;
     g_find_bar_frame = UiBuilder::createFindBar(main_form, status_bar, &find_handles);

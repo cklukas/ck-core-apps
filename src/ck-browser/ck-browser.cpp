@@ -6035,13 +6035,11 @@ void on_open_history_menu(Widget w, XtPointer client_data, XtPointer call_data)
     ck_browser_show_history_dialog(g_toplevel);
 }
 
-static void on_security_segment_press(Widget w, XtPointer client_data, XEvent *event, Boolean *continue_to_dispatch)
+void on_security_status_activate(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w;
     (void)client_data;
-    (void)continue_to_dispatch;
-    if (!event || event->type != ButtonPress) return;
-    if (event->xbutton.button != Button1) return;
+    (void)call_data;
     BrowserTab *tab = get_selected_tab();
     if (tab) {
         ck_browser_show_ssl_certificate_dialog(g_toplevel, tab);
@@ -6180,9 +6178,6 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
     Widget status_bar = UiBuilder::createStatusBar(main_form, &status_handles);
     g_status_bar_widget = status_bar;
     g_security_label = status_handles.security_label;
-    if (status_handles.security_frame) {
-        XtAddEventHandler(status_handles.security_frame, ButtonPressMask, False, on_security_segment_press, NULL);
-    }
     ck_browser_dialogs_init(toplevel);
     ck_browser_dialogs_register_downloads_button(status_handles.downloads_button);
     ck_browser_history_init();

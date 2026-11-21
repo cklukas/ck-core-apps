@@ -2,6 +2,12 @@
 
 ## 2026-11-21
 
+- Fix clickable **Security** status bar segment in **`ck-browser`**
+  (`src/ck-browser/ui_builder.cpp`, `src/ck-browser/ck-browser.cpp`) by using
+  an `XmPushButton` (`statusSecurityBtn`) with `XmNactivateCallback` instead of
+  a raw `ButtonPressMask` handler on an `XmFrame` wrapping an `XmLabelGadget`,
+  so clicking **Security: TLS (Valid)** reliably opens the **Connection &
+  Certificate Details** dialog.
 - Fix UTF-8 / non-Latin tab titles (e.g. Cyrillic, CJK, em-dash) in **`ck-browser`**
   (`src/ck-browser/ck-browser.cpp`) by calling `XtSetLanguageProc(NULL, NULL, NULL)`
   before `XtVaAppInitialize` and applying an `XmFONT_IS_XFT` Unicode render table

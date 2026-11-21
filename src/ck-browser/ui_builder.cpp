@@ -29,6 +29,7 @@ extern void on_save_page_menu(Widget, XtPointer, XtPointer);
 extern void on_print_menu(Widget, XtPointer, XtPointer);
 extern void on_print_pdf_menu(Widget, XtPointer, XtPointer);
 extern void on_open_downloads_menu(Widget, XtPointer, XtPointer);
+extern void on_security_status_activate(Widget, XtPointer, XtPointer);
 extern void on_edit_cut(Widget, XtPointer, XtPointer);
 extern void on_edit_copy(Widget, XtPointer, XtPointer);
 extern void on_edit_paste(Widget, XtPointer, XtPointer);
@@ -876,8 +877,28 @@ Widget createStatusBar(Widget parent, StatusBarHandles *handles_out)
     XmStringFree(dl_xm);
     XtAddCallback(dl_btn, XmNactivateCallback, on_open_downloads_menu, NULL);
 
-    Widget status_center = create_status_segment(status_form, "statusSecurity", "Security: None",
-                                                 handles_out ? &handles_out->security_label : NULL);
+    Widget status_center = XmCreateFrame(status_form, xm_name("statusSecurity"), NULL, 0);
+    XtVaSetValues(status_center,
+                  XmNshadowType, XmSHADOW_IN,
+                  XmNshadowThickness, 2,
+                  XmNmarginWidth, 4,
+                  XmNmarginHeight, 2,
+                  NULL);
+    XtManageChild(status_center);
+    XmString sec_xm = make_string("Security: None");
+    Widget sec_btn = XtVaCreateManagedWidget("statusSecurityBtn",
+                                             xmPushButtonWidgetClass, status_center,
+                                             XmNlabelString, sec_xm,
+                                             XmNalignment, XmALIGNMENT_BEGINNING,
+                                             XmNshadowThickness, 0,
+                                             XmNmarginWidth, 4,
+                                             XmNmarginHeight, 0,
+                                             NULL);
+    XmStringFree(sec_xm);
+    XtAddCallback(sec_btn, XmNactivateCallback, on_security_status_activate, NULL);
+    if (handles_out) {
+        handles_out->security_label = sec_btn;
+    }
     Widget status_right = create_zoom_segment(status_form);
 
     XtVaSetValues(status_left,

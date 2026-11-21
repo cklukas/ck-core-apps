@@ -2,6 +2,21 @@
 
 ## 2026-11-21
 
+- Add **Preferences dialog (`Edit → Preferences...`)**, clickable **SSL
+  Certificate Inspector**, and updated **`ck-browser`** documentation
+  (`src/ck-browser/preferences_dialog.h`, `src/ck-browser/preferences_dialog.cpp`,
+  `src/ck-browser/ck-browser.cpp`, `Makefile`,
+  `docs/companions/ck-browser.md`):
+  - Adds a 4-tab Motif Preferences dialog (**General**, **Search**,
+    **Downloads**, **Privacy**) managing homepage, Bookmarks/Status Bar
+    visibility, search engine mode/preset/custom template, default download
+    directory and prompt behavior, and clearing history, saved permissions, and
+    cookies.
+  - Makes the status bar's `Security: TLS (...)` segment clickable to inspect
+    the active page's X.509 certificate subject, issuer, validity window, and
+    SHA-256 fingerprint.
+  - Updates `docs/companions/ck-browser.md` with all new UI features, shortcuts,
+    and configuration files.
 - Add **Browsing History Manager (`Ctrl+H`)**, **first-use search engine
   prompt**, **omnibox autocomplete**, and **Back/Forward history menus** to
   **`ck-browser`** (`src/ck-browser/history_manager.h`,

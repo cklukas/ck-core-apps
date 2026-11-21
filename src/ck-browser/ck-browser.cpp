@@ -55,6 +55,7 @@
 #include "browser_app.h"
 #include "browser_dialogs.h"
 #include "history_ui.h"
+#include "preferences_dialog.h"
 
 extern "C" {
 #include "../shared/about_dialog.h"
@@ -5472,12 +5473,60 @@ void on_open_history_menu(Widget w, XtPointer client_data, XtPointer call_data)
     ck_browser_show_history_dialog(g_toplevel);
 }
 
+static void on_security_segment_press(Widget w, XtPointer client_data, XEvent *event, Boolean *continue_to_dispatch)
+{
+    (void)w;
+    (void)client_data;
+    (void)continue_to_dispatch;
+    if (!event || event->type != ButtonPress) return;
+    if (event->xbutton.button != Button1) return;
+    BrowserTab *tab = get_selected_tab();
+    if (tab) {
+        ck_browser_show_ssl_certificate_dialog(g_toplevel, tab);
+    }
+}
+
 void on_open_preferences_menu(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w;
     (void)client_data;
     (void)call_data;
-    set_status_label_text("Preferences (coming in Phase 5)");
+    PreferencesCallbacks cbs;
+    cbs.get_homepage = []() {
+        return g_homepage_url.empty() ? std::string(kInitialBrowserUrl) : g_homepage_url;
+    };
+    cbs.get_current_page_url = []() {
+        BrowserTab *tab = get_selected_tab();
+        if (!tab) return std::string();
+        return tab->current_url.empty() ? tab->pending_url : tab->current_url;
+    };
+    cbs.set_homepage = [](const std::string &url) {
+        std::string norm = normalize_url(url.c_str());
+        if (!norm.empty()) {
+            g_homepage_url = norm;
+            save_homepage_file(norm, "preferences");
+            update_reopen_tab_controls();
+        }
+    };
+    cbs.get_show_bookmarks_bar = []() { return g_show_bookmarks_bar; };
+    cbs.set_show_bookmarks_bar = [](bool show) {
+        g_show_bookmarks_bar = show;
+        if (g_menu_view_bookmarks_bar) {
+            XmToggleButtonGadgetSetState(g_menu_view_bookmarks_bar, show ? True : False, False);
+        }
+        config_write_int_map("ck-browser.conf", "show_bookmarks_bar", show ? 1 : 0);
+        relayout_main_content_area();
+    };
+    cbs.get_show_status_bar = []() { return g_show_status_bar; };
+    cbs.set_show_status_bar = [](bool show) {
+        g_show_status_bar = show;
+        if (g_menu_view_status_bar) {
+            XmToggleButtonGadgetSetState(g_menu_view_status_bar, show ? True : False, False);
+        }
+        config_write_int_map("ck-browser.conf", "show_status_bar", show ? 1 : 0);
+        relayout_main_content_area();
+    };
+    ck_browser_show_preferences_dialog(g_toplevel, cbs);
 }
 
 int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &preflight)
@@ -5553,6 +5602,9 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
     Widget status_bar = UiBuilder::createStatusBar(main_form, &status_handles);
     g_status_bar_widget = status_bar;
     g_security_label = status_handles.security_label;
+    if (status_handles.security_frame) {
+        XtAddEventHandler(status_handles.security_frame, ButtonPressMask, False, on_security_segment_press, NULL);
+    }
     ck_browser_dialogs_init(toplevel);
     ck_browser_dialogs_register_downloads_button(status_handles.downloads_button);
     ck_browser_history_init();

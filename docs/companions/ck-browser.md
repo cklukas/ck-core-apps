@@ -1,12 +1,12 @@
 ---
 title: Web Browser (ck-browser)
 sidebar_label: Web Browser
-description: Multi-tab Motif web browser powered by Chromium Embedded Framework with bookmarks, theme-colored tabs, TLS status, DevTools, and live favicon icons.
+description: Multi-tab Motif web browser powered by Chromium Embedded Framework with bookmarks bar, find in page, downloads, history, preferences, TLS certificate inspector, and live favicon icons.
 ---
 
 # Web Browser (`ck-browser`)
 
-`ck-browser` (`CkBrowser` X application class, window title **Internet Web Browser**) embeds Chromium Embedded Framework (CEF) inside a native Motif/CDE shell built on `XmTabStack`. It provides multi-tab browsing, a Netscape-format bookmark manager, page-adapted tab colors, TLS status inspection, Chromium DevTools, CDE session persistence, and dynamic desktop window icons driven by the active tab's favicon.
+`ck-browser` (`CkBrowser` X application class, window title **Internet Web Browser**) embeds Chromium Embedded Framework (CEF) inside a native Motif/CDE shell built on `XmTabStack`. It provides multi-tab browsing, a Netscape-format bookmark manager and bookmarks bar, Find in Page, a Downloads Manager, browsing history with address bar autocomplete, native Motif web dialogs, TLS certificate inspection, Chromium DevTools, CDE session persistence, and dynamic desktop window icons driven by the active tab's favicon.
 
 | `32×32` icon | `48×48` icon | `64×64` icon | `96×96` icon |
 | --- | --- | --- | --- |
@@ -15,21 +15,31 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
 ## Key features
 
 - **Tabbed Motif interface (`XmTabStack`):**
-  - Uses proportional scrolled tabs (`XmTABS_SCROLLED` + `XmNtabOverflowMenu = True`) with mouse-wheel tab scrolling and a right-hand `<` / `>` / `▾` overflow menu when many tabs are open.
-  - Each tab embeds an accelerated or software-rendered CEF view (automatically falling back to `--disable-gpu --disable-software-rasterizer --disable-gpu-compositing` when `libGL` is unavailable).
+  - Uses proportional scrolled tabs (`XmTABS_SCROLLED` + `XmNtabOverflowMenu = True`) with mouse-wheel tab scrolling, middle-click tab closing, a bounded **Reopen Closed Tab** (`Ctrl+Shift+T`) stack, and a right-hand `<` / `>` / `▾` overflow menu.
+  - Closing the last open tab keeps the window open and shows a dedicated **No Open Tabs** Motif start panel with large action buttons (New Tab, Reopen Closed Tab, Restore Previous Session, Bookmark Manager, History, Open Local File).
   - **Theme-colored active tabs:** An injected renderer bridge inspects `<meta name="theme-color">` and document background styles to tint the active Motif tab header to match the current site.
   - **Right-click tab menu:** Supports **Reload**, **Close Tab**, **Close Tabs to The Right**, and **Move Tab to New Window**.
-- **Navigation toolbar & status bar:**
-  - **Back**, **Forward**, **Reload / Stop**, **Home** (right-click **Home** to choose **Set To Blank Page** or **Use Current Page**), live **favicon** badge, and URL entry field (`https://www.wikipedia.org` initial default).
-  - Three-part sunken status bar reporting link hover / load progress, **TLS security state** (`Security: None`, `Security: TLS (Valid)`, or certificate/mixed-content warnings from `CefSSLStatus`), and interactive **Zoom** controls (`25%`–`500%`).
+- **Navigation toolbar, Bookmarks Bar & status bar:**
+  - **Back** / **Forward** (right-click either button for a per-tab session history dropdown), **Reload / Stop**, **Home** (right-click to set blank or current page), live **favicon** badge, **URL entry field** with live bookmark + history autocomplete, quick **Bookmark** status button, and **New Tab (`+`)** button.
+  - **First-use search engine prompt:** When non-URL text is entered in the address bar for the first time, `ck-browser` prompts to choose a search engine (DuckDuckGo, Startpage, Wikipedia, Google, or a custom `%s` URL template) or disable auto-search for direct URL/host lookup.
+  - **Bookmarks Bar** (`View → Bookmarks Bar`, `Ctrl+Shift+B`, visible by default): Displays pinned favorites with favicons, top-level folder dropdowns, an overflow menu, and right-click actions (`Open in New Tab`, `Edit Bookmark...`, `Remove from Bookmarks Bar`, `Delete Bookmark`).
+  - **Status bar** (`View → Status Bar`): Four-part sunken bar showing hover URL / loading progress, a clickable live **Downloads** indicator, a clickable **TLS security status** segment that opens the **Connection & Certificate Details** dialog, and interactive **Zoom** controls (`25%`–`500%`).
+- **Find in Page (`Ctrl+F`) & global shortcuts:**
+  - Collapsible Motif Find Bar with incremental search, **Prev** / **Next**, **Match Case**, live `N / M` match count (`CefFindHandler`), `Enter` / `Shift+Enter` stepping, and `Esc` dismiss.
+  - `CefKeyboardHandler` intercepts browser shortcuts even when focus is inside the embedded Chromium viewport.
+- **Downloads Manager & native Motif web dialogs:**
+  - Auto-saves downloads to `~/Downloads` (with `file (1).ext` collision numbering) or prompts via `XmFileSelectionDialog` when configured in Preferences.
+  - **Downloads Manager (`Ctrl+J`)**: Lists active and completed downloads with **Pause / Resume**, **Cancel**, **Open File**, and **Clear Completed**.
+  - Native Motif dialogs for JavaScript `alert` / `confirm` / `prompt` / `beforeunload`, `<input type="file">` file choosers, HTTP Basic/Digest authentication (masked password), and site permission requests with a **"Remember for this site"** option.
+- **Browsing History (`Ctrl+H`) & Preferences (`Edit → Preferences...`):**
+  - Searchable History Manager backed by `ck-browser-history.tsv` with Open, Open in New Tab, Delete, and Clear History.
+  - Tabbed Preferences dialog (**General**, **Search**, **Downloads**, **Privacy**) persisted in `ck-browser.conf`, including clearing history, saved site permissions, and cookies.
 - **Bookmarks & live cross-window sync:**
-  - Stores bookmarks in standard Netscape HTML format (`bookmarks.html`) with nested folders, inline base64 PNG favicons, and `SHOW_IN_MENU` flags.
-  - Includes **Add Page...** and a full **Bookmark Manager** (folder creation/renaming/deletion with bookmark migration, editing, and **Show Bookmarks** HTML view).
-  - Polls `bookmarks.html` modification time once per second so changes made in one browser window appear automatically in all other open windows.
-- **Context menu & Developer Tools:**
-  - Intercepts **Open link in new tab**, **Open link in new window**, and **Inspect / Developer Tools** (opening a `1100×800` Motif shell hosting `CefBrowserHost::ShowDevTools`).
-- **Dynamic favicon window icon:**
-  - Queries `WM_ICON_SIZE`, caches downloaded favicons (up to 500 entries, 6-hour TTL), and publishes a scaled pixmap plus 1-bit alpha mask (`IconPixmapHint | IconMaskHint`) whenever the active tab or its site icon changes—both while open and while minimized.
+  - Stores bookmarks in standard Netscape HTML format (`bookmarks.html`) with nested folders, inline base64 PNG favicons, and `SHOW_IN_MENU` flags, polling every second to stay synchronized across windows.
+- **Context menu, Printing & Developer Tools:**
+  - Supports **Print... (`Ctrl+P`)**, **Print to PDF...**, **View Page Source (`Ctrl+U`)**, **Full Screen (`F11`)**, and **Developer Tools (`F12` / `Ctrl+Shift+I` / right-click Inspect)**.
+- **Wayland / XWayland compatibility:**
+  - Automatically normalizes Wayland session variables (`XDG_SESSION_TYPE=x11`, `GDK_BACKEND=x11`, unsetting `WAYLAND_DISPLAY` and Wayland-only `GTK_IM_MODULE`/`QT_IM_MODULE`) before CEF initialization so windowed X11/Motif embedding works reliably under `dtwm-wayland` + `Xwayland`.
 
 ## Keyboard shortcuts
 
@@ -37,14 +47,26 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
 | --- | --- |
 | `Ctrl+N` | **File → New Window** |
 | `Ctrl+T` | **File → New Tab** |
-| `Ctrl+W` | **File → Close Tab** |
+| `Ctrl+Shift+T` | **File → Reopen Closed Tab** |
+| `Ctrl+W` | **File → Close Tab** (also middle-click on tab) |
 | `Ctrl+O` | **File → Open File...** (`file://` picker) |
+| `Ctrl+P` | **File → Print...** |
+| `Ctrl+J` | **File → Downloads...** |
 | `Alt+F4` | **File → Exit** |
+| `Ctrl+X` / `C` / `V` / `A` | **Edit → Cut / Copy / Paste / Select All** |
+| `Ctrl+F` | **Edit → Find in Page...** (`Esc` closes Find Bar) |
 | `Alt+Left` / `Alt+Right` | **Navigate → Go Back / Go Forward** |
-| `Ctrl+R` | **Navigate → Reload Page** |
+| `Ctrl+R` / `F5` | **Navigate → Reload Page** |
 | `Ctrl+L` | **Navigate → Open URL** (focus and select address bar) |
-| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | **View → Zoom In / Zoom Out / Reset Zoom** |
+| `Ctrl+H` | **Navigate → History...** |
+| `Ctrl+D` | **Bookmarks → Add Page...** |
 | `Ctrl+1` .. `Ctrl+9` | Open the first nine pinned **Bookmarks** menu favorites |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | **View → Zoom In / Zoom Out / Reset Zoom** |
+| `Ctrl+Shift+B` | **View → Bookmarks Bar** |
+| `F11` | **View → Full Screen** |
+| `Ctrl+U` | **View → View Page Source** |
+| `F12` / `Ctrl+Shift+I` | **View → Developer Tools** |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch to next / previous tab |
 
 ## Building CEF and launching `ck-browser`
 
@@ -72,7 +94,10 @@ ck-browser [-session <id>] [--ck-open-url=<url>] [--ck-cache-suffix=<suffix>] [X
 
 ## Configuration and runtime files
 
+- `$XDG_CONFIG_HOME/ck-core/ck-browser.conf`: UI visibility, search engine mode/preset, and download settings.
 - `$XDG_CONFIG_HOME/ck-core/bookmarks.html` (default `~/.config/ck-core/bookmarks.html`): Netscape bookmark store with embedded favicons.
+- `$XDG_CONFIG_HOME/ck-core/ck-browser-permissions.tsv`: Remembered per-origin site permission decisions.
 - `$XDG_CONFIG_HOME/ck-core/ck-browser.homepage`: Custom homepage URL.
 - `$XDG_CONFIG_HOME/ck-core/ck-browser.lastsession`: Last closed window's tab list, restorable at any time via **Navigate → Restore Session**.
-- `./build/ck-browser-cache*` and `./build/ck-browser-cef.log`: CEF profile cache and log written relative to the working directory.
+- `$XDG_DATA_HOME/ck-core/ck-browser-history.tsv`: Persistent browsing history (up to 5,000 deduplicated entries).
+- `$XDG_CACHE_HOME/ck-core/ck-browser-cache*` (or `./build/ck-browser-cache*` in a build tree) and `ck-browser-cef.log`: CEF profile cache and log.

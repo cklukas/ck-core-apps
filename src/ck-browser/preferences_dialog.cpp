@@ -9,6 +9,7 @@
 #include <Xm/RowColumn.h>
 #include <Xm/SeparatoG.h>
 #include <Xm/TabStack.h>
+#include <Xm/Text.h>
 #include <Xm/TextF.h>
 #include <Xm/ToggleB.h>
 
@@ -679,6 +680,28 @@ void ck_browser_show_preferences_dialog(Widget toplevel, const PreferencesCallba
     XtManageChild(form);
 }
 
+static Widget g_ssl_cert_dialog = NULL;
+static Widget g_ssl_cert_text = NULL;
+
+static void on_ssl_cert_close(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)call;
+    Widget form = (Widget)cd;
+    g_ssl_cert_dialog = NULL;
+    g_ssl_cert_text = NULL;
+    if (form) {
+        Widget shell = XtParent(form);
+        XtDestroyWidget(shell ? shell : form);
+    }
+}
+
+static void on_ssl_cert_destroy(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)cd; (void)call;
+    g_ssl_cert_dialog = NULL;
+    g_ssl_cert_text = NULL;
+}
+
 void ck_browser_show_ssl_certificate_dialog(Widget toplevel, BrowserTab *tab)
 {
     if (!toplevel || !tab) return;
@@ -711,22 +734,81 @@ void ck_browser_show_ssl_certificate_dialog(Widget toplevel, BrowserTab *tab)
                     }
                     info << "  Valid From: " << format_cef_basetime(cert->GetValidStart()) << "\n";
                     info << "  Valid Until: " << format_cef_basetime(cert->GetValidExpiry()) << "\n";
-                    info << "  SHA-256: " << format_sha256_hex(cert->GetDEREncoded()) << "\n";
+                    CefRefPtr<CefBinaryValue> serial = cert->GetSerialNumber();
+                    if (serial && serial->GetSize() > 0 && serial->GetSize() <= 64) {
+                        info << "  Serial Number: " << format_sha256_hex(serial) << "\n";
+                    }
+                    CefRefPtr<CefBinaryValue> der = cert->GetDEREncoded();
+                    if (der && der->GetSize() > 0) {
+                        info << "  DER Size: " << der->GetSize() << " bytes\n";
+                    }
+                    info << "  Issuer Chain: " << cert->GetIssuerChainSize() << " certificate(s)\n";
                 }
             }
         }
     }
 
-    Widget dlg = XmCreateInformationDialog(toplevel, const_cast<char *>("sslCertDialog"), NULL, 0);
+    std::string text = info.str();
+    if (g_ssl_cert_dialog && g_ssl_cert_text) {
+        XmTextSetString(g_ssl_cert_text, const_cast<char *>(text.c_str()));
+        XtManageChild(g_ssl_cert_dialog);
+        Widget shell = XtParent(g_ssl_cert_dialog);
+        if (shell && XtWindow(shell)) {
+            XRaiseWindow(XtDisplay(shell), XtWindow(shell));
+        }
+        return;
+    }
+
+    Arg args[6];
+    int n = 0;
     XmString title = make_xm("Connection & Certificate Details");
-    XmString msg = make_xm(info.str());
-    XtVaSetValues(dlg, XmNdialogTitle, title, XmNmessageString, msg, NULL);
+    XtSetArg(args[n], XmNdialogTitle, title); n++;
+    XtSetArg(args[n], XmNautoUnmanage, False); n++;
+    XtSetArg(args[n], XmNwidth, 580); n++;
+    XtSetArg(args[n], XmNheight, 360); n++;
+    Widget form = XmCreateFormDialog(toplevel, const_cast<char *>("sslCertDialog"), args, n);
     XmStringFree(title);
-    XmStringFree(msg);
-    Widget cancel_b = XmMessageBoxGetChild(dlg, XmDIALOG_CANCEL_BUTTON);
-    if (cancel_b) XtUnmanageChild(cancel_b);
-    Widget help_b = XmMessageBoxGetChild(dlg, XmDIALOG_HELP_BUTTON);
-    if (help_b) XtUnmanageChild(help_b);
-    XtAddCallback(dlg, XmNokCallback, (XtCallbackProc)XtDestroyWidget, dlg);
-    XtManageChild(dlg);
+    g_ssl_cert_dialog = form;
+    XtAddCallback(form, XmNdestroyCallback, on_ssl_cert_destroy, NULL);
+
+    XmString close_xm = make_xm("Close");
+    Widget close_btn = XtVaCreateManagedWidget("sslCertCloseBtn",
+                                               xmPushButtonWidgetClass, form,
+                                               XmNlabelString, close_xm,
+                                               XmNmarginWidth, 16,
+                                               XmNmarginHeight, 4,
+                                               XmNbottomAttachment, XmATTACH_FORM,
+                                               XmNbottomOffset, 10,
+                                               XmNrightAttachment, XmATTACH_FORM,
+                                               XmNrightOffset, 10,
+                                               NULL);
+    XmStringFree(close_xm);
+    XtAddCallback(close_btn, XmNactivateCallback, on_ssl_cert_close, form);
+
+    Arg targs[8];
+    int tn = 0;
+    XtSetArg(targs[tn], XmNeditMode, XmMULTI_LINE_EDIT); tn++;
+    XtSetArg(targs[tn], XmNeditable, False); tn++;
+    XtSetArg(targs[tn], XmNcursorPositionVisible, False); tn++;
+    XtSetArg(targs[tn], XmNwordWrap, True); tn++;
+    XtSetArg(targs[tn], XmNscrollHorizontal, False); tn++;
+    XtSetArg(targs[tn], XmNvalue, const_cast<char *>(text.c_str())); tn++;
+    Widget txt = XmCreateScrolledText(form, const_cast<char *>("sslCertText"), targs, tn);
+    XtManageChild(txt);
+    g_ssl_cert_text = txt;
+
+    Widget sw = XtParent(txt);
+    XtVaSetValues(sw,
+                  XmNtopAttachment, XmATTACH_FORM,
+                  XmNtopOffset, 10,
+                  XmNleftAttachment, XmATTACH_FORM,
+                  XmNleftOffset, 10,
+                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNrightOffset, 10,
+                  XmNbottomAttachment, XmATTACH_WIDGET,
+                  XmNbottomWidget, close_btn,
+                  XmNbottomOffset, 10,
+                  NULL);
+
+    XtManageChild(form);
 }

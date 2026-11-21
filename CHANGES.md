@@ -2,6 +2,12 @@
 
 ## 2026-11-21
 
+- Fix **Connection & Certificate Details** dialog sizing in **`ck-browser`**
+  (`src/ck-browser/preferences_dialog.cpp`) by displaying the certificate
+  serial number, DER size, and issuer chain count inside a fixed-size
+  (`580×360`) scrollable word-wrapped `XmScrolledText` dialog instead of
+  hex-encoding the entire DER blob into an unwrapped `XmMessageBox` (which
+  exceeded 40,000 px width and could not be mapped on Wayland/XWayland).
 - Fix clickable **Security** status bar segment in **`ck-browser`**
   (`src/ck-browser/ui_builder.cpp`, `src/ck-browser/ck-browser.cpp`) by using
   an `XmPushButton` (`statusSecurityBtn`) with `XmNactivateCallback` instead of

@@ -545,6 +545,66 @@ class BrowserClient : public CefClient,
     }
   }
 
+  void OnAcceleratedPaint(CefRefPtr<CefBrowser> browser,
+                          PaintElementType type,
+                          const RectList &dirtyRects,
+                          const CefAcceleratedPaintInfo &info) override {
+    (void)browser;
+    (void)dirtyRects;
+#if defined(__linux__)
+    if (!tab_ || !tab_->wayland_surface) return;
+    if (!tab_->wayland_surface->is_attached() && tab_->browser_area) {
+      tab_->wayland_surface->attach(tab_->browser_area);
+    }
+    if (!tab_->wayland_surface->has_dmabuf()) return;
+
+    ck_browser_wayland::DmabufFrame frame;
+    frame.drm_format = ck_browser_wayland::cef_color_type_to_drm_format(static_cast<int>(info.format));
+    frame.modifier = info.modifier;
+    frame.plane_count = info.plane_count;
+    if (frame.plane_count > ck_browser_wayland::kMaxDmabufPlanes) {
+      frame.plane_count = ck_browser_wayland::kMaxDmabufPlanes;
+    }
+    for (int i = 0; i < frame.plane_count; ++i) {
+      frame.planes[i].fd = info.planes[i].fd;
+      frame.planes[i].stride = info.planes[i].stride;
+      frame.planes[i].offset = info.planes[i].offset;
+      frame.planes[i].size = info.planes[i].size;
+    }
+
+    int fallback_w = ck_browser_wayland::physical_dimension(
+        tab_->wayland_surface->logical_width(), tab_->wayland_surface->scale());
+    int fallback_h = ck_browser_wayland::physical_dimension(
+        tab_->wayland_surface->logical_height(), tab_->wayland_surface->scale());
+    ck_browser_wayland::PixelRect vis{
+        info.extra.visible_rect.x,
+        info.extra.visible_rect.y,
+        info.extra.visible_rect.width,
+        info.extra.visible_rect.height
+    };
+    if (!ck_browser_wayland::resolve_dmabuf_dimensions(
+            info.extra.coded_size.width,
+            info.extra.coded_size.height,
+            vis,
+            fallback_w,
+            fallback_h,
+            &frame.width,
+            &frame.height,
+            &frame.src_rect)) {
+      return;
+    }
+
+    if (type == PET_POPUP) {
+      tab_->wayland_surface->present_dmabuf_popup(frame);
+    } else {
+      tab_->wayland_surface->present_dmabuf_view(frame);
+    }
+#else
+    (void)type;
+    (void)info;
+#endif
+  }
+
   CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override {
     return this;
   }
@@ -2028,7 +2088,6 @@ bool BrowserApp::has_opengl_support() const
 bool BrowserApp::should_disable_gpu() const
 {
     if (!has_opengl_support()) return true;
-    if (motif_wayland_active_) return true; /* OSR wl_shm mode uses software paint; Phase 3 adds DMA-BUF */
     return ck_browser_env_should_disable_gpu(getenv("WLR_RENDERER"),
                                              getenv("DTWM_WAYLAND_RENDERER"),
                                              getenv("LIBGL_ALWAYS_SOFTWARE"),
@@ -2095,8 +2154,7 @@ int BrowserApp::run_cef_preflight(int argc, char *argv[], CefRefPtr<CefApp> cef_
     if (force_disable_gpu) {
         fprintf(stderr,
                 "[ck-browser] software rendering selected (%s), forcing --disable-gpu\n",
-                !has_opengl_support() ? "libGL missing" :
-                (motif_wayland_active_ ? "Wayland OSR wl_shm" : "software compositor/override"));
+                !has_opengl_support() ? "libGL missing" : "software compositor/override");
     } else {
         fprintf(stderr, "[ck-browser] OpenGL stack present, GPU acceleration enabled\n");
     }

@@ -75,12 +75,74 @@ static void test_blit_bgra_rect()
     assert(dst[idx2 + 0] == 0x11 && dst[idx2 + 3] == 0xFF);
 }
 
+static void test_dmabuf_helpers()
+{
+    assert(cef_color_type_to_drm_format(0) == kDrmFormatABGR8888);
+    assert(cef_color_type_to_drm_format(1) == kDrmFormatARGB8888);
+    assert(cef_color_type_to_drm_format(99) == 0);
+
+    uint32_t hi = 0, lo = 0;
+    split_drm_modifier(0x0100000000000002ULL, &hi, &lo);
+    assert(hi == 0x01000000u && lo == 0x00000002u);
+
+    DmabufFrame f;
+    f.width = 1920;
+    f.height = 1080;
+    f.drm_format = kDrmFormatARGB8888;
+    f.modifier = 0;
+    f.plane_count = 1;
+    f.planes[0] = {5, 1920u * 4u, 0, 1920u * 1080u * 4u};
+    assert(validate_dmabuf_frame(f));
+
+    /* Reject bad fd, stride, plane_count, offset, format */
+    DmabufFrame bad = f;
+    bad.planes[0].fd = -1;
+    assert(!validate_dmabuf_frame(bad));
+
+    bad = f;
+    bad.planes[0].stride = 0;
+    assert(!validate_dmabuf_frame(bad));
+
+    bad = f;
+    bad.plane_count = 0;
+    assert(!validate_dmabuf_frame(bad));
+
+    bad = f;
+    bad.plane_count = 5;
+    assert(!validate_dmabuf_frame(bad));
+
+    bad = f;
+    bad.planes[0].offset = 0x100000000ULL;
+    assert(!validate_dmabuf_frame(bad));
+
+    bad = f;
+    bad.drm_format = 0;
+    assert(!validate_dmabuf_frame(bad));
+
+    /* Multi-plane valid frame */
+    f.plane_count = 2;
+    f.planes[1] = {6, 1920u, 1024u, 1920u * 540u};
+    assert(validate_dmabuf_frame(f));
+
+    /* Dimension resolution with coded_size + visible_rect crop */
+    int rw = 0, rh = 0;
+    PixelRect src;
+    assert(resolve_dmabuf_dimensions(1280, 720, {0, 0, 1244, 680}, 800, 600, &rw, &rh, &src));
+    assert(rw == 1280 && rh == 720);
+    assert(src.x == 0 && src.y == 0 && src.width == 1244 && src.height == 680);
+
+    /* Fallback when coded_size and visible_rect are zero */
+    assert(resolve_dmabuf_dimensions(0, 0, {0, 0, 0, 0}, 1024, 768, &rw, &rh, &src));
+    assert(rw == 1024 && rh == 768 && src.width == 1024 && src.height == 768);
+}
+
 int main()
 {
     test_keysym_mapping();
     test_modifiers();
     test_physical_dim_and_clamp();
     test_blit_bgra_rect();
+    test_dmabuf_helpers();
     std::printf("ck_browser_wayland_input_test: all checks passed\n");
     return 0;
 }

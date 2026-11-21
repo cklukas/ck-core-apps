@@ -2043,6 +2043,15 @@ bool TabScheduler::create_cef_browser_for_tab(BrowserTab *tab)
         tab->wayland_surface->attach(tab->browser_area);
         tab->wayland_surface->set_visible(is_tab_selected(tab));
         window_info.SetAsWindowless(0);
+        const char *disable_dmabuf_env = getenv("CK_BROWSER_DISABLE_DMABUF");
+        const bool disable_dmabuf = (disable_dmabuf_env && disable_dmabuf_env[0] != '\0' &&
+                                     strcmp(disable_dmabuf_env, "0") != 0);
+        const bool use_dmabuf = !BrowserApp::instance().should_disable_gpu() &&
+                                tab->wayland_surface->has_dmabuf() &&
+                                !disable_dmabuf;
+        window_info.shared_texture_enabled = use_dmabuf ? 1 : 0;
+        fprintf(stderr, "[ck-browser] native Wayland OSR transport: %s\n",
+                use_dmabuf ? "dmabuf-zero-copy (zwp_linux_dmabuf_v1)" : "wl_shm (software paint)");
         if (!tab->wayland_input_attached) {
             XtAddEventHandler(tab->browser_area,
                               ButtonPressMask | ButtonReleaseMask | PointerMotionMask |

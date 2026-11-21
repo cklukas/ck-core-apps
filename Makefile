@@ -571,18 +571,24 @@ $(BIN_DIR)/ck-pkg-install: src/ck-pkg-install/ck-pkg-install.c src/ck-pkg-instal
 BROWSER_GEN_DIR := $(BUILD_DIR)/ck-browser-gen
 WAYLAND_PROTOCOLS_DIR := $(shell pkg-config --variable=pkgdatadir wayland-protocols 2>/dev/null)
 VIEWPORTER_XML := $(if $(WAYLAND_PROTOCOLS_DIR),$(wildcard $(WAYLAND_PROTOCOLS_DIR)/stable/viewporter/viewporter.xml),)
+DMABUF_XML := $(if $(WAYLAND_PROTOCOLS_DIR),$(wildcard $(WAYLAND_PROTOCOLS_DIR)/stable/linux-dmabuf/linux-dmabuf-v1.xml),)
 ifneq ($(WAYLAND_CLIENT_LIBS),)
   BROWSER_WL_FLAGS := -DCK_HAVE_WAYLAND_SUBSURFACE $(WAYLAND_CLIENT_CFLAGS)
   BROWSER_WL_LIBS := $(WAYLAND_CLIENT_LIBS) -Wl,--export-dynamic-symbol=ck_motif_prefer_x11
+  BROWSER_WL_HDRS :=
+  BROWSER_WL_SRCS :=
+  BROWSER_WL_OBJS :=
   ifneq ($(and $(WAYLAND_SCANNER),$(VIEWPORTER_XML)),)
     BROWSER_WL_FLAGS += -DCK_HAVE_WAYLAND_VIEWPORTER -I$(BROWSER_GEN_DIR)
-    BROWSER_WL_HDRS := $(BROWSER_GEN_DIR)/viewporter-client-protocol.h
-    BROWSER_WL_SRCS := $(BROWSER_GEN_DIR)/viewporter-protocol.c
-    BROWSER_WL_OBJS := $(BUILD_DIR)/ck-browser-viewporter-protocol.o
-  else
-    BROWSER_WL_HDRS :=
-    BROWSER_WL_SRCS :=
-    BROWSER_WL_OBJS :=
+    BROWSER_WL_HDRS += $(BROWSER_GEN_DIR)/viewporter-client-protocol.h
+    BROWSER_WL_SRCS += $(BROWSER_GEN_DIR)/viewporter-protocol.c
+    BROWSER_WL_OBJS += $(BUILD_DIR)/ck-browser-viewporter-protocol.o
+  endif
+  ifneq ($(and $(WAYLAND_SCANNER),$(DMABUF_XML)),)
+    BROWSER_WL_FLAGS += -DCK_HAVE_WAYLAND_DMABUF -I$(BROWSER_GEN_DIR)
+    BROWSER_WL_HDRS += $(BROWSER_GEN_DIR)/linux-dmabuf-v1-client-protocol.h
+    BROWSER_WL_SRCS += $(BROWSER_GEN_DIR)/linux-dmabuf-v1-protocol.c
+    BROWSER_WL_OBJS += $(BUILD_DIR)/ck-browser-linux-dmabuf-protocol.o
   endif
 else
   BROWSER_WL_FLAGS :=
@@ -602,6 +608,20 @@ $(BROWSER_GEN_DIR)/viewporter-protocol.c: $(VIEWPORTER_XML)
 	$(WAYLAND_SCANNER) private-code $< $@
 
 $(BUILD_DIR)/ck-browser-viewporter-protocol.o: $(BROWSER_GEN_DIR)/viewporter-protocol.c $(BROWSER_GEN_DIR)/viewporter-client-protocol.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(WAYLAND_CLIENT_CFLAGS) -I$(BROWSER_GEN_DIR) -c $< -o $@
+endif
+
+ifneq ($(DMABUF_XML),)
+$(BROWSER_GEN_DIR)/linux-dmabuf-v1-client-protocol.h: $(DMABUF_XML)
+	@mkdir -p $(BROWSER_GEN_DIR)
+	$(WAYLAND_SCANNER) client-header $< $@
+
+$(BROWSER_GEN_DIR)/linux-dmabuf-v1-protocol.c: $(DMABUF_XML)
+	@mkdir -p $(BROWSER_GEN_DIR)
+	$(WAYLAND_SCANNER) private-code $< $@
+
+$(BUILD_DIR)/ck-browser-linux-dmabuf-protocol.o: $(BROWSER_GEN_DIR)/linux-dmabuf-v1-protocol.c $(BROWSER_GEN_DIR)/linux-dmabuf-v1-client-protocol.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(WAYLAND_CLIENT_CFLAGS) -I$(BROWSER_GEN_DIR) -c $< -o $@
 endif

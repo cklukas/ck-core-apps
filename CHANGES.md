@@ -2,6 +2,23 @@
 
 ## 2026-11-21
 
+- Add **zero-copy DMA-BUF (`zwp_linux_dmabuf_v1`) GPU acceleration** to **`ck-browser`**
+  native Wayland OSR mode (`src/ck-browser/wayland_input.h`,
+  `src/ck-browser/wayland_input.cpp`, `src/ck-browser/wayland_surface.h`,
+  `src/ck-browser/wayland_surface.cpp`, `src/ck-browser/browser_app.cpp`,
+  `src/ck-browser/ck-browser.cpp`, `tests/ck_browser_wayland_input_test.cpp`,
+  `docs/companions/ck-browser.md`, `Makefile`):
+  - Probes and binds `zwp_linux_dmabuf_v1` (v2–v4) on `libXm`'s `wl_display`
+    using an isolated `wl_event_queue` under `XmWaylandLock()`.
+  - Enables CEF `shared_texture_enabled` + `CefRenderHandler::OnAcceleratedPaint`
+    on real GPU Wayland compositors (importing multi-plane DMA-BUF fds and DRM
+    modifiers via `zwp_linux_buffer_params_v1_create_immed` onto the main and
+    popup `wl_subsurface`s with zero CPU pixel copies), and falls back
+    automatically to `wl_shm` `OnPaint` on `pixman`/software compositors or
+    when `CK_BROWSER_DISABLE_DMABUF=1` is set.
+  - Adds unit tests for DRM fourcc mapping, 64-bit modifier splitting,
+    DMA-BUF frame/plane validation, and `coded_size` / `visible_rect` crop
+    resolution in `ck-browser-wayland-input-test`.
 - Add **native Wayland (`<Xm/Wayland.h>`) & smart GPU acceleration** to **`ck-browser`**
   (`src/ck-browser/x11_env.h`, `src/ck-browser/x11_env.c`,
   `src/ck-browser/wayland_input.h`, `src/ck-browser/wayland_input.cpp`,

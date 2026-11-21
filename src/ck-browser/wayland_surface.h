@@ -17,6 +17,7 @@ struct wl_subsurface;
 struct wl_buffer;
 struct wp_viewporter;
 struct wp_viewport;
+struct zwp_linux_dmabuf_v1;
 
 /*
  * Native Wayland wl_subsurface presenter for CEF Off-Screen Rendering (OSR)
@@ -45,6 +46,7 @@ public:
     void destroy();
 
     bool is_attached() const { return attached_; }
+    bool has_dmabuf() const { return dmabuf_ != nullptr; }
 
     /*
      * Re-query XmWaylandGetWidgetSurface() and update subsurface position,
@@ -76,6 +78,14 @@ public:
                       const std::vector<ck_browser_wayland::PixelRect> &dirty_rects);
     void present_popup(const void *buffer, int width, int height);
 
+    /*
+     * Zero-copy DMA-BUF presentation via zwp_linux_dmabuf_v1
+     * (CEF OnAcceleratedPaint). Flushes synchronously before returning so CEF
+     * can safely recycle the shared texture pool on callback return.
+     */
+    bool present_dmabuf_view(const ck_browser_wayland::DmabufFrame &frame);
+    bool present_dmabuf_popup(const ck_browser_wayland::DmabufFrame &frame);
+
 private:
     struct ShmSlot {
         struct wl_buffer *buffer = nullptr;
@@ -86,11 +96,27 @@ private:
         bool busy = false;
     };
 
+    struct LiveDmabuf {
+        WaylandBrowserSurface *owner = nullptr;
+        struct wl_buffer *buffer = nullptr;
+    };
+
     bool ensure_slot(ShmSlot &slot, int width, int height);
     void destroy_slot(ShmSlot &slot);
     void commit_current_frame();
+    void probe_dmabuf_locked();
+    bool ensure_popup_surface_locked();
+    void hide_popup_surface_locked();
+    void destroy_popup_surface_locked();
+    void destroy_all_dmabuf_buffers_locked();
+    bool present_dmabuf_on_surface(struct wl_surface *surf,
+                                   struct wp_viewport *vp,
+                                   int dst_w,
+                                   int dst_h,
+                                   const ck_browser_wayland::DmabufFrame &frame);
 
     static void handle_buffer_release(void *data, struct wl_buffer *wl_buffer);
+    static void handle_dmabuf_release(void *data, struct wl_buffer *wl_buffer);
 
     Widget widget_ = nullptr;
     Display *x_display_ = nullptr;
@@ -102,11 +128,18 @@ private:
     struct wl_subcompositor *wl_subcompositor_ = nullptr;
     struct wl_shm *wl_shm_ = nullptr;
     struct wp_viewporter *wp_viewporter_ = nullptr;
+    struct zwp_linux_dmabuf_v1 *dmabuf_ = nullptr;
 
     struct wl_surface *parent_surf_ = nullptr;
     struct wl_surface *wl_surf_ = nullptr;
     struct wl_subsurface *wl_subsurf_ = nullptr;
     struct wp_viewport *wp_viewport_ = nullptr;
+
+    struct wl_surface *popup_wl_surf_ = nullptr;
+    struct wl_subsurface *popup_wl_subsurf_ = nullptr;
+    struct wp_viewport *popup_wp_viewport_ = nullptr;
+
+    std::vector<LiveDmabuf *> live_dmabuf_buffers_;
 
     int pos_x_ = 0;
     int pos_y_ = 0;

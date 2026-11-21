@@ -209,4 +209,66 @@ void blit_bgra_rect(uint8_t *dst,
     }
 }
 
+uint32_t cef_color_type_to_drm_format(int cef_color_type)
+{
+    /* Matches cef_color_type_t: 0 = CEF_COLOR_TYPE_RGBA_8888, 1 = CEF_COLOR_TYPE_BGRA_8888 */
+    if (cef_color_type == 0) return kDrmFormatABGR8888;
+    if (cef_color_type == 1) return kDrmFormatARGB8888;
+    return 0;
+}
+
+void split_drm_modifier(uint64_t modifier, uint32_t *hi_out, uint32_t *lo_out)
+{
+    if (hi_out) *hi_out = static_cast<uint32_t>(modifier >> 32);
+    if (lo_out) *lo_out = static_cast<uint32_t>(modifier & 0xffffffffu);
+}
+
+bool validate_dmabuf_frame(const DmabufFrame &frame)
+{
+    if (frame.width <= 0 || frame.height <= 0) return false;
+    if (frame.drm_format == 0) return false;
+    if (frame.plane_count <= 0 || frame.plane_count > kMaxDmabufPlanes) return false;
+    for (int i = 0; i < frame.plane_count; ++i) {
+        if (frame.planes[i].fd < 0) return false;
+        if (frame.planes[i].stride == 0) return false;
+        if (frame.planes[i].offset > 0xffffffffULL) return false;
+    }
+    return true;
+}
+
+bool resolve_dmabuf_dimensions(int coded_w,
+                               int coded_h,
+                               const PixelRect &visible_rect,
+                               int fallback_w,
+                               int fallback_h,
+                               int *out_w,
+                               int *out_h,
+                               PixelRect *out_src_rect)
+{
+    int w = coded_w;
+    int h = coded_h;
+    if (w <= 0 || h <= 0) {
+        w = visible_rect.width;
+        h = visible_rect.height;
+    }
+    if (w <= 0 || h <= 0) {
+        w = fallback_w;
+        h = fallback_h;
+    }
+    if (w <= 0 || h <= 0) return false;
+
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    if (out_src_rect) {
+        PixelRect clamped;
+        if (visible_rect.width > 0 && visible_rect.height > 0 &&
+            clamp_rect(visible_rect, w, h, &clamped)) {
+            *out_src_rect = clamped;
+        } else {
+            *out_src_rect = {0, 0, w, h};
+        }
+    }
+    return true;
+}
+
 }  // namespace ck_browser_wayland

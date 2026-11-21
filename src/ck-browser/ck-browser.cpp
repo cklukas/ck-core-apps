@@ -168,6 +168,7 @@ static XtAppContext g_app = NULL;
 static Widget g_toplevel = NULL;
 static Widget g_tab_stack = NULL;
 static Widget g_tab_box = NULL;
+static XmRenderTable g_unicode_render_table = NULL;
 static Widget g_about_shell = NULL;
 static Widget g_url_field = NULL;
 static Widget g_home_button = NULL;
@@ -1161,8 +1162,8 @@ void update_tab_label(BrowserTab *tab, const char *text)
     if (max_label_width < 80) max_label_width = 80;
     if (max_label_width > available_width - 40) max_label_width = available_width - 40;
 
-    XmFontList fontlist = NULL;
-    if (tabbox) {
+    XmFontList fontlist = g_unicode_render_table;
+    if (!fontlist && tabbox) {
         XtVaGetValues(tabbox, XmNfontList, &fontlist, NULL);
     }
     if (!fontlist && g_tab_stack) {
@@ -6090,6 +6091,21 @@ void on_open_preferences_menu(Widget w, XtPointer client_data, XtPointer call_da
     ck_browser_show_preferences_dialog(g_toplevel, cbs);
 }
 
+static XmRenderTable create_unicode_xft_render_table(Widget w)
+{
+    if (!w) return NULL;
+    Arg args[4];
+    int n = 0;
+    XtSetArg(args[n], XmNfontType, XmFONT_IS_XFT); n++;
+    XtSetArg(args[n], XmNfontName, const_cast<char *>("sans-serif")); n++;
+    XtSetArg(args[n], XmNfontSize, 10); n++;
+    XmRendition rend = XmRenditionCreate(w, const_cast<char *>(XmFONTLIST_DEFAULT_TAG), args, n);
+    if (!rend) return NULL;
+    XmRenderTable rt = XmRenderTableAddRenditions(NULL, &rend, 1, XmMERGE_NEW);
+    XmRenditionFree(rend);
+    return rt;
+}
+
 int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &preflight)
 {
     g_homepage_url = preflight.homepage_url;
@@ -6106,6 +6122,7 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
     bool has_startup_url = preflight.has_startup_url;
     std::string startup_url = preflight.startup_url;
 
+    XtSetLanguageProc(NULL, NULL, NULL);
     XtAppContext app;
     Widget toplevel = XtVaAppInitialize(&app, "CkBrowser", NULL, 0,
                                         &argc, argv, NULL, NULL);
@@ -6187,6 +6204,7 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
     g_empty_quick_links_row = empty_handles.quick_links_row;
 
     Widget tab_stack = XmCreateTabStack(main_form, xm_name("browserTabStack"), NULL, 0);
+    g_unicode_render_table = create_unicode_xft_render_table(toplevel);
     XtVaSetValues(tab_stack,
                   XmNtabMode, XmTABS_SCROLLED,
                   XmNtabArrowPlacement, XmTAB_ARROWS_ON_RIGHT,
@@ -6205,6 +6223,13 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
                   XmNmarginWidth, 0,
                   XmNmarginHeight, 0,
                   NULL);
+    if (g_unicode_render_table) {
+        XtVaSetValues(tab_stack, XmNfontList, g_unicode_render_table, NULL);
+        Widget tb = find_tab_stack_tabbox(tab_stack);
+        if (tb) {
+            XtVaSetValues(tb, XmNfontList, g_unicode_render_table, NULL);
+        }
+    }
     XtManageChild(tab_stack);
     g_tab_stack = tab_stack;
     TabManager::instance().setTabStack(tab_stack);

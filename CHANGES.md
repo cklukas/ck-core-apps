@@ -2,6 +2,11 @@
 
 ## 2026-11-21
 
+- Fix UTF-8 / non-Latin tab titles (e.g. Cyrillic, CJK, em-dash) in **`ck-browser`**
+  (`src/ck-browser/ck-browser.cpp`) by calling `XtSetLanguageProc(NULL, NULL, NULL)`
+  before `XtVaAppInitialize` and applying an `XmFONT_IS_XFT` Unicode render table
+  to `XmTabStack` / `XmTabBox` so non-Latin-1 page titles render cleanly instead
+  of falling back to missing-charset core X11 `iso8859-1` glyphs.
 - Add **zero-copy DMA-BUF (`zwp_linux_dmabuf_v1`) GPU acceleration** to **`ck-browser`**
   native Wayland OSR mode (`src/ck-browser/wayland_input.h`,
   `src/ck-browser/wayland_input.cpp`, `src/ck-browser/wayland_surface.h`,

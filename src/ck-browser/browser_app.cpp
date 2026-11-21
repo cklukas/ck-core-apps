@@ -1,11 +1,16 @@
 #include "browser_app.h"
 #include "browser_dialogs.h"
 #include "browser_tab.h"
+#include "content_blocker.h"
 #include "error_pages.h"
 #include "history_ui.h"
 #include "browser_ui_bridge.h"
 #include "tab_manager.h"
 #include "x11_env.h"
+
+extern "C" {
+#include "../shared/config_utils.h"
+}
 
 #include <cstdio>
 #include <dirent.h>
@@ -41,6 +46,7 @@
 #include <include/cef_values.h>
 #include <include/cef_request.h>
 #include <include/cef_request_handler.h>
+#include <include/cef_resource_request_handler.h>
 #include <include/cef_command_line.h>
 #include <include/internal/cef_string.h>
 #include <include/wrapper/cef_helpers.h>
@@ -103,6 +109,8 @@ int BrowserApp::run_main(int argc, char *argv[])
     if (preflight_exit >= 0) {
         return preflight_exit;
     }
+    private_mode_ = preflight.private_mode;
+    reload_privacy_settings();
 
     const BrowserPaths &paths = preflight.cef_paths;
     fprintf(stderr,
@@ -212,6 +220,7 @@ void BrowserApp::spawn_new_browser_window(const std::string &url)
         std::string cache_arg = std::string("--ck-cache-suffix=") + std::to_string((long)getpid());
         execl(subprocess_path_.c_str(),
               subprocess_path_.c_str(),
+              "--ck-new-window",
               arg.c_str(),
               cache_arg.c_str(),
               (char *)NULL);
@@ -219,6 +228,36 @@ void BrowserApp::spawn_new_browser_window(const std::string &url)
         _exit(127);
     }
     fprintf(stderr, "[ck-browser] spawn_new_browser_window pid=%ld\n", (long)pid);
+}
+
+void BrowserApp::spawn_new_private_window(const std::string &url)
+{
+    if (subprocess_path_.empty()) return;
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        std::string arg = std::string("--ck-open-url=") + (url.empty() ? "https://www.wikipedia.org" : url);
+        std::string cache_arg = std::string("--ck-cache-suffix=priv-") + std::to_string((long)getpid());
+        execl(subprocess_path_.c_str(),
+              subprocess_path_.c_str(),
+              "--ck-private",
+              "--ck-new-window",
+              arg.c_str(),
+              cache_arg.c_str(),
+              (char *)NULL);
+        _exit(127);
+    }
+}
+
+void BrowserApp::reload_privacy_settings()
+{
+    bool blocker_on = config_read_int_map("ck-browser.conf", "content_blocker_enabled", 0) != 0;
+    ck_browser_content_blocker().setEnabled(blocker_on);
+    ck_browser_content_blocker().loadUserRules();
+    popup_blocker_enabled_ = config_read_int_map("ck-browser.conf", "popup_blocker_enabled", 1) != 0;
+    char *ua = config_read_string("ck-browser.conf", "custom_user_agent", "");
+    custom_user_agent_ = ua ? ua : "";
+    if (ua) free(ua);
 }
 
 void BrowserApp::set_new_tab_request_handler(NewTabRequestCallback handler)
@@ -270,7 +309,11 @@ void BrowserApp::handle_tab_address_change(BrowserTab *tab, const std::string &u
     if (!tab) return;
     tab->current_url = url;
     tab->reader_mode = false;
-    ck_browser_record_history_visit(url, tab->title_full);
+    tab->blocked_requests_count = 0;
+    tab->blocked_popups.clear();
+    if (!private_mode_) {
+        ck_browser_record_history_visit(url, tab->title_full);
+    }
     TabManager::instance().applySavedZoomForTab(tab);
     update_tab_security_status(tab);
     BrowserTab *current = get_current_tab();
@@ -306,7 +349,7 @@ void BrowserApp::handle_tab_title_change(BrowserTab *tab, const std::string &tit
     }
     update_tab_label(tab, new_title.c_str());
     update_all_tab_labels("title change");
-    if (!tab->current_url.empty()) {
+    if (!private_mode_ && !tab->current_url.empty()) {
         ck_browser_record_history_visit(tab->current_url, new_title);
     }
 }
@@ -390,6 +433,7 @@ class BrowserClient : public CefClient,
                       public CefLoadHandler,
                       public CefPermissionHandler,
                       public CefRequestHandler,
+                      public CefResourceRequestHandler,
                       public CefContextMenuHandler {
  public:
   explicit BrowserClient(BrowserTab *tab) : tab_(tab) {}
@@ -641,6 +685,56 @@ class BrowserClient : public CefClient,
     return ck_browser_handle_certificate_error((int)cert_error, request_url.ToString(), callback);
   }
 
+  CefRefPtr<CefResourceRequestHandler> GetResourceRequestHandler(
+      CefRefPtr<CefBrowser> browser,
+      CefRefPtr<CefFrame> frame,
+      CefRefPtr<CefRequest> request,
+      bool is_navigation,
+      bool is_download,
+      const CefString &request_initiator,
+      bool &disable_default_handling) override {
+    (void)browser;
+    (void)frame;
+    (void)request;
+    (void)is_navigation;
+    (void)is_download;
+    (void)request_initiator;
+    (void)disable_default_handling;
+    if (ck_browser_content_blocker().isEnabled() || !BrowserApp::instance().custom_user_agent().empty()) {
+      return this;
+    }
+    return nullptr;
+  }
+
+  CefResourceRequestHandler::ReturnValue OnBeforeResourceLoad(
+      CefRefPtr<CefBrowser> browser,
+      CefRefPtr<CefFrame> frame,
+      CefRefPtr<CefRequest> request,
+      CefRefPtr<CefCallback> callback) override {
+    (void)browser;
+    (void)callback;
+    if (!request) return RV_CONTINUE;
+    const std::string &ua = BrowserApp::instance().custom_user_agent();
+    if (!ua.empty()) {
+      CefRequest::HeaderMap headers;
+      request->GetHeaderMap(headers);
+      headers.erase("User-Agent");
+      headers.insert(std::make_pair("User-Agent", ua));
+      request->SetHeaderMap(headers);
+    }
+    if (ck_browser_content_blocker().isEnabled()) {
+      bool is_nav = (request->GetResourceType() == RT_MAIN_FRAME);
+      std::string page_url = (frame && frame->IsValid()) ? frame->GetURL().ToString() : "";
+      if (ck_browser_content_blocker().shouldBlock(request->GetURL().ToString(), page_url, is_nav)) {
+        if (tab_) {
+          tab_->blocked_requests_count++;
+        }
+        return RV_CANCEL;
+      }
+    }
+    return RV_CONTINUE;
+  }
+
   bool OnOpenURLFromTab(CefRefPtr<CefBrowser> browser,
                         CefRefPtr<CefFrame> frame,
                         const CefString& target_url,
@@ -723,6 +817,16 @@ class BrowserClient : public CefClient,
     (void)no_javascript_access;
 
     std::string url = target_url.ToString();
+    if (!user_gesture && BrowserApp::instance().popup_blocker_enabled() &&
+        !url.empty() && !BrowserApp::instance().is_devtools_url(url)) {
+      if (tab_) {
+        tab_->blocked_popups.push_back(url);
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Blocked %zu popup(s) — use View -> Allow Blocked Popups", tab_->blocked_popups.size());
+        set_status_label_text(msg);
+      }
+      return true;
+    }
     std::string frame_name = target_frame_name.ToString();
     fprintf(stderr,
             "[ck-browser] OnBeforePopup tab=%s (%p) popup_id=%d disposition=%d(%s) user_gesture=%d frame_name=%s url=%s\n",
@@ -1119,6 +1223,19 @@ class CkCefApp : public CefApp, public CefRenderProcessHandler {
       }
       if (!command_line->HasSwitch("use-mock-keychain")) {
         command_line->AppendSwitch("use-mock-keychain");
+      }
+      char *pmode = config_read_string("ck-browser.conf", "proxy_mode", "system");
+      if (pmode) {
+        if (strcmp(pmode, "direct") == 0) {
+          command_line->AppendSwitch("no-proxy-server");
+        } else if (strcmp(pmode, "manual") == 0) {
+          char *pserver = config_read_string("ck-browser.conf", "proxy_server", "");
+          if (pserver && pserver[0] != '\0') {
+            command_line->AppendSwitchWithValue("proxy-server", pserver);
+          }
+          if (pserver) free(pserver);
+        }
+        free(pmode);
       }
     }
     bool under_wayland = BrowserApp::instance().running_under_wayland();
@@ -1734,6 +1851,9 @@ void BrowserApp::build_cef_argv(int argc, char *argv[], std::vector<char *> *out
             continue;
         }
 
+        if (strcmp(arg, "--ck-private") == 0 || strcmp(arg, "--ck-new-window") == 0) {
+            continue;
+        }
         const char *cache_prefix = "--ck-cache-suffix=";
         if (strncmp(arg, cache_prefix, strlen(cache_prefix)) == 0) {
             continue;
@@ -1851,6 +1971,17 @@ int BrowserApp::run_cef_preflight(int argc, char *argv[], CefRefPtr<CefApp> cef_
 
     state->has_startup_url = parse_startup_url_arg(argc, argv, &state->startup_url);
     parse_cache_suffix_arg(argc, argv, &state->cache_suffix);
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] && strcmp(argv[i], "--ck-private") == 0) {
+            state->private_mode = true;
+        }
+        if (argv[i] && strcmp(argv[i], "--ck-new-window") == 0) {
+            state->force_new_window = true;
+        }
+    }
+    if (state->private_mode && state->cache_suffix.empty()) {
+        state->cache_suffix = std::string("priv-") + std::to_string((long)getpid());
+    }
     if (state->cache_suffix.empty() && state->has_startup_url) {
         state->cache_suffix = std::to_string((long)getpid());
     }
@@ -1866,6 +1997,9 @@ bool BrowserApp::initialize_cef(const BrowserPreflightState &preflight,
     settings.no_sandbox = 1;
     settings.external_message_pump = 1;
     settings.command_line_args_disabled = 1;
+    if (preflight.private_mode) {
+        settings.persist_session_cookies = 0;
+    }
     settings.log_severity = LOGSEVERITY_VERBOSE;
     char log_path[PATH_MAX] = {0};
     char cwd_build[PATH_MAX] = {0};

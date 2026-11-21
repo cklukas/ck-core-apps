@@ -25,6 +25,8 @@ struct BrowserPreflightState {
     std::string homepage_url;
     BrowserPaths cef_paths;
     bool force_disable_gpu = false;
+    bool private_mode = false;
+    bool force_new_window = false;
     SessionData *session_data = nullptr;
     bool has_startup_url = false;
     std::string startup_url;
@@ -61,6 +63,10 @@ public:
     void build_cef_argv(int argc, char *argv[], std::vector<char *> *out_argv) const;
     bool has_opengl_support() const;
     bool running_under_wayland() const { return running_under_wayland_; }
+    bool is_private_mode() const { return private_mode_; }
+    bool popup_blocker_enabled() const { return popup_blocker_enabled_; }
+    const std::string &custom_user_agent() const { return custom_user_agent_; }
+    void reload_privacy_settings();
     void apply_gpu_switches(bool disable_gpu) const;
     SessionData *prepare_session(int &argc, char **argv) const;
     std::string build_cache_path(const std::string &suffix) const;
@@ -73,6 +79,7 @@ public:
     void request_theme_color_for_tab(BrowserTab *tab);
     void show_devtools_for_tab(BrowserTab *tab, int inspect_x, int inspect_y);
     void spawn_new_browser_window(const std::string &url);
+    void spawn_new_private_window(const std::string &url);
     void set_subprocess_path(const std::string &path);
     void handle_tab_load_start(BrowserTab *tab, const std::string &url);
     void handle_tab_address_change(BrowserTab *tab, const std::string &url);
@@ -95,6 +102,9 @@ private:
     bool is_devtools_url(const std::string &url) const;
     std::string subprocess_path_;
     bool running_under_wayland_ = false;
+    bool private_mode_ = false;
+    bool popup_blocker_enabled_ = true;
+    std::string custom_user_agent_;
     NewTabRequestCallback new_tab_request_callback_;
     TabEventCallback load_finished_callback_;
 };

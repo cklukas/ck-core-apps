@@ -19,6 +19,8 @@
 #include "../shared/toolbar_icons.h"
 
 extern void on_new_window(Widget, XtPointer, XtPointer);
+extern void on_new_private_window(Widget, XtPointer, XtPointer);
+extern void on_allow_blocked_popups(Widget, XtPointer, XtPointer);
 extern void on_new_tab(Widget, XtPointer, XtPointer);
 extern void on_reopen_closed_tab(Widget, XtPointer, XtPointer);
 extern void on_close_tab(Widget, XtPointer, XtPointer);
@@ -259,6 +261,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     /* File menu */
     Widget file_menu = create_cascade_menu(menu_bar, "File", "fileMenu", 'F');
     Widget file_new_window = create_menu_item(file_menu, "fileNewWindow", "New Window");
+    Widget file_new_private = create_menu_item(file_menu, "fileNewPrivate", "New Private Window");
     Widget file_new_tab = create_menu_item(file_menu, "fileNewTab", "New Tab");
     Widget file_reopen_tab = create_menu_item(file_menu, "fileReopenTab", "Reopen Closed Tab");
     Widget file_close_tab = create_menu_item(file_menu, "fileCloseTab", "Close Tab");
@@ -312,6 +315,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     Widget view_reader = create_menu_item(view_menu, "viewReaderMode", "Reader Mode");
     Widget view_source = create_menu_item(view_menu, "viewPageSource", "View Page Source");
     Widget view_devtools = create_menu_item(view_menu, "viewDevTools", "Developer Tools");
+    Widget view_allow_popups = create_menu_item(view_menu, "viewAllowPopups", "Allow Blocked Popups");
 
     /* Help menu */
     Widget help_menu = XmCreatePulldownMenu(menu_bar, xm_name("helpMenu"), NULL, 0);
@@ -332,6 +336,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
 
     /* Accelerators */
     set_menu_accelerator(file_new_window, "Ctrl<Key>N", "Ctrl+N");
+    set_menu_accelerator(file_new_private, "Ctrl Shift<Key>N", "Ctrl+Shift+N");
     set_menu_accelerator(file_new_tab, "Ctrl<Key>T", "Ctrl+T");
     set_menu_accelerator(file_reopen_tab, "Ctrl Shift<Key>T", "Ctrl+Shift+T");
     set_menu_accelerator(file_close_tab, "Ctrl<Key>W", "Ctrl+W");
@@ -389,6 +394,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
 
     /* Callbacks */
     XtAddCallback(file_new_window, XmNactivateCallback, on_new_window, NULL);
+    XtAddCallback(file_new_private, XmNactivateCallback, on_new_private_window, NULL);
     XtAddCallback(file_new_tab, XmNactivateCallback, on_new_tab, NULL);
     XtAddCallback(file_reopen_tab, XmNactivateCallback, on_reopen_closed_tab, NULL);
     XtAddCallback(file_close_tab, XmNactivateCallback, on_close_tab, NULL);
@@ -426,6 +432,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     XtAddCallback(view_reader, XmNactivateCallback, on_toggle_reader_mode, NULL);
     XtAddCallback(view_source, XmNactivateCallback, on_view_page_source, NULL);
     XtAddCallback(view_devtools, XmNactivateCallback, on_view_devtools, NULL);
+    XtAddCallback(view_allow_popups, XmNactivateCallback, on_allow_blocked_popups, NULL);
 
     XtAddCallback(help_view, XmNactivateCallback, on_help_view, NULL);
     XtAddCallback(help_about, XmNactivateCallback, on_help_about, NULL);

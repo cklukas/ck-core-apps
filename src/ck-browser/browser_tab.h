@@ -59,6 +59,8 @@ struct BrowserTab {
     bool muted = false;
     bool pinned = false;
     bool reader_mode = false;
+    int blocked_requests_count = 0;
+    std::vector<std::string> blocked_popups;
     std::string current_host;
     ~BrowserTab();
 };

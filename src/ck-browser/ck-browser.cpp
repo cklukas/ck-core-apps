@@ -2735,6 +2735,32 @@ void on_new_window(Widget w, XtPointer client_data, XtPointer call_data)
     BrowserApp::instance().spawn_new_browser_window(url);
 }
 
+void on_new_private_window(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    const char *url = g_homepage_url.empty() ? kInitialBrowserUrl : g_homepage_url.c_str();
+    BrowserApp::instance().spawn_new_private_window(url);
+}
+
+void on_allow_blocked_popups(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    BrowserTab *tab = get_selected_tab();
+    if (!tab || tab->blocked_popups.empty()) {
+        set_status_label_text("No blocked popups for this tab");
+        return;
+    }
+    std::vector<std::string> popups = std::move(tab->blocked_popups);
+    tab->blocked_popups.clear();
+    for (const std::string &u : popups) {
+        open_url_in_new_tab(u, true);
+    }
+}
+
 void on_close_tab(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w;
@@ -5590,6 +5616,10 @@ bool handle_browser_keyboard_shortcut(int vk, uint32_t modifiers)
             return true;
         }
         if (shift) {
+            if (vk == 'N') {
+                on_new_private_window(NULL, NULL, NULL);
+                return true;
+            }
             if (vk == 'T') {
                 on_reopen_closed_tab(NULL, NULL, NULL);
                 return true;
@@ -5737,8 +5767,8 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
     g_toplevel = toplevel;
     DtInitialize(XtDisplay(toplevel), toplevel, xm_name("CkBrowser"), xm_name("CkBrowser"));
     XtVaSetValues(toplevel,
-                  XmNtitle, "Internet Web Browser",
-                  XmNiconName, "Browser",
+                  XmNtitle, preflight.private_mode ? "Internet Web Browser [Private]" : "Internet Web Browser",
+                  XmNiconName, preflight.private_mode ? "Browser [Private]" : "Browser",
                   XmNwidth, 1280,
                   XmNheight, 900,
                   NULL);

@@ -2,6 +2,22 @@
 
 ## 2026-11-21
 
+- Add **Privacy, Speed & Power-User controls** to **`ck-browser`**
+  (`src/ck-browser/content_blocker.h`, `src/ck-browser/content_blocker.cpp`,
+  `src/ck-browser/browser_tab.h`, `src/ck-browser/browser_app.h`,
+  `src/ck-browser/browser_app.cpp`, `src/ck-browser/preferences_dialog.cpp`,
+  `src/ck-browser/ui_builder.cpp`, `src/ck-browser/ck-browser.cpp`,
+  `tests/ck_browser_blocker_test.cpp`, `Makefile`):
+  - Adds **File → New Private Window (`Ctrl+Shift+N` / `--ck-private`)** with
+    ephemeral cookies, disabled history logging, and `[Private]` window title.
+  - Adds an opt-in lightweight **Ad & Tracker Blocker** (default off, toggleable
+    in `Edit → Preferences... → Privacy`, supporting built-in rules plus
+    `$XDG_CONFIG_HOME/ck-core/ck-browser-blocklist.txt`) via
+    `CefResourceRequestHandler::OnBeforeResourceLoad`.
+  - Adds unsolicited **Popup Blocker** notifications (`View → Allow Blocked
+    Popups`), **Proxy** configuration (`System`, `Direct`, `Manual`), **Custom
+    User-Agent**, **Clear Per-Site Zoom Levels**, and unit test
+    `ck-browser-blocker-test`.
 - Add **everyday browsing ergonomics** to **`ck-browser`**
   (`src/ck-browser/zoom_store.h`, `src/ck-browser/zoom_store.cpp`,
   `src/ck-browser/error_pages.h`, `src/ck-browser/error_pages.cpp`,

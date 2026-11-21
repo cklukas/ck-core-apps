@@ -28,11 +28,14 @@ extern "C" {
 #include "../shared/config_utils.h"
 }
 
+#include "browser_app.h"
 #include "browser_dialogs.h"
 #include "browser_ui_bridge.h"
+#include "content_blocker.h"
 #include "download_utils.h"
 #include "history_manager.h"
 #include "history_ui.h"
+#include "zoom_store.h"
 
 namespace {
 
@@ -61,6 +64,15 @@ struct PrefsCtx {
     /* Downloads */
     Widget dl_dir_field = NULL;
     Widget dl_ask_toggle = NULL;
+
+    /* Privacy & Network */
+    Widget blocker_toggle = NULL;
+    Widget popup_toggle = NULL;
+    Widget proxy_system = NULL;
+    Widget proxy_direct = NULL;
+    Widget proxy_manual = NULL;
+    Widget proxy_server_field = NULL;
+    Widget ua_field = NULL;
 };
 
 Widget g_prefs_dialog = NULL;
@@ -130,6 +142,13 @@ static void on_prefs_clear_cookies(Widget w, XtPointer cd, XtPointer call)
     }
 }
 
+static void on_prefs_clear_zoom(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)cd; (void)call;
+    ck_browser_zoom_store().clearAll();
+    set_status_label_text("Per-site zoom levels cleared");
+}
+
 static void on_prefs_apply_and_close(Widget w, XtPointer cd, XtPointer call)
 {
     (void)w; (void)call;
@@ -191,6 +210,38 @@ static void on_prefs_apply_and_close(Widget w, XtPointer cd, XtPointer call)
         config_write_int_map("ck-browser.conf", "download_always_ask",
                              XmToggleButtonGetState(ctx->dl_ask_toggle) ? 1 : 0);
     }
+
+    /* Privacy & Network */
+    if (ctx->blocker_toggle) {
+        config_write_int_map("ck-browser.conf", "content_blocker_enabled",
+                             XmToggleButtonGetState(ctx->blocker_toggle) ? 1 : 0);
+    }
+    if (ctx->popup_toggle) {
+        config_write_int_map("ck-browser.conf", "popup_blocker_enabled",
+                             XmToggleButtonGetState(ctx->popup_toggle) ? 1 : 0);
+    }
+    if (ctx->proxy_direct && XmToggleButtonGetState(ctx->proxy_direct)) {
+        config_write_string("ck-browser.conf", "proxy_mode", "direct");
+    } else if (ctx->proxy_manual && XmToggleButtonGetState(ctx->proxy_manual)) {
+        config_write_string("ck-browser.conf", "proxy_mode", "manual");
+    } else {
+        config_write_string("ck-browser.conf", "proxy_mode", "system");
+    }
+    if (ctx->proxy_server_field) {
+        char *ps = XmTextFieldGetString(ctx->proxy_server_field);
+        if (ps) {
+            config_write_string("ck-browser.conf", "proxy_server", ps);
+            XtFree(ps);
+        }
+    }
+    if (ctx->ua_field) {
+        char *ua = XmTextFieldGetString(ctx->ua_field);
+        if (ua) {
+            config_write_string("ck-browser.conf", "custom_user_agent", ua);
+            XtFree(ua);
+        }
+    }
+    BrowserApp::instance().reload_privacy_settings();
 
     set_status_label_text("Preferences saved");
     if (ctx->dialog) XtDestroyWidget(ctx->dialog);
@@ -503,11 +554,36 @@ void ck_browser_show_preferences_dialog(Widget toplevel, const PreferencesCallba
 
     /* --- Tab 4: Privacy --- */
     Widget priv_page = make_page("prefsPrivacy", "Privacy");
+    bool blocker_on = config_read_int_map("ck-browser.conf", "content_blocker_enabled", 0) != 0;
+    bool popup_on = config_read_int_map("ck-browser.conf", "popup_blocker_enabled", 1) != 0;
+
+    XmString blk_xm = make_xm("Block ads & trackers (uses built-in + ck-browser-blocklist.txt)");
+    ctx->blocker_toggle = XtVaCreateManagedWidget("prefsBlockerToggle", xmToggleButtonWidgetClass, priv_page,
+                                                  XmNlabelString, blk_xm,
+                                                  XmNset, blocker_on ? True : False,
+                                                  XmNtopAttachment, XmATTACH_FORM,
+                                                  XmNleftAttachment, XmATTACH_FORM,
+                                                  NULL);
+    XmStringFree(blk_xm);
+
+    XmString pop_xm = make_xm("Block unsolicited popups");
+    ctx->popup_toggle = XtVaCreateManagedWidget("prefsPopupToggle", xmToggleButtonWidgetClass, priv_page,
+                                                XmNlabelString, pop_xm,
+                                                XmNset, popup_on ? True : False,
+                                                XmNtopAttachment, XmATTACH_WIDGET,
+                                                XmNtopWidget, ctx->blocker_toggle,
+                                                XmNtopOffset, 6,
+                                                XmNleftAttachment, XmATTACH_FORM,
+                                                NULL);
+    XmStringFree(pop_xm);
+
     Widget priv_col = XmCreateRowColumn(priv_page, const_cast<char *>("prefsPrivCol"), NULL, 0);
     XtVaSetValues(priv_col,
                   XmNorientation, XmVERTICAL,
-                  XmNspacing, 10,
-                  XmNtopAttachment, XmATTACH_FORM,
+                  XmNspacing, 8,
+                  XmNtopAttachment, XmATTACH_WIDGET,
+                  XmNtopWidget, ctx->popup_toggle,
+                  XmNtopOffset, 14,
                   XmNleftAttachment, XmATTACH_FORM,
                   NULL);
     XtManageChild(priv_col);
@@ -517,7 +593,7 @@ void ck_browser_show_preferences_dialog(Widget toplevel, const PreferencesCallba
         Widget b = XtVaCreateManagedWidget(name, xmPushButtonWidgetClass, priv_col,
                                            XmNlabelString, xm,
                                            XmNmarginWidth, 12,
-                                           XmNmarginHeight, 6,
+                                           XmNmarginHeight, 5,
                                            NULL);
         XmStringFree(xm);
         XtAddCallback(b, XmNactivateCallback, cb, NULL);
@@ -525,6 +601,80 @@ void ck_browser_show_preferences_dialog(Widget toplevel, const PreferencesCallba
     add_priv_btn("privClearHistory", "Clear Browsing History", on_prefs_clear_history);
     add_priv_btn("privClearPerms", "Clear Saved Site Permissions", on_prefs_clear_perms);
     add_priv_btn("privClearCookies", "Clear All Cookies", on_prefs_clear_cookies);
+    add_priv_btn("privClearZoom", "Clear Per-Site Zoom Levels", on_prefs_clear_zoom);
+
+    /* --- Tab 5: Network --- */
+    Widget net_page = make_page("prefsNetwork", "Network");
+    char *pmode_raw = config_read_string("ck-browser.conf", "proxy_mode", "system");
+    std::string pmode = pmode_raw ? pmode_raw : "system";
+    if (pmode_raw) free(pmode_raw);
+    char *pserv_raw = config_read_string("ck-browser.conf", "proxy_server", "");
+    std::string pserv = pserv_raw ? pserv_raw : "";
+    if (pserv_raw) free(pserv_raw);
+    char *ua_raw = config_read_string("ck-browser.conf", "custom_user_agent", "");
+    std::string ua_val = ua_raw ? ua_raw : "";
+    if (ua_raw) free(ua_raw);
+
+    XmString pm_xm = make_xm("Proxy mode (takes effect on next restart):");
+    Widget pm_lbl = XtVaCreateManagedWidget("prefsProxyLbl", xmLabelGadgetClass, net_page,
+                                            XmNlabelString, pm_xm,
+                                            XmNtopAttachment, XmATTACH_FORM,
+                                            XmNleftAttachment, XmATTACH_FORM,
+                                            NULL);
+    XmStringFree(pm_xm);
+
+    Widget proxy_radio = XmCreateRadioBox(net_page, const_cast<char *>("prefsProxyRadio"), NULL, 0);
+    XtVaSetValues(proxy_radio,
+                  XmNorientation, XmHORIZONTAL,
+                  XmNtopAttachment, XmATTACH_WIDGET,
+                  XmNtopWidget, pm_lbl,
+                  XmNtopOffset, 4,
+                  XmNleftAttachment, XmATTACH_FORM,
+                  NULL);
+    XtManageChild(proxy_radio);
+    ctx->proxy_system = add_radio(proxy_radio, "proxySys", "System", pmode == "system");
+    ctx->proxy_direct = add_radio(proxy_radio, "proxyDir", "Direct (No Proxy)", pmode == "direct");
+    ctx->proxy_manual = add_radio(proxy_radio, "proxyMan", "Manual", pmode == "manual");
+
+    XmString ps_xm = make_xm("Manual proxy server (e.g. http://127.0.0.1:8080 or socks5://127.0.0.1:1080):");
+    Widget ps_lbl = XtVaCreateManagedWidget("prefsProxyServLbl", xmLabelGadgetClass, net_page,
+                                            XmNlabelString, ps_xm,
+                                            XmNtopAttachment, XmATTACH_WIDGET,
+                                            XmNtopWidget, proxy_radio,
+                                            XmNtopOffset, 10,
+                                            XmNleftAttachment, XmATTACH_FORM,
+                                            NULL);
+    XmStringFree(ps_xm);
+
+    ctx->proxy_server_field = XtVaCreateManagedWidget("prefsProxyServField", xmTextFieldWidgetClass, net_page,
+                                                      XmNcolumns, 42,
+                                                      XmNvalue, pserv.c_str(),
+                                                      XmNtopAttachment, XmATTACH_WIDGET,
+                                                      XmNtopWidget, ps_lbl,
+                                                      XmNtopOffset, 4,
+                                                      XmNleftAttachment, XmATTACH_FORM,
+                                                      XmNrightAttachment, XmATTACH_FORM,
+                                                      NULL);
+
+    XmString ua_xm = make_xm("Custom User-Agent (leave blank for default):");
+    Widget ua_lbl = XtVaCreateManagedWidget("prefsUaLbl", xmLabelGadgetClass, net_page,
+                                            XmNlabelString, ua_xm,
+                                            XmNtopAttachment, XmATTACH_WIDGET,
+                                            XmNtopWidget, ctx->proxy_server_field,
+                                            XmNtopOffset, 14,
+                                            XmNleftAttachment, XmATTACH_FORM,
+                                            NULL);
+    XmStringFree(ua_xm);
+
+    ctx->ua_field = XtVaCreateManagedWidget("prefsUaField", xmTextFieldWidgetClass, net_page,
+                                            XmNcolumns, 42,
+                                            XmNvalue, ua_val.c_str(),
+                                            XmNtopAttachment, XmATTACH_WIDGET,
+                                            XmNtopWidget, ua_lbl,
+                                            XmNtopOffset, 4,
+                                            XmNleftAttachment, XmATTACH_FORM,
+                                            XmNrightAttachment, XmATTACH_FORM,
+                                            NULL);
 
     XtManageChild(form);
 }

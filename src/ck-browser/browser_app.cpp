@@ -2,6 +2,7 @@
 #include "browser_tab.h"
 #include "browser_ui_bridge.h"
 #include "tab_manager.h"
+#include "x11_env.h"
 
 #include <cstdio>
 #include <dirent.h>
@@ -90,6 +91,7 @@ int BrowserApp::run(int argc, char *argv[])
 
 int BrowserApp::run_main(int argc, char *argv[])
 {
+    running_under_wayland_ = ck_browser_prepare_x11_environment();
     CefRefPtr<CefApp> cef_app = ensure_cef_app();
     BrowserPreflightState preflight;
     int preflight_exit = run_cef_preflight(argc, argv, cef_app, &preflight);
@@ -904,11 +906,17 @@ class CkCefApp : public CefApp, public CefRenderProcessHandler {
         command_line->AppendSwitch("use-mock-keychain");
       }
     }
-    if (getenv("WAYLAND_DISPLAY") && !command_line->HasSwitch("ozone-platform")) {
-      command_line->AppendSwitchWithValue("ozone-platform", "x11");
+    bool under_wayland = BrowserApp::instance().running_under_wayland();
+    if (under_wayland) {
+      if (!command_line->HasSwitch("ozone-platform")) {
+        command_line->AppendSwitchWithValue("ozone-platform", "x11");
+      }
+      if (!command_line->HasSwitch("ozone-platform-hint")) {
+        command_line->AppendSwitchWithValue("ozone-platform-hint", "x11");
+      }
     }
     bool disable_gpu = !BrowserApp::instance().has_opengl_support() ||
-                       getenv("WAYLAND_DISPLAY") != nullptr ||
+                       under_wayland ||
                        getenv("CK_BROWSER_DISABLE_GPU") != nullptr;
     if (disable_gpu) {
       if (!command_line->HasSwitch("disable-gpu")) {
@@ -1428,6 +1436,10 @@ void BrowserApp::dump_cef_env_and_args(int argc, char *argv[]) const
         "LD_LIBRARY_PATH",
         "CEF_RESOURCE_PATH",
         "CEF_LOCALES_PATH",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_SESSION_TYPE",
+        "CK_BROWSER_XWAYLAND",
         NULL
     };
     fprintf(stderr, "[ck-browser] env:\n");
@@ -1519,7 +1531,7 @@ void BrowserApp::build_cef_argv(int argc, char *argv[], std::vector<char *> *out
         out_argv->push_back(argv[i]);
     }
     /* ck-browser embeds CEF inside an X11 Motif DrawingArea XID; force X11 Ozone under Wayland */
-    if (!has_ozone && getenv("WAYLAND_DISPLAY")) {
+    if (!has_ozone && running_under_wayland_) {
         out_argv->push_back(s_ozone_x11);
     }
     if (!is_subproc && !has_pw_store) {

@@ -1,5 +1,28 @@
 # Changes
 
+## 2026-11-21
+
+- Fix **`ck-browser`** immediately crashing with an X11 `BadWindow` (`0x1`) error
+  when launched from a Wayland CDE session (`XDG_SESSION_TYPE=wayland`, e.g.,
+  via Application Manager under `dtwm-wayland` + XWayland)
+  (`src/ck-browser/x11_env.h`, `src/ck-browser/x11_env.c`,
+  `src/ck-browser/browser_app.h`, `src/ck-browser/browser_app.cpp`,
+  `tests/ck_browser_env_test.c`, `Makefile`):
+  - Normalizes the process environment before `CefExecuteProcess()` and
+    `CefInitialize()` whenever `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE=wayland`, or
+    `CK_BROWSER_XWAYLAND=1` is present by setting `XDG_SESSION_TYPE=x11`,
+    `GDK_BACKEND=x11`, unsetting `WAYLAND_DISPLAY`, clearing Wayland-only
+    `GTK_IM_MODULE` / `QT_IM_MODULE` (and mapping `QT_QPA_PLATFORM=wayland` to
+    `xcb`), and exporting `CK_BROWSER_XWAYLAND=1`. This ensures Chromium/CEF
+    initializes the X11 Ozone backend (returning a valid X11 child window XID
+    for Motif embedding) and prevents GTK's Wayland IM module from segfaulting
+    in `gdk_wayland_display_get_wl_display()` when a page focuses a text input.
+  - Preserves XWayland GPU fallback (`--disable-gpu`,
+    `--disable-gpu-compositing`) and explicit `--ozone-platform=x11` /
+    `--ozone-platform-hint=x11` switches across both the initial process and
+    child browser windows, and adds unit test coverage in
+    `tests/ck_browser_env_test.c`.
+
 ## 2026-11-20
 
 - Upgrade the 3 remaining Mutopia **CC-BY-SA 3.0** Bach & Mozart tracks to

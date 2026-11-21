@@ -60,6 +60,7 @@ public:
     bool parse_cache_suffix_arg(int argc, char *argv[], std::string *out_suffix) const;
     void build_cef_argv(int argc, char *argv[], std::vector<char *> *out_argv) const;
     bool has_opengl_support() const;
+    bool running_under_wayland() const { return running_under_wayland_; }
     void apply_gpu_switches(bool disable_gpu) const;
     SessionData *prepare_session(int &argc, char **argv) const;
     std::string build_cache_path(const std::string &suffix) const;
@@ -91,6 +92,7 @@ private:
                                       bool allow_existing_tab) const;
     bool is_devtools_url(const std::string &url) const;
     std::string subprocess_path_;
+    bool running_under_wayland_ = false;
     NewTabRequestCallback new_tab_request_callback_;
     TabEventCallback load_finished_callback_;
 };

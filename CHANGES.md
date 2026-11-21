@@ -2,6 +2,23 @@
 
 ## 2026-11-21
 
+- Add **Browsing History Manager (`Ctrl+H`)**, **first-use search engine
+  prompt**, **omnibox autocomplete**, and **Back/Forward history menus** to
+  **`ck-browser`** (`src/ck-browser/history_manager.h`,
+  `src/ck-browser/history_manager.cpp`, `src/ck-browser/history_ui.h`,
+  `src/ck-browser/history_ui.cpp`, `src/ck-browser/ui_builder.cpp`,
+  `src/ck-browser/browser_app.cpp`, `src/ck-browser/ck-browser.cpp`,
+  `tests/ck_browser_history_test.cpp`, `Makefile`):
+  - Records visited URLs and titles in `ck-browser-history.tsv` (deduplicated,
+    capped at 5,000 entries) and exposes a searchable Motif History dialog with
+    Open, Open in New Tab, Delete, and Clear History.
+  - Classifies address bar input into URLs vs. search queries; on the first
+    non-URL search (`search_engine_mode=ask`), prompts the user to choose a
+    search engine (DuckDuckGo, Startpage, Wikipedia, Google, or custom `%s`
+    template) or disable auto-search for direct host/URL lookups.
+  - Adds a live bookmark + history autocomplete dropdown beneath the URL field
+    and right-click session history dropdowns on the Back and Forward buttons.
+  - Adds unit test `ck-browser-history-test` to `make check`.
 - Add **Downloads Manager** and **native Motif web dialogs** to **`ck-browser`**
   (`src/ck-browser/download_utils.h`, `src/ck-browser/download_utils.cpp`,
   `src/ck-browser/permission_store.h`, `src/ck-browser/permission_store.cpp`,

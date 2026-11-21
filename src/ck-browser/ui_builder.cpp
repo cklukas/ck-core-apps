@@ -52,6 +52,8 @@ extern void on_help_view(Widget, XtPointer, XtPointer);
 extern void on_help_about(Widget, XtPointer, XtPointer);
 extern void on_back(Widget, XtPointer, XtPointer);
 extern void on_forward(Widget, XtPointer, XtPointer);
+extern void on_back_button_press(Widget, XtPointer, XEvent *, Boolean *);
+extern void on_forward_button_press(Widget, XtPointer, XEvent *, Boolean *);
 extern void on_reload(Widget, XtPointer, XtPointer);
 extern void on_home(Widget, XtPointer, XtPointer);
 extern void on_home_button_press(Widget, XtPointer, XEvent *, Boolean *);
@@ -460,15 +462,17 @@ Widget createToolbar(Widget parent, Widget attach_top, const MenuHandles *menu_h
     Widget back_button = XtVaCreateManagedWidget("backButton", xmPushButtonWidgetClass, button_row,
                                                   XmNlabelString, back_label, NULL);
     XmStringFree(back_label);
-    (void)ck_toolbar_apply_icon(back_button, "go-previous", "Back (Alt+Left)", 24);
+    (void)ck_toolbar_apply_icon(back_button, "go-previous", "Back (Alt+Left, Right-click for history)", 24);
     XtAddCallback(back_button, XmNactivateCallback, on_back, NULL);
+    XtAddEventHandler(back_button, ButtonPressMask, False, on_back_button_press, NULL);
 
     XmString forward_label = make_string("Forward");
     Widget forward_button = XtVaCreateManagedWidget("forwardButton", xmPushButtonWidgetClass, button_row,
                                                     XmNlabelString, forward_label, NULL);
     XmStringFree(forward_label);
-    (void)ck_toolbar_apply_icon(forward_button, "go-next", "Forward (Alt+Right)", 24);
+    (void)ck_toolbar_apply_icon(forward_button, "go-next", "Forward (Alt+Right, Right-click for history)", 24);
     XtAddCallback(forward_button, XmNactivateCallback, on_forward, NULL);
+    XtAddEventHandler(forward_button, ButtonPressMask, False, on_forward_button_press, NULL);
 
     Widget nav_back_widget = NULL;
     Widget nav_forward_widget = NULL;

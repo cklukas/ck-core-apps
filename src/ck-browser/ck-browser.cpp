@@ -54,6 +54,7 @@
 
 #include "browser_app.h"
 #include "browser_dialogs.h"
+#include "history_ui.h"
 
 extern "C" {
 #include "../shared/about_dialog.h"
@@ -1633,31 +1634,58 @@ void on_url_activate(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)client_data;
     (void)call_data;
+    ck_browser_hide_url_autocomplete();
     char *value = XmTextFieldGetString(w);
     if (!value) return;
-    std::string typed = value ? value : "";
-    std::string normalized = normalize_url(value);
+    std::string typed = value;
     XtFree(value);
-    if (normalized.empty()) {
-        show_invalid_url_dialog(typed.c_str());
-        set_status_label_text("Invalid URL");
-        return;
-    }
-    if (normalized.find("://") != std::string::npos) {
-        std::string host = extract_host_from_url(normalized);
-        if (host.empty() || !is_url_parseable(normalized)) {
+    size_t first = typed.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return;
+    size_t last = typed.find_last_not_of(" \t\r\n");
+    typed = typed.substr(first, last - first + 1);
+
+    ck_browser_resolve_or_prompt_omnibox(g_toplevel, typed, [typed](const std::string &resolved) {
+        if (resolved.empty()) {
             show_invalid_url_dialog(typed.c_str());
             set_status_label_text("Invalid URL");
             return;
         }
+        BrowserTab *active = get_selected_tab();
+        if (!active) {
+            open_url_in_new_tab(resolved, true);
+            return;
+        }
+        set_current_tab(active);
+        load_url_for_tab(active, resolved);
+    });
+}
+
+void on_back_button_press(Widget w, XtPointer client_data, XEvent *event, Boolean *continue_to_dispatch)
+{
+    (void)client_data;
+    if (!event || event->type != ButtonPress) return;
+    XButtonEvent *bev = &event->xbutton;
+    if (bev->button == Button3) {
+        BrowserTab *tab = get_selected_tab();
+        if (tab) {
+            ck_browser_show_nav_history_menu(w, bev, tab, false);
+            if (continue_to_dispatch) *continue_to_dispatch = False;
+        }
     }
-    BrowserTab *active = get_selected_tab();
-    if (!active) {
-        open_url_in_new_tab(normalized, true);
-        return;
+}
+
+void on_forward_button_press(Widget w, XtPointer client_data, XEvent *event, Boolean *continue_to_dispatch)
+{
+    (void)client_data;
+    if (!event || event->type != ButtonPress) return;
+    XButtonEvent *bev = &event->xbutton;
+    if (bev->button == Button3) {
+        BrowserTab *tab = get_selected_tab();
+        if (tab) {
+            ck_browser_show_nav_history_menu(w, bev, tab, true);
+            if (continue_to_dispatch) *continue_to_dispatch = False;
+        }
     }
-    set_current_tab(active);
-    load_url_for_tab(active, normalized);
 }
 
 void on_back(Widget w, XtPointer client_data, XtPointer call_data)
@@ -5441,7 +5469,7 @@ void on_open_history_menu(Widget w, XtPointer client_data, XtPointer call_data)
     (void)w;
     (void)client_data;
     (void)call_data;
-    set_status_label_text("History Manager (coming in Phase 4)");
+    ck_browser_show_history_dialog(g_toplevel);
 }
 
 void on_open_preferences_menu(Widget w, XtPointer client_data, XtPointer call_data)
@@ -5527,6 +5555,8 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
     g_security_label = status_handles.security_label;
     ck_browser_dialogs_init(toplevel);
     ck_browser_dialogs_register_downloads_button(status_handles.downloads_button);
+    ck_browser_history_init();
+    ck_browser_attach_url_autocomplete(toplevel, g_url_field);
 
     UiBuilder::FindBarHandles find_handles;
     g_find_bar_frame = UiBuilder::createFindBar(main_form, status_bar, &find_handles);

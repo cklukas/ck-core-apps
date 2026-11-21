@@ -1,6 +1,7 @@
 #include "browser_app.h"
 #include "browser_dialogs.h"
 #include "browser_tab.h"
+#include "history_ui.h"
 #include "browser_ui_bridge.h"
 #include "tab_manager.h"
 #include "x11_env.h"
@@ -267,6 +268,7 @@ void BrowserApp::handle_tab_address_change(BrowserTab *tab, const std::string &u
 {
     if (!tab) return;
     tab->current_url = url;
+    ck_browser_record_history_visit(url, tab->title_full);
     update_tab_security_status(tab);
     BrowserTab *current = get_current_tab();
     if (tab == current) {
@@ -301,6 +303,9 @@ void BrowserApp::handle_tab_title_change(BrowserTab *tab, const std::string &tit
     }
     update_tab_label(tab, new_title.c_str());
     update_all_tab_labels("title change");
+    if (!tab->current_url.empty()) {
+        ck_browser_record_history_visit(tab->current_url, new_title);
+    }
 }
 
 void BrowserApp::handle_tab_favicon_change(BrowserTab *tab, const std::string &url)

@@ -2,6 +2,26 @@
 
 ## 2026-11-21
 
+- Add **Phase 1 UI enhancements** to **`ck-browser`** (`src/ck-browser/ui_builder.h`,
+  `src/ck-browser/ui_builder.cpp`, `src/ck-browser/tab_manager.h`,
+  `src/ck-browser/tab_manager.cpp`, `src/ck-browser/browser_ui_bridge.h`,
+  `src/ck-browser/browser_app.h`, `src/ck-browser/browser_app.cpp`,
+  `src/ck-browser/ck-browser.cpp`):
+  - Adds a default-visible, toggleable **Bookmarks Bar** (`View → Bookmarks Bar`,
+    persisted in `ck-browser.conf`) showing pinned favorites with favicons,
+    top-level folder dropdowns, overflow menu, and right-click context actions
+    (`Open in New Tab`, `Edit Bookmark...`, `Remove from Bookmarks Bar`,
+    `Delete Bookmark`).
+  - Adds a **Bookmark** quick-status button and **New Tab (`+`)** button to the
+    toolbar, middle-click tab closing, and a bounded **Reopen Closed Tab**
+    (`Ctrl+Shift+T`) stack.
+  - Replaces closing the last tab with a dedicated **No Open Tabs** Motif panel
+    offering large action buttons (New Tab, Reopen Closed Tab, Restore Session,
+    Bookmark Manager, History, Open Local File) and session info.
+  - Adds the **Edit** menu (`Cut`, `Copy`, `Paste`, `Select All`, `Find in Page...`,
+    `Preferences...`), **Print...** / **Print to PDF...** in `File`, and
+    **Bookmarks Bar** / **Status Bar** / **Full Screen (`F11`)** / **View Page Source**
+    / **Developer Tools (`F12`)** in `View`, plus live loading progress readout.
 - Fix **`ck-browser`** immediately crashing with an X11 `BadWindow` (`0x1`) error
   when launched from a Wayland CDE session (`XDG_SESSION_TYPE=wayland`, e.g.,
   via Application Manager under `dtwm-wayland` + XWayland)

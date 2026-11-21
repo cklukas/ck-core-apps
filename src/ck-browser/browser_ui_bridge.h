@@ -24,6 +24,8 @@ void browser_set_focus(BrowserTab *tab, bool focus);
 bool is_tab_selected(const BrowserTab *tab);
 void set_current_tab(BrowserTab *tab);
 void set_status_label_text(const char *text);
+void update_loading_progress_ui(BrowserTab *tab, double progress);
+void set_window_fullscreen_state(bool fullscreen);
 BrowserTab *get_selected_tab();
 BrowserTab *get_current_tab();
 std::string extract_host_from_url(const std::string &url);

@@ -80,6 +80,8 @@ public:
     void handle_tab_title_change(BrowserTab *tab, const std::string &title);
     void handle_tab_favicon_change(BrowserTab *tab, const std::string &url);
     void handle_tab_loading_state_change(BrowserTab *tab, bool is_loading, bool can_go_back, bool can_go_forward);
+    void handle_tab_loading_progress(BrowserTab *tab, double progress);
+    void handle_tab_fullscreen_change(BrowserTab *tab, bool fullscreen);
     void handle_tab_focus(BrowserTab *tab);
     void notify_browser_closed(const char *tag);
 

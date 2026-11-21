@@ -21,6 +21,7 @@
 #include <Xm/TabStack.h>
 #include <Xm/TextF.h>
 #include <Xm/ToggleB.h>
+#include <Xm/ToggleBG.h>
 #include <Xm/FileSB.h>
 #include <X11/Intrinsic.h>
 #include <X11/Xlib.h>
@@ -232,6 +233,25 @@ Display *get_browser_display()
 static const int kThemeColorRetryLimit = 3;
 static const int kThemeColorReadyRetryLimit = 6;
 static Widget g_bookmarks_menu = NULL;
+static Widget g_main_form = NULL;
+static Widget g_toolbar_widget = NULL;
+static Widget g_bookmarks_bar_frame = NULL;
+static Widget g_bookmarks_bar_row = NULL;
+static Widget g_status_bar_widget = NULL;
+static Widget g_empty_panel_frame = NULL;
+static Widget g_empty_info_label = NULL;
+static Widget g_empty_reopen_button = NULL;
+static Widget g_menu_reopen_tab = NULL;
+static Widget g_menu_view_bookmarks_bar = NULL;
+static Widget g_menu_view_status_bar = NULL;
+static Widget g_menu_view_fullscreen = NULL;
+static bool g_show_bookmarks_bar = true;
+static bool g_show_status_bar = true;
+static bool g_is_fullscreen = false;
+static std::vector<Widget> g_bookmarks_bar_items;
+static std::vector<Pixmap> g_bookmarks_bar_pixmaps;
+static Widget g_bookmarks_bar_context_menu = NULL;
+static BookmarkEntry *g_bookmarks_bar_context_entry = NULL;
 static std::vector<Widget> g_bookmark_menu_items;
 static std::vector<Widget> g_bookmark_group_cascade_widgets;
 static std::vector<Widget> g_bookmark_group_submenu_widgets;
@@ -379,6 +399,11 @@ static void on_home_menu_use_current(Widget w, XtPointer client_data, XtPointer 
 static int count_open_browsers();
 static void begin_shutdown_sequence(const char *reason);
 static void focus_url_field_timer(XtPointer client_data, XtIntervalId *id);
+static void relayout_main_content_area();
+static void update_empty_state_ui();
+static void update_reopen_tab_controls();
+static void rebuild_bookmarks_bar_items();
+
 void on_add_bookmark_menu(Widget w, XtPointer client_data, XtPointer call_data);
 void on_open_bookmark_manager_menu(Widget w, XtPointer client_data, XtPointer call_data);
 
@@ -1196,6 +1221,7 @@ void update_all_tab_labels(const char *reason)
 void open_url_in_new_tab(const std::string &url, bool select)
 {
     TabManager::instance().openNewTab(url, select);
+    update_empty_state_ui();
 }
 
 void select_tab_page(BrowserTab *tab)
@@ -1619,7 +1645,10 @@ void on_url_activate(Widget w, XtPointer client_data, XtPointer call_data)
         }
     }
     BrowserTab *active = get_selected_tab();
-    if (!active) return;
+    if (!active) {
+        open_url_in_new_tab(normalized, true);
+        return;
+    }
     set_current_tab(active);
     load_url_for_tab(active, normalized);
 }
@@ -1679,10 +1708,13 @@ void on_home(Widget w, XtPointer client_data, XtPointer call_data)
     (void)w;
     (void)client_data;
     (void)call_data;
-    BrowserTab *tab = get_selected_tab();
-    if (!tab) return;
-    browser_set_focus(tab, false);
     const char *url = g_homepage_url.empty() ? kInitialBrowserUrl : g_homepage_url.c_str();
+    BrowserTab *tab = get_selected_tab();
+    if (!tab) {
+        open_url_in_new_tab(url, true);
+        return;
+    }
+    browser_set_focus(tab, false);
     load_url_for_tab(tab, url);
 }
 
@@ -2275,6 +2307,33 @@ static void on_tabbox_input(Widget w, XtPointer client_data, XEvent *event, Bool
         XButtonEvent *bev = (XButtonEvent *)event;
         fprintf(stderr, "[ck-browser] on_tabbox_input ButtonPress button=%u x=%d y=%d x_root=%d y_root=%d\n",
                 (unsigned int)bev->button, bev->x, bev->y, bev->x_root, bev->y_root);
+        if (bev->button == Button2) {
+            Widget tabbox = g_tab_stack ? find_tab_stack_tabbox(g_tab_stack) : NULL;
+            BrowserTab *tab = NULL;
+            if (tabbox && XtIsRealized(tabbox)) {
+                int idx = XmTabBoxXYToIndex(tabbox, bev->x, bev->y);
+                if (idx >= 0) {
+                    tab = get_visible_tab_at_index(idx);
+                }
+            }
+            if (tab && tab->page) {
+                std::string closed_url = tab->current_url.empty() ? tab->pending_url : tab->current_url;
+                std::string closed_title = tab->title_full.empty() ? tab->base_title : tab->title_full;
+                TabManager::instance().pushClosedTab(closed_url, closed_title);
+                Widget next_page = pick_adjacent_tab_page(tab->page);
+                if (next_page && next_page != tab->page) {
+                    XmTabStackSelectTab(next_page, True);
+                    set_current_tab(get_tab_for_widget(next_page));
+                }
+                browser_set_focus(tab, false);
+                XtDestroyWidget(tab->page);
+                update_reopen_tab_controls();
+                if (continue_to_dispatch) {
+                    *continue_to_dispatch = False;
+                }
+                return;
+            }
+        }
         if (bev->button == Button3) {
             ensure_tab_header_menu();
             if (!g_tab_header_menu) return;
@@ -2536,11 +2595,27 @@ void on_new_tab(Widget w, XtPointer client_data, XtPointer call_data)
     char tab_title[64];
     snprintf(tab_title, sizeof(tab_title), "%s (%d)", base, count + 1);
 
-    BrowserTab *tab = TabManager::instance().createTab(g_tab_stack, name, tab_title, base, kInitialBrowserUrl);
+    const char *home_url = g_homepage_url.empty() ? kInitialBrowserUrl : g_homepage_url.c_str();
+    BrowserTab *tab = TabManager::instance().createTab(g_tab_stack, name, tab_title, base, home_url);
+    update_empty_state_ui();
     TabManager::instance().scheduleBrowserCreation(tab);
     XmTabStackSelectTab(tab->page, True);
     set_current_tab(tab);
     update_all_tab_labels("new tab");
+}
+
+void on_reopen_closed_tab(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    ClosedTabRecord rec;
+    if (!TabManager::instance().popClosedTab(&rec)) {
+        update_reopen_tab_controls();
+        return;
+    }
+    update_reopen_tab_controls();
+    open_url_in_new_tab(rec.url, true);
 }
 
 void on_new_window(Widget w, XtPointer client_data, XtPointer call_data)
@@ -2564,18 +2639,28 @@ void on_close_tab(Widget w, XtPointer client_data, XtPointer call_data)
     Widget selected = XmTabStackGetSelectedTab(g_tab_stack);
     if (!selected) return;
 
+    BrowserTab *tab = get_tab_for_widget(selected);
+    if (tab) {
+        std::string closed_url = tab->current_url.empty() ? tab->pending_url : tab->current_url;
+        std::string closed_title = tab->title_full.empty() ? tab->base_title : tab->title_full;
+        TabManager::instance().pushClosedTab(closed_url, closed_title);
+    }
+
     Widget next_page = pick_adjacent_tab_page(selected);
     if (next_page && next_page != selected) {
         XmTabStackSelectTab(next_page, True);
         BrowserTab *next_tab = get_tab_for_widget(next_page);
         set_current_tab(next_tab);
+    } else {
+        set_current_tab(NULL);
     }
 
-    BrowserTab *tab = get_tab_for_widget(selected);
     if (tab) {
         browser_set_focus(tab, false);
     }
     XtDestroyWidget(selected);
+    update_reopen_tab_controls();
+    update_empty_state_ui();
 }
 
 void set_current_tab(BrowserTab *tab)
@@ -2607,6 +2692,7 @@ static void tab_selection_handler(BrowserTab *tab, BrowserTab *previous)
     }
     TabManager::instance().updateNavigationButtons(tab);
     TabManager::instance().updateReloadButton(tab);
+    TabManager::instance().updateBookmarkStar(tab);
     update_security_controls(tab);
     TabManager::instance().updateFaviconControls(tab);
     if (tab && tab->browser) {
@@ -2686,6 +2772,7 @@ void on_tab_destroyed(Widget w, XtPointer client_data, XtPointer call_data)
     close_tab_browser(tab);
     TabManager::instance().removeTab(tab);
     update_all_tab_labels("tab destroyed");
+    update_empty_state_ui();
 }
 
 static void on_about_destroy(Widget w, XtPointer client_data, XtPointer call_data)
@@ -3943,6 +4030,8 @@ rebuild_bookmarks_menu_items()
         }
         add_bookmark_menu_entry(g_bookmarks_menu, entry, menu_bg, accel, accel_text);
     }
+    rebuild_bookmarks_bar_items();
+    TabManager::instance().updateBookmarkStar(get_selected_tab());
 }
 
 static void
@@ -4022,7 +4111,7 @@ on_bookmark_menu_activate(Widget w, XtPointer client_data, XtPointer call_data)
     }
     BrowserTab *tab = get_selected_tab();
     if (!tab) {
-        BrowserApp::instance().spawn_new_browser_window(entry->url);
+        open_url_in_new_tab(entry->url, true);
         return;
     }
     set_current_tab(tab);
@@ -4423,6 +4512,665 @@ static void surface_tab_load_finished_handler_impl(BrowserTab *tab)
     TabManager::instance().updateFaviconControls(tab);
 }
 
+static void clear_bookmarks_bar_pixmaps()
+{
+    Display *display = get_browser_display();
+    for (Pixmap pix : g_bookmarks_bar_pixmaps) {
+        if (pix != None && display) {
+            XFreePixmap(display, pix);
+        }
+    }
+    g_bookmarks_bar_pixmaps.clear();
+}
+
+static void on_bookmarks_bar_ctx_open_new_tab(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    if (g_bookmarks_bar_context_entry && !g_bookmarks_bar_context_entry->url.empty()) {
+        open_url_in_new_tab(g_bookmarks_bar_context_entry->url, true);
+    }
+}
+
+static void on_bookmarks_bar_ctx_edit(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    if (!g_bookmarks_bar_context_entry) return;
+    BookmarkGroup *root = ensure_bookmark_groups();
+    BookmarkGroup *parent = find_bookmark_parent_group(root, g_bookmarks_bar_context_entry);
+    show_add_bookmark_dialog(get_selected_tab(), g_bookmarks_bar_context_entry, parent);
+}
+
+static void on_bookmarks_bar_ctx_remove_from_bar(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    if (!g_bookmarks_bar_context_entry) return;
+    g_bookmarks_bar_context_entry->show_in_menu = false;
+    save_bookmarks_and_refresh_mtime();
+    rebuild_bookmarks_menu_items();
+}
+
+static void on_bookmarks_bar_ctx_delete(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    if (!g_bookmarks_bar_context_entry) return;
+    BookmarkGroup *root = ensure_bookmark_groups();
+    BookmarkGroup *parent = find_bookmark_parent_group(root, g_bookmarks_bar_context_entry);
+    if (parent) {
+        detach_bookmark_entry_from_group(parent, g_bookmarks_bar_context_entry);
+        g_bookmarks_bar_context_entry = NULL;
+        save_bookmarks_and_refresh_mtime();
+        rebuild_bookmarks_menu_items();
+    }
+}
+
+static void ensure_bookmarks_bar_context_menu()
+{
+    if (g_bookmarks_bar_context_menu || !g_bookmarks_bar_frame) return;
+    g_bookmarks_bar_context_menu = XmCreatePopupMenu(g_bookmarks_bar_frame, xm_name("bookmarksBarContextMenu"), NULL, 0);
+    Widget open_tab = UiBuilder::create_menu_item(g_bookmarks_bar_context_menu, "bmBarCtxOpenTab", "Open in New Tab");
+    Widget edit_item = UiBuilder::create_menu_item(g_bookmarks_bar_context_menu, "bmBarCtxEdit", "Edit Bookmark...");
+    Widget remove_bar = UiBuilder::create_menu_item(g_bookmarks_bar_context_menu, "bmBarCtxRemoveBar", "Remove from Bookmarks Bar");
+    XtVaCreateManagedWidget("bmBarCtxSep", xmSeparatorGadgetClass, g_bookmarks_bar_context_menu, NULL);
+    Widget delete_item = UiBuilder::create_menu_item(g_bookmarks_bar_context_menu, "bmBarCtxDelete", "Delete Bookmark");
+    XtAddCallback(open_tab, XmNactivateCallback, on_bookmarks_bar_ctx_open_new_tab, NULL);
+    XtAddCallback(edit_item, XmNactivateCallback, on_bookmarks_bar_ctx_edit, NULL);
+    XtAddCallback(remove_bar, XmNactivateCallback, on_bookmarks_bar_ctx_remove_from_bar, NULL);
+    XtAddCallback(delete_item, XmNactivateCallback, on_bookmarks_bar_ctx_delete, NULL);
+}
+
+static void on_bookmarks_bar_button_press(Widget w, XtPointer client_data, XEvent *event, Boolean *continue_to_dispatch)
+{
+    (void)w;
+    if (!event || event->type != ButtonPress) return;
+    XButtonEvent *bev = (XButtonEvent *)event;
+    BookmarkEntry *entry = (BookmarkEntry *)client_data;
+    if (!entry) return;
+    if (bev->button == Button2) {
+        if (!entry->url.empty()) {
+            open_url_in_new_tab(entry->url, true);
+        }
+        if (continue_to_dispatch) *continue_to_dispatch = False;
+        return;
+    }
+    if (bev->button == Button3) {
+        ensure_bookmarks_bar_context_menu();
+        if (g_bookmarks_bar_context_menu) {
+            g_bookmarks_bar_context_entry = entry;
+            XmMenuPosition(g_bookmarks_bar_context_menu, bev);
+            XtManageChild(g_bookmarks_bar_context_menu);
+            if (continue_to_dispatch) *continue_to_dispatch = False;
+        }
+    }
+}
+
+static void populate_bookmarks_bar_folder_menu(Widget menu, BookmarkGroup *group, Pixel bg_pixel)
+{
+    if (!menu || !group) return;
+    bool added = false;
+    for (const auto &entry_ptr : group->entries) {
+        BookmarkEntry *entry = entry_ptr.get();
+        if (!entry) continue;
+        std::string label = entry->name.empty() ? entry->url : entry->name;
+        if (label.size() > 36) label = label.substr(0, 33) + "...";
+        XmString xm_label = make_string(label.c_str());
+        Widget item = XtVaCreateManagedWidget("bmBarFolderEntry",
+                                              xmPushButtonWidgetClass, menu,
+                                              XmNlabelString, xm_label,
+                                              NULL);
+        XmStringFree(xm_label);
+        Pixmap pix = create_bookmark_icon_pixmap(entry, 16, bg_pixel);
+        if (pix != None) {
+            XtVaSetValues(item, XmNlabelType, XmPIXMAP_AND_STRING, XmNlabelPixmap, pix, NULL);
+            g_bookmarks_bar_pixmaps.push_back(pix);
+        }
+        XtAddCallback(item, XmNactivateCallback, on_bookmark_menu_activate, entry);
+        added = true;
+    }
+    for (const auto &child_ptr : group->children) {
+        BookmarkGroup *child = child_ptr.get();
+        if (!child) continue;
+        Widget sub = XmCreatePulldownMenu(menu, xm_name("bmBarSubFolder"), NULL, 0);
+        XmString xm_name_str = make_string(child->name.empty() ? "Folder" : child->name.c_str());
+        XtVaCreateManagedWidget("bmBarSubFolderCascade",
+                                xmCascadeButtonGadgetClass, menu,
+                                XmNlabelString, xm_name_str,
+                                XmNsubMenuId, sub,
+                                NULL);
+        XmStringFree(xm_name_str);
+        populate_bookmarks_bar_folder_menu(sub, child, bg_pixel);
+        added = true;
+    }
+    if (!added) {
+        XmString empty_xm = make_string("(Empty)");
+        Widget item = XtVaCreateManagedWidget("bmBarFolderEmpty",
+                                              xmPushButtonGadgetClass, menu,
+                                              XmNlabelString, empty_xm,
+                                              XmNsensitive, False,
+                                              NULL);
+        XmStringFree(empty_xm);
+        (void)item;
+    }
+}
+
+static void on_bookmarks_bar_folder_click(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)call_data;
+    Widget menu = (Widget)client_data;
+    if (!w || !menu || !XtIsRealized(w)) return;
+    Position rx = 0, ry = 0;
+    Dimension h = 0;
+    XtTranslateCoords(w, 0, 0, &rx, &ry);
+    XtVaGetValues(w, XmNheight, &h, NULL);
+    XButtonEvent fake;
+    memset(&fake, 0, sizeof(fake));
+    fake.type = ButtonPress;
+    fake.display = XtDisplay(w);
+    fake.window = XtWindow(w);
+    fake.root = RootWindowOfScreen(XtScreen(w));
+    fake.x_root = rx;
+    fake.y_root = ry + h;
+    fake.button = Button1;
+    XmMenuPosition(menu, &fake);
+    XtManageChild(menu);
+}
+
+static void rebuild_bookmarks_bar_items()
+{
+    if (!g_bookmarks_bar_row) return;
+    for (Widget item : g_bookmarks_bar_items) {
+        if (item) {
+            XtDestroyWidget(item);
+        }
+    }
+    g_bookmarks_bar_items.clear();
+    clear_bookmarks_bar_pixmaps();
+
+    BookmarkGroup *root = ensure_bookmark_groups();
+    if (!root) return;
+
+    Pixel bar_bg = 0;
+    XtVaGetValues(g_bookmarks_bar_row, XmNbackground, &bar_bg, NULL);
+
+    std::vector<BookmarkEntry *> favorites;
+    collect_bookmark_menu_entries(root, favorites);
+
+    const size_t kMaxDirectButtons = 12;
+    size_t shown_buttons = 0;
+
+    for (BookmarkEntry *entry : favorites) {
+        if (!entry) continue;
+        if (shown_buttons >= kMaxDirectButtons) break;
+        std::string label = entry->name.empty() ? entry->url : entry->name;
+        if (label.size() > 22) label = label.substr(0, 19) + "...";
+        XmString xm_label = make_string(label.c_str());
+        Widget btn = XtVaCreateManagedWidget("bmBarItem",
+                                             xmPushButtonWidgetClass,
+                                             g_bookmarks_bar_row,
+                                             XmNlabelString, xm_label,
+                                             XmNmarginWidth, 6,
+                                             XmNmarginHeight, 2,
+                                             XmNshadowThickness, 1,
+                                             NULL);
+        XmStringFree(xm_label);
+        Pixmap pix = create_bookmark_icon_pixmap(entry, 16, bar_bg);
+        if (pix != None) {
+            XtVaSetValues(btn, XmNlabelType, XmPIXMAP_AND_STRING, XmNlabelPixmap, pix, NULL);
+            g_bookmarks_bar_pixmaps.push_back(pix);
+        }
+        XtAddCallback(btn, XmNactivateCallback, on_bookmark_menu_activate, entry);
+        XtAddEventHandler(btn, ButtonPressMask, False, on_bookmarks_bar_button_press, entry);
+        g_bookmarks_bar_items.push_back(btn);
+        shown_buttons++;
+    }
+
+    for (const auto &group_ptr : root->children) {
+        BookmarkGroup *grp = group_ptr.get();
+        if (!grp) continue;
+        std::string label = (grp->name.empty() ? "Folder" : grp->name) + " v";
+        XmString xm_label = make_string(label.c_str());
+        Widget btn = XtVaCreateManagedWidget("bmBarFolderBtn",
+                                             xmPushButtonWidgetClass,
+                                             g_bookmarks_bar_row,
+                                             XmNlabelString, xm_label,
+                                             XmNmarginWidth, 6,
+                                             XmNmarginHeight, 2,
+                                             XmNshadowThickness, 1,
+                                             NULL);
+        XmStringFree(xm_label);
+        Widget popup = XmCreatePopupMenu(g_bookmarks_bar_row, xm_name("bmBarFolderPopup"), NULL, 0);
+        populate_bookmarks_bar_folder_menu(popup, grp, bar_bg);
+        XtAddCallback(btn, XmNactivateCallback, on_bookmarks_bar_folder_click, popup);
+        g_bookmarks_bar_items.push_back(btn);
+        g_bookmarks_bar_items.push_back(popup);
+    }
+
+    if (favorites.size() > kMaxDirectButtons) {
+        XmString more_xm = make_string(">>");
+        Widget more_btn = XtVaCreateManagedWidget("bmBarOverflowBtn",
+                                                  xmPushButtonWidgetClass,
+                                                  g_bookmarks_bar_row,
+                                                  XmNlabelString, more_xm,
+                                                  XmNmarginWidth, 6,
+                                                  XmNmarginHeight, 2,
+                                                  XmNshadowThickness, 1,
+                                                  NULL);
+        XmStringFree(more_xm);
+        Widget overflow_popup = XmCreatePopupMenu(g_bookmarks_bar_row, xm_name("bmBarOverflowPopup"), NULL, 0);
+        for (size_t i = kMaxDirectButtons; i < favorites.size(); ++i) {
+            BookmarkEntry *entry = favorites[i];
+            if (!entry) continue;
+            std::string label = entry->name.empty() ? entry->url : entry->name;
+            if (label.size() > 36) label = label.substr(0, 33) + "...";
+            XmString xm_label = make_string(label.c_str());
+            Widget item = XtVaCreateManagedWidget("bmBarOverflowItem",
+                                                  xmPushButtonWidgetClass, overflow_popup,
+                                                  XmNlabelString, xm_label,
+                                                  NULL);
+            XmStringFree(xm_label);
+            XtAddCallback(item, XmNactivateCallback, on_bookmark_menu_activate, entry);
+        }
+        XtAddCallback(more_btn, XmNactivateCallback, on_bookmarks_bar_folder_click, overflow_popup);
+        g_bookmarks_bar_items.push_back(more_btn);
+        g_bookmarks_bar_items.push_back(overflow_popup);
+    }
+
+    if (favorites.empty() && root->children.empty()) {
+        XmString hint = make_string("Bookmarks Bar (Use Bookmarks -> Add Page... or Bookmark button to pin sites)");
+        Widget lbl = XtVaCreateManagedWidget("bmBarEmptyHint",
+                                             xmLabelGadgetClass,
+                                             g_bookmarks_bar_row,
+                                             XmNlabelString, hint,
+                                             NULL);
+        XmStringFree(hint);
+        g_bookmarks_bar_items.push_back(lbl);
+    }
+}
+
+static void update_reopen_tab_controls()
+{
+    bool has_closed = TabManager::instance().hasClosedTabs();
+    if (g_menu_reopen_tab) {
+        XtSetSensitive(g_menu_reopen_tab, has_closed ? True : False);
+    }
+    if (g_empty_reopen_button) {
+        XtSetSensitive(g_empty_reopen_button, has_closed ? True : False);
+    }
+    if (g_empty_info_label) {
+        std::string info = "Homepage: " + (g_homepage_url.empty() ? std::string(kInitialBrowserUrl) : g_homepage_url);
+        if (has_closed) {
+            std::string last = TabManager::instance().lastClosedTabTitle();
+            if (last.size() > 48) last = last.substr(0, 45) + "...";
+            info += "   |   Last closed: " + last;
+        }
+        XmString xm = make_string(info.c_str());
+        XtVaSetValues(g_empty_info_label, XmNlabelString, xm, NULL);
+        XmStringFree(xm);
+    }
+}
+
+static void relayout_main_content_area()
+{
+    Widget top_anchor = g_toolbar_widget;
+    if (g_bookmarks_bar_frame) {
+        if (g_show_bookmarks_bar) {
+            if (!XtIsManaged(g_bookmarks_bar_frame)) XtManageChild(g_bookmarks_bar_frame);
+            top_anchor = g_bookmarks_bar_frame;
+        } else {
+            if (XtIsManaged(g_bookmarks_bar_frame)) XtUnmanageChild(g_bookmarks_bar_frame);
+        }
+    }
+
+    bool status_visible = g_show_status_bar && g_status_bar_widget != NULL;
+    if (g_status_bar_widget) {
+        if (g_show_status_bar) {
+            if (!XtIsManaged(g_status_bar_widget)) XtManageChild(g_status_bar_widget);
+        } else {
+            if (XtIsManaged(g_status_bar_widget)) XtUnmanageChild(g_status_bar_widget);
+        }
+    }
+
+    auto attach_content = [&](Widget content) {
+        if (!content) return;
+        if (status_visible) {
+            XtVaSetValues(content,
+                          XmNtopAttachment, XmATTACH_WIDGET,
+                          XmNtopWidget, top_anchor,
+                          XmNtopOffset, 8,
+                          XmNbottomAttachment, XmATTACH_WIDGET,
+                          XmNbottomWidget, g_status_bar_widget,
+                          XmNbottomOffset, 8,
+                          NULL);
+        } else {
+            XtVaSetValues(content,
+                          XmNtopAttachment, XmATTACH_WIDGET,
+                          XmNtopWidget, top_anchor,
+                          XmNtopOffset, 8,
+                          XmNbottomAttachment, XmATTACH_FORM,
+                          XmNbottomOffset, 8,
+                          NULL);
+        }
+    };
+
+    attach_content(g_tab_stack);
+    attach_content(g_empty_panel_frame);
+
+    BrowserTab *active = get_selected_tab();
+    if (active) {
+        resize_cef_browser_to_area(active, "relayout");
+    }
+}
+
+static void update_empty_state_ui()
+{
+    bool empty = TabManager::instance().tabs().empty();
+    if (g_tab_stack) {
+        if (empty && XtIsManaged(g_tab_stack)) {
+            XtUnmanageChild(g_tab_stack);
+        } else if (!empty && !XtIsManaged(g_tab_stack)) {
+            XtManageChild(g_tab_stack);
+        }
+    }
+    if (g_empty_panel_frame) {
+        if (empty && !XtIsManaged(g_empty_panel_frame)) {
+            XtManageChild(g_empty_panel_frame);
+        } else if (!empty && XtIsManaged(g_empty_panel_frame)) {
+            XtUnmanageChild(g_empty_panel_frame);
+        }
+    }
+    if (empty) {
+        TabManager::instance().updateNavigationButtons(NULL);
+        TabManager::instance().updateReloadButton(NULL);
+        TabManager::instance().updateBookmarkStar(NULL);
+        TabManager::instance().updateZoomControls(NULL);
+        update_security_controls(NULL);
+        set_status_label_text("No open tabs");
+    }
+    update_reopen_tab_controls();
+    relayout_main_content_area();
+}
+
+void update_loading_progress_ui(BrowserTab *tab, double progress)
+{
+    if (!tab || tab != get_current_tab()) return;
+    if (progress <= 0.0 || progress >= 1.0) {
+        if (!tab->loading) {
+            std::string label = tab->status_message.empty() ? tab->current_url : tab->status_message;
+            set_status_label_text(label.c_str());
+        }
+        return;
+    }
+    int pct = (int)(progress * 100.0 + 0.5);
+    if (pct < 1) pct = 1;
+    if (pct > 99) pct = 99;
+    char buf[128];
+    snprintf(buf, sizeof(buf), "Loading... %d%%", pct);
+    set_status_label_text(buf);
+}
+
+void set_window_fullscreen_state(bool fullscreen)
+{
+    g_is_fullscreen = fullscreen;
+    if (g_menu_view_fullscreen) {
+        XmToggleButtonGadgetSetState(g_menu_view_fullscreen, fullscreen ? True : False, False);
+    }
+    if (!g_toplevel || !XtIsRealized(g_toplevel)) return;
+    Display *dpy = XtDisplay(g_toplevel);
+    Window win = XtWindow(g_toplevel);
+    if (!dpy || !win) return;
+    Atom wm_state = XInternAtom(dpy, "_NET_WM_STATE", False);
+    Atom wm_fs = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
+    if (wm_state == None || wm_fs == None) return;
+    XEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = win;
+    ev.xclient.message_type = wm_state;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = fullscreen ? 1 : 0;
+    ev.xclient.data.l[1] = (long)wm_fs;
+    ev.xclient.data.l[2] = 0;
+    ev.xclient.data.l[3] = 1;
+    XSendEvent(dpy, DefaultRootWindow(dpy), False,
+               SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XFlush(dpy);
+}
+
+void on_toggle_bookmarks_bar(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
+    g_show_bookmarks_bar = cbs ? (cbs->set != False) : !g_show_bookmarks_bar;
+    config_write_int_map("ck-browser.conf", "show_bookmarks_bar", g_show_bookmarks_bar ? 1 : 0);
+    relayout_main_content_area();
+}
+
+void on_toggle_status_bar(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
+    g_show_status_bar = cbs ? (cbs->set != False) : !g_show_status_bar;
+    config_write_int_map("ck-browser.conf", "show_status_bar", g_show_status_bar ? 1 : 0);
+    relayout_main_content_area();
+}
+
+void on_toggle_fullscreen(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
+    bool next = cbs ? (cbs->set != False) : !g_is_fullscreen;
+    set_window_fullscreen_state(next);
+}
+
+void on_view_page_source(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    BrowserTab *tab = get_selected_tab();
+    if (!tab) return;
+    std::string url = tab->current_url.empty() ? tab->pending_url : tab->current_url;
+    if (url.empty()) return;
+    if (url.rfind("view-source:", 0) == 0) return;
+    open_url_in_new_tab("view-source:" + url, true);
+}
+
+void on_view_devtools(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    BrowserTab *tab = get_selected_tab();
+    if (!tab) return;
+    BrowserApp::instance().show_devtools_for_tab(tab, 0, 0);
+}
+
+void on_bookmark_star_activate(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    BrowserTab *tab = get_selected_tab();
+    if (!tab) return;
+    std::string url = tab->current_url.empty() ? tab->pending_url : tab->current_url;
+    BookmarkGroup *root = ensure_bookmark_groups();
+    BookmarkGroup *found_group = NULL;
+    BookmarkEntry *existing = (!url.empty() && root) ? find_bookmark_by_url(root, url, &found_group) : NULL;
+    show_add_bookmark_dialog(tab, existing, found_group);
+}
+
+static bool url_field_has_focus()
+{
+    if (!g_toplevel || !g_url_field) return false;
+    return XmGetFocusWidget(g_toplevel) == g_url_field;
+}
+
+void on_edit_cut(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    if (url_field_has_focus()) {
+        XmTextFieldCut(g_url_field, CurrentTime);
+        return;
+    }
+    BrowserTab *tab = get_selected_tab();
+    if (tab && tab->browser && tab->browser->GetFocusedFrame()) {
+        tab->browser->GetFocusedFrame()->Cut();
+    }
+}
+
+void on_edit_copy(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    if (url_field_has_focus()) {
+        XmTextFieldCopy(g_url_field, CurrentTime);
+        return;
+    }
+    BrowserTab *tab = get_selected_tab();
+    if (tab && tab->browser && tab->browser->GetFocusedFrame()) {
+        tab->browser->GetFocusedFrame()->Copy();
+    }
+}
+
+void on_edit_paste(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    if (url_field_has_focus()) {
+        XmTextFieldPaste(g_url_field);
+        return;
+    }
+    BrowserTab *tab = get_selected_tab();
+    if (tab && tab->browser && tab->browser->GetFocusedFrame()) {
+        tab->browser->GetFocusedFrame()->Paste();
+    }
+}
+
+void on_edit_select_all(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    if (url_field_has_focus()) {
+        char *text = XmTextFieldGetString(g_url_field);
+        if (text) {
+            XmTextFieldSetSelection(g_url_field, 0, (XmTextPosition)strlen(text), CurrentTime);
+            XtFree(text);
+        }
+        return;
+    }
+    BrowserTab *tab = get_selected_tab();
+    if (tab && tab->browser && tab->browser->GetFocusedFrame()) {
+        tab->browser->GetFocusedFrame()->SelectAll();
+    }
+}
+
+void on_print_menu(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    BrowserTab *tab = get_selected_tab();
+    if (tab && tab->browser && tab->browser->GetHost()) {
+        tab->browser->GetHost()->Print();
+    }
+}
+
+class PdfPrintCallback : public CefPdfPrintCallback {
+public:
+    void OnPdfPrintFinished(const CefString &path, bool ok) override {
+        std::string msg = ok ? ("Saved PDF: " + path.ToString()) : "Failed to save PDF";
+        set_status_label_text(msg.c_str());
+    }
+private:
+    IMPLEMENT_REFCOUNTING(PdfPrintCallback);
+};
+
+static void on_print_pdf_dialog_ok(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)client_data;
+    XmFileSelectionBoxCallbackStruct *cbs = (XmFileSelectionBoxCallbackStruct *)call_data;
+    char *path = NULL;
+    if (cbs && cbs->value && XmStringGetLtoR(cbs->value, XmFONTLIST_DEFAULT_TAG, &path) && path && path[0]) {
+        std::string out_path(path);
+        if (out_path.size() < 4 || strcasecmp(out_path.c_str() + out_path.size() - 4, ".pdf") != 0) {
+            out_path += ".pdf";
+        }
+        BrowserTab *tab = get_selected_tab();
+        if (tab && tab->browser && tab->browser->GetHost()) {
+            CefPdfPrintSettings settings;
+            settings.print_background = 1;
+            tab->browser->GetHost()->PrintToPDF(out_path, settings, new PdfPrintCallback());
+            set_status_label_text(("Printing PDF to " + out_path + "...").c_str());
+        }
+    }
+    if (path) XtFree(path);
+    XtDestroyWidget(w);
+}
+
+void on_print_pdf_menu(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    if (!g_toplevel || !get_selected_tab()) return;
+    Widget dialog = XmCreateFileSelectionDialog(g_toplevel, xm_name("printPdfDialog"), NULL, 0);
+    XmString title = make_string("Print to PDF");
+    XmString pattern = make_string("*.pdf");
+    XtVaSetValues(dialog, XmNdialogTitle, title, XmNpattern, pattern, NULL);
+    XmStringFree(title);
+    XmStringFree(pattern);
+    XtAddCallback(dialog, XmNokCallback, on_print_pdf_dialog_ok, NULL);
+    XtAddCallback(dialog, XmNcancelCallback, (XtCallbackProc)XtDestroyWidget, dialog);
+    XtManageChild(dialog);
+}
+
+void on_find_in_page_menu(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    set_status_label_text("Find in Page (coming in Phase 2)");
+}
+
+void on_open_downloads_menu(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    set_status_label_text("Downloads Manager (coming in Phase 3)");
+}
+
+void on_open_history_menu(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    set_status_label_text("History Manager (coming in Phase 4)");
+}
+
+void on_open_preferences_menu(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    set_status_label_text("Preferences (coming in Phase 5)");
+}
+
 int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &preflight)
 {
     g_homepage_url = preflight.homepage_url;
@@ -4461,21 +5209,49 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
                   XmNfractionBase, 100,
                   NULL);
     XtManageChild(main_form);
+    g_main_form = main_form;
+
+    g_show_bookmarks_bar = config_read_int_map("ck-browser.conf", "show_bookmarks_bar", 1) != 0;
+    g_show_status_bar = config_read_int_map("ck-browser.conf", "show_status_bar", 1) != 0;
 
     UiBuilder::MenuHandles menu_handles;
     Widget menu_bar = UiBuilder::createMenuBar(main_form, &menu_handles);
     g_bookmarks_menu = menu_handles.bookmarks_menu;
+    g_menu_reopen_tab = menu_handles.file_reopen_tab;
+    g_menu_view_bookmarks_bar = menu_handles.view_bookmarks_bar;
+    g_menu_view_status_bar = menu_handles.view_status_bar;
+    g_menu_view_fullscreen = menu_handles.view_fullscreen;
+    if (g_menu_view_bookmarks_bar) {
+        XmToggleButtonGadgetSetState(g_menu_view_bookmarks_bar, g_show_bookmarks_bar ? True : False, False);
+    }
+    if (g_menu_view_status_bar) {
+        XmToggleButtonGadgetSetState(g_menu_view_status_bar, g_show_status_bar ? True : False, False);
+    }
+
     UiBuilder::ToolbarHandles toolbar_handles;
     Widget toolbar = UiBuilder::createToolbar(main_form, menu_bar, &menu_handles, &toolbar_handles);
+    g_toolbar_widget = toolbar;
     g_url_field = toolbar_handles.url_field;
     g_home_button = toolbar_handles.home_button;
     if (g_url_field) {
         const char *initial_value = g_homepage_url.empty() ? kInitialBrowserUrl : g_homepage_url.c_str();
         XmTextFieldSetString(g_url_field, const_cast<char *>(initial_value));
     }
+
+    g_bookmarks_bar_frame = UiBuilder::createBookmarksBar(main_form, toolbar, &g_bookmarks_bar_row);
+
     UiBuilder::StatusBarHandles status_handles;
     Widget status_bar = UiBuilder::createStatusBar(main_form, &status_handles);
+    g_status_bar_widget = status_bar;
     g_security_label = status_handles.security_label;
+
+    UiBuilder::EmptyStateHandles empty_handles;
+    g_empty_panel_frame = UiBuilder::createEmptyStatePanel(main_form,
+                                                           g_show_bookmarks_bar ? g_bookmarks_bar_frame : toolbar,
+                                                           status_bar,
+                                                           &empty_handles);
+    g_empty_info_label = empty_handles.info_label;
+    g_empty_reopen_button = empty_handles.reopen_button;
 
     Widget tab_stack = XmCreateTabStack(main_form, xm_name("browserTabStack"), NULL, 0);
     XtVaSetValues(tab_stack,
@@ -4484,21 +5260,23 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
                   XmNtabOverflowMenu, True,
                   XmNuniformTabSize, False,
                   XmNtopAttachment, XmATTACH_WIDGET,
-                  XmNtopWidget, toolbar,
+                  XmNtopWidget, g_show_bookmarks_bar ? g_bookmarks_bar_frame : toolbar,
                   XmNbottomAttachment, XmATTACH_WIDGET,
                   XmNbottomWidget, status_bar,
                   XmNleftAttachment, XmATTACH_FORM,
                   XmNrightAttachment, XmATTACH_FORM,
                   XmNleftOffset, 16,
                   XmNrightOffset, 16,
-                  XmNtopOffset, 16,
-                  XmNbottomOffset, 16,
+                  XmNtopOffset, 8,
+                  XmNbottomOffset, 8,
                   XmNmarginWidth, 0,
                   XmNmarginHeight, 0,
                   NULL);
     XtManageChild(tab_stack);
     g_tab_stack = tab_stack;
     TabManager::instance().setTabStack(tab_stack);
+    relayout_main_content_area();
+    update_reopen_tab_controls();
     // Register tab selection handling after realize; some Motif builds don't
     // create callback lists/widgets until then.
     XtAddCallback(tab_stack, XmNresizeCallback, on_tab_stack_resize, NULL);

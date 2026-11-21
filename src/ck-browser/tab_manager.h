@@ -26,6 +26,11 @@ bool create_scaled_window_icon_from_bgra(Display *display,
 
 #include "browser_tab.h"
 
+struct ClosedTabRecord {
+    std::string url;
+    std::string title;
+};
+
 class TabManager {
 public:
     static TabManager &instance();
@@ -76,9 +81,16 @@ public:
     void loadUrl(BrowserTab *tab, const std::string &url);
     void registerUrlField(Widget url_field);
     void registerStatusLabel(Widget status_label);
+    void registerBookmarkStarButton(Widget star_button);
+    void updateBookmarkStar(BrowserTab *tab);
     void updateUrlField(BrowserTab *tab);
     void setStatusText(const char *text);
     int getUrlFieldHeight() const;
+
+    void pushClosedTab(const std::string &url, const std::string &title);
+    bool popClosedTab(ClosedTabRecord *out_record);
+    bool hasClosedTabs() const;
+    std::string lastClosedTabTitle() const;
 
     std::vector<std::unique_ptr<BrowserTab>> &tabs();
     const std::vector<std::unique_ptr<BrowserTab>> &tabs() const;
@@ -104,6 +116,8 @@ private:
     Widget favicon_label_ = NULL;
     Widget url_field_ = NULL;
     Widget status_label_ = NULL;
+    Widget bookmark_star_button_ = NULL;
+    std::vector<ClosedTabRecord> closed_tabs_;
 };
 
 #endif // CK_BROWSER_TAB_MANAGER_H

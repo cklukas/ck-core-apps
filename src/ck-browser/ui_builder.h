@@ -10,16 +10,30 @@ namespace UiBuilder {
 struct ToolbarHandles {
     Widget url_field = NULL;
     Widget home_button = NULL;
+    Widget bookmark_star_button = NULL;
+    Widget new_tab_button = NULL;
 };
 
 struct StatusBarHandles {
+    Widget status_form = NULL;
     Widget security_label = NULL;
+    Widget security_frame = NULL;
 };
 
 struct MenuHandles {
     Widget bookmarks_menu = NULL;
     Widget nav_back = NULL;
     Widget nav_forward = NULL;
+    Widget file_reopen_tab = NULL;
+    Widget view_bookmarks_bar = NULL;
+    Widget view_status_bar = NULL;
+    Widget view_fullscreen = NULL;
+};
+
+struct EmptyStateHandles {
+    Widget root_frame = NULL;
+    Widget info_label = NULL;
+    Widget reopen_button = NULL;
 };
 
 XmString make_string(const char *text);
@@ -30,6 +44,8 @@ void set_menu_accelerator(Widget menu_item, const char *accel, const char *accel
 
 Widget createMenuBar(Widget parent, MenuHandles *handles_out);
 Widget createToolbar(Widget parent, Widget attach_top, const MenuHandles *menu_handles, ToolbarHandles *handles_out);
+Widget createBookmarksBar(Widget parent, Widget attach_top, Widget *out_row);
+Widget createEmptyStatePanel(Widget parent, Widget attach_top, Widget attach_bottom, EmptyStateHandles *handles_out);
 Widget createStatusBar(Widget parent, StatusBarHandles *handles_out);
 
 void UiBuilderInit();

@@ -269,6 +269,7 @@ void BrowserApp::handle_tab_address_change(BrowserTab *tab, const std::string &u
     if (tab == current) {
         update_security_controls(tab);
         update_url_field_for_tab(tab);
+        TabManager::instance().updateBookmarkStar(tab);
     }
 }
 
@@ -344,6 +345,18 @@ void BrowserApp::handle_tab_loading_state_change(BrowserTab *tab,
         TabManager::instance().updateNavigationButtons(tab);
         TabManager::instance().updateReloadButton(tab);
     }
+}
+
+void BrowserApp::handle_tab_loading_progress(BrowserTab *tab, double progress)
+{
+    if (!tab) return;
+    update_loading_progress_ui(tab, progress);
+}
+
+void BrowserApp::handle_tab_fullscreen_change(BrowserTab *tab, bool fullscreen)
+{
+    (void)tab;
+    set_window_fullscreen_state(fullscreen);
 }
 
 void BrowserApp::handle_tab_focus(BrowserTab *tab)
@@ -871,6 +884,22 @@ class BrowserClient : public CefClient,
     (void)browser;
     if (!tab_) return;
     BrowserApp::instance().handle_tab_loading_state_change(tab_, isLoading, canGoBack, canGoForward);
+  }
+
+  void OnLoadingProgressChange(CefRefPtr<CefBrowser> browser,
+                               double progress) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    if (!tab_) return;
+    BrowserApp::instance().handle_tab_loading_progress(tab_, progress);
+  }
+
+  void OnFullscreenModeChange(CefRefPtr<CefBrowser> browser,
+                              bool fullscreen) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    if (!tab_) return;
+    BrowserApp::instance().handle_tab_fullscreen_change(tab_, fullscreen);
   }
 
   void OnGotFocus(CefRefPtr<CefBrowser> browser) override {

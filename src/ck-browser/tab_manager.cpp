@@ -1,4 +1,5 @@
 #include "tab_manager.h"
+#include "bookmark_manager.h"
 
 #include <Xm/DrawingA.h>
 #include <Xm/Form.h>
@@ -1129,4 +1130,61 @@ int TabManager::countTabsWithBaseTitle(const char *base_title) const
         }
     }
     return matches;
+}
+
+void TabManager::registerBookmarkStarButton(Widget star_button)
+{
+    bookmark_star_button_ = star_button;
+}
+
+void TabManager::updateBookmarkStar(BrowserTab *tab)
+{
+    if (!bookmark_star_button_) return;
+    if (!tab) {
+        XmString lbl = XmStringCreateLocalized(const_cast<char *>("Bookmark"));
+        XtVaSetValues(bookmark_star_button_, XmNlabelString, lbl, NULL);
+        XmStringFree(lbl);
+        XtSetSensitive(bookmark_star_button_, False);
+        return;
+    }
+    XtSetSensitive(bookmark_star_button_, True);
+    std::string url = tab->current_url.empty() ? tab->pending_url : tab->current_url;
+    BookmarkGroup *root = get_bookmark_root();
+    bool bookmarked = (!url.empty() && root && find_bookmark_by_url(root, url, nullptr) != nullptr);
+    const char *text = bookmarked ? "Bookmarked" : "Bookmark";
+    XmString lbl = XmStringCreateLocalized(const_cast<char *>(text));
+    XtVaSetValues(bookmark_star_button_, XmNlabelString, lbl, NULL);
+    XmStringFree(lbl);
+}
+
+void TabManager::pushClosedTab(const std::string &url, const std::string &title)
+{
+    if (url.empty()) return;
+    constexpr size_t kMaxClosedTabs = 20;
+    closed_tabs_.push_back(ClosedTabRecord{url, title});
+    if (closed_tabs_.size() > kMaxClosedTabs) {
+        closed_tabs_.erase(closed_tabs_.begin());
+    }
+}
+
+bool TabManager::popClosedTab(ClosedTabRecord *out_record)
+{
+    if (closed_tabs_.empty()) return false;
+    if (out_record) {
+        *out_record = closed_tabs_.back();
+    }
+    closed_tabs_.pop_back();
+    return true;
+}
+
+bool TabManager::hasClosedTabs() const
+{
+    return !closed_tabs_.empty();
+}
+
+std::string TabManager::lastClosedTabTitle() const
+{
+    if (closed_tabs_.empty()) return std::string();
+    const ClosedTabRecord &rec = closed_tabs_.back();
+    return rec.title.empty() ? rec.url : rec.title;
 }

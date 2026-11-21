@@ -11,6 +11,7 @@
 #include <Xm/RowColumn.h>
 #include <Xm/SeparatoG.h>
 #include <Xm/TextF.h>
+#include <Xm/ToggleBG.h>
 #include <Xm/ToggleB.h>
 
 #include "tab_manager.h"
@@ -19,10 +20,27 @@
 
 extern void on_new_window(Widget, XtPointer, XtPointer);
 extern void on_new_tab(Widget, XtPointer, XtPointer);
+extern void on_reopen_closed_tab(Widget, XtPointer, XtPointer);
 extern void on_close_tab(Widget, XtPointer, XtPointer);
 extern void on_open_file_menu(Widget, XtPointer, XtPointer);
+extern void on_print_menu(Widget, XtPointer, XtPointer);
+extern void on_print_pdf_menu(Widget, XtPointer, XtPointer);
+extern void on_open_downloads_menu(Widget, XtPointer, XtPointer);
+extern void on_edit_cut(Widget, XtPointer, XtPointer);
+extern void on_edit_copy(Widget, XtPointer, XtPointer);
+extern void on_edit_paste(Widget, XtPointer, XtPointer);
+extern void on_edit_select_all(Widget, XtPointer, XtPointer);
+extern void on_find_in_page_menu(Widget, XtPointer, XtPointer);
+extern void on_open_preferences_menu(Widget, XtPointer, XtPointer);
+extern void on_open_history_menu(Widget, XtPointer, XtPointer);
 extern void on_add_bookmark_menu(Widget, XtPointer, XtPointer);
 extern void on_open_bookmark_manager_menu(Widget, XtPointer, XtPointer);
+extern void on_bookmark_star_activate(Widget, XtPointer, XtPointer);
+extern void on_toggle_bookmarks_bar(Widget, XtPointer, XtPointer);
+extern void on_toggle_status_bar(Widget, XtPointer, XtPointer);
+extern void on_toggle_fullscreen(Widget, XtPointer, XtPointer);
+extern void on_view_page_source(Widget, XtPointer, XtPointer);
+extern void on_view_devtools(Widget, XtPointer, XtPointer);
 extern void on_help_view(Widget, XtPointer, XtPointer);
 extern void on_help_about(Widget, XtPointer, XtPointer);
 extern void on_back(Widget, XtPointer, XtPointer);
@@ -64,6 +82,21 @@ static Widget create_menu_item_internal(Widget parent, const char *name, const c
     if (icon != XmUNSPECIFIED_PIXMAP) {
         XtVaSetValues(item, XmNlabelType, XmPIXMAP, XmNlabelPixmap, icon, NULL);
     }
+    return item;
+}
+
+static Widget create_toggle_menu_item_internal(Widget parent, const char *name, const char *label, Boolean initial)
+{
+    if (!parent) return NULL;
+    XmString xm_label = make_string_internal(label);
+    Widget item = XtVaCreateManagedWidget(name,
+                                          xmToggleButtonGadgetClass,
+                                          parent,
+                                          XmNlabelString, xm_label,
+                                          XmNset, initial,
+                                          XmNvisibleWhenOff, True,
+                                          NULL);
+    XmStringFree(xm_label);
     return item;
 }
 
@@ -145,6 +178,24 @@ static Widget create_zoom_segment(Widget parent)
 
     return frame;
 }
+
+static Widget create_empty_action_button(Widget parent, const char *name, const char *label, XtCallbackProc cb)
+{
+    XmString xm_label = make_string_internal(label);
+    Widget btn = XtVaCreateManagedWidget(name,
+                                         xmPushButtonWidgetClass,
+                                         parent,
+                                         XmNlabelString, xm_label,
+                                         XmNmarginWidth, 16,
+                                         XmNmarginHeight, 10,
+                                         XmNalignment, XmALIGNMENT_CENTER,
+                                         NULL);
+    XmStringFree(xm_label);
+    if (cb) {
+        XtAddCallback(btn, XmNactivateCallback, cb, NULL);
+    }
+    return btn;
+}
 } // namespace
 
 namespace UiBuilder {
@@ -193,35 +244,61 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
                   NULL);
     XtManageChild(menu_bar);
 
+    /* File menu */
     Widget file_menu = create_cascade_menu(menu_bar, "File", "fileMenu", 'F');
     Widget file_new_window = create_menu_item(file_menu, "fileNewWindow", "New Window");
     Widget file_new_tab = create_menu_item(file_menu, "fileNewTab", "New Tab");
+    Widget file_reopen_tab = create_menu_item(file_menu, "fileReopenTab", "Reopen Closed Tab");
     Widget file_close_tab = create_menu_item(file_menu, "fileCloseTab", "Close Tab");
     Widget file_open_file = create_menu_item(file_menu, "fileOpenFile", "Open File...");
+    XtVaCreateManagedWidget("fileSepPrint", xmSeparatorGadgetClass, file_menu, NULL);
+    Widget file_print = create_menu_item(file_menu, "filePrint", "Print...");
+    Widget file_print_pdf = create_menu_item(file_menu, "filePrintPdf", "Print to PDF...");
+    Widget file_downloads = create_menu_item(file_menu, "fileDownloads", "Downloads...");
     XtVaCreateManagedWidget("fileSep", xmSeparatorGadgetClass, file_menu, NULL);
     Widget file_exit = create_menu_item(file_menu, "fileExit", "Exit");
 
+    /* Edit menu */
+    Widget edit_menu = create_cascade_menu(menu_bar, "Edit", "editMenu", 'E');
+    Widget edit_cut = create_menu_item(edit_menu, "editCut", "Cut");
+    Widget edit_copy = create_menu_item(edit_menu, "editCopy", "Copy");
+    Widget edit_paste = create_menu_item(edit_menu, "editPaste", "Paste");
+    Widget edit_select_all = create_menu_item(edit_menu, "editSelectAll", "Select All");
+    XtVaCreateManagedWidget("editSepFind", xmSeparatorGadgetClass, edit_menu, NULL);
+    Widget edit_find = create_menu_item(edit_menu, "editFind", "Find in Page...");
+    XtVaCreateManagedWidget("editSepPrefs", xmSeparatorGadgetClass, edit_menu, NULL);
+    Widget edit_prefs = create_menu_item(edit_menu, "editPreferences", "Preferences...");
+
+    /* Navigate menu */
     Widget nav_menu = create_cascade_menu(menu_bar, "Navigate", "navigateMenu", 'N');
     Widget nav_back = create_menu_item(nav_menu, "navBack", "Go Back");
     Widget nav_forward = create_menu_item(nav_menu, "navForward", "Go Forward");
     Widget nav_reload = create_menu_item(nav_menu, "navReload", "Reload Page");
     Widget nav_open_url = create_menu_item(nav_menu, "navOpenUrl", "Open URL");
+    XtVaCreateManagedWidget("navSepHistory", xmSeparatorGadgetClass, nav_menu, NULL);
+    Widget nav_history = create_menu_item(nav_menu, "navHistory", "History...");
     Widget nav_restore = create_menu_item(nav_menu, "navRestoreSession", "Restore Session");
 
+    /* Bookmarks menu */
     Widget bookmarks_menu = create_cascade_menu(menu_bar, "Bookmarks", "bookmarksMenu", 'B');
     Widget bookmark_add = create_menu_item(bookmarks_menu, "bookmarkAdd", "Add Page...");
     Widget bookmark_open_manager = create_menu_item(bookmarks_menu, "bookmarkOpenManager", "Open Bookmark Manager...");
     XtVaCreateManagedWidget("bookmarkFavoritesSep", xmSeparatorGadgetClass, bookmarks_menu, NULL);
 
+    /* View menu */
     Widget view_menu = create_cascade_menu(menu_bar, "View", "viewMenu", 'V');
     Widget view_zoom_in = create_menu_item(view_menu, "viewZoomIn", "Zoom In");
     Widget view_zoom_out = create_menu_item(view_menu, "viewZoomOut", "Zoom Out");
     Widget view_zoom_reset = create_menu_item(view_menu, "viewZoomReset", "Reset Zoom");
-    set_menu_accelerator(view_zoom_in, "Ctrl<Key>plus", "Ctrl+Plus");
-    set_menu_accelerator(view_zoom_out, "Ctrl<Key>minus", "Ctrl+Minus");
-    set_menu_accelerator(view_zoom_reset, "Ctrl<Key>0", "Ctrl+0");
     XtVaCreateManagedWidget("viewSep1", xmSeparatorGadgetClass, view_menu, NULL);
+    Widget view_bookmarks_bar = create_toggle_menu_item_internal(view_menu, "viewBookmarksBar", "Bookmarks Bar", True);
+    Widget view_status_bar = create_toggle_menu_item_internal(view_menu, "viewStatusBar", "Status Bar", True);
+    XtVaCreateManagedWidget("viewSep2", xmSeparatorGadgetClass, view_menu, NULL);
+    Widget view_fullscreen = create_toggle_menu_item_internal(view_menu, "viewFullscreen", "Full Screen", False);
+    Widget view_source = create_menu_item(view_menu, "viewPageSource", "View Page Source");
+    Widget view_devtools = create_menu_item(view_menu, "viewDevTools", "Developer Tools");
 
+    /* Help menu */
     Widget help_menu = XmCreatePulldownMenu(menu_bar, xm_name("helpMenu"), NULL, 0);
     XmString help_label = make_string("Help");
     Widget help_cascade = XtVaCreateManagedWidget(
@@ -238,48 +315,108 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     Widget help_view = create_menu_item(help_menu, "helpView", "View Help");
     Widget help_about = create_menu_item(help_menu, "helpAbout", "About");
 
+    /* Accelerators */
     set_menu_accelerator(file_new_window, "Ctrl<Key>N", "Ctrl+N");
     set_menu_accelerator(file_new_tab, "Ctrl<Key>T", "Ctrl+T");
+    set_menu_accelerator(file_reopen_tab, "Ctrl Shift<Key>T", "Ctrl+Shift+T");
     set_menu_accelerator(file_close_tab, "Ctrl<Key>W", "Ctrl+W");
     set_menu_accelerator(file_open_file, "Ctrl<Key>O", "Ctrl+O");
+    set_menu_accelerator(file_print, "Ctrl<Key>P", "Ctrl+P");
+    set_menu_accelerator(file_downloads, "Ctrl<Key>J", "Ctrl+J");
     set_menu_accelerator(file_exit, "Alt<Key>F4", "Alt+F4");
+
+    set_menu_accelerator(edit_cut, "Ctrl<Key>X", "Ctrl+X");
+    set_menu_accelerator(edit_copy, "Ctrl<Key>C", "Ctrl+C");
+    set_menu_accelerator(edit_paste, "Ctrl<Key>V", "Ctrl+V");
+    set_menu_accelerator(edit_select_all, "Ctrl<Key>A", "Ctrl+A");
+    set_menu_accelerator(edit_find, "Ctrl<Key>F", "Ctrl+F");
+
     set_menu_accelerator(nav_back, "Alt<Key>osfLeft", "Alt+Left");
     set_menu_accelerator(nav_forward, "Alt<Key>osfRight", "Alt+Right");
     set_menu_accelerator(nav_reload, "Ctrl<Key>R", "Ctrl+R");
     set_menu_accelerator(nav_open_url, "Ctrl<Key>L", "Ctrl+L");
+    set_menu_accelerator(nav_history, "Ctrl<Key>H", "Ctrl+H");
 
+    set_menu_accelerator(bookmark_add, "Ctrl<Key>D", "Ctrl+D");
+
+    set_menu_accelerator(view_zoom_in, "Ctrl<Key>plus", "Ctrl+Plus");
+    set_menu_accelerator(view_zoom_out, "Ctrl<Key>minus", "Ctrl+Minus");
+    set_menu_accelerator(view_zoom_reset, "Ctrl<Key>0", "Ctrl+0");
+    set_menu_accelerator(view_bookmarks_bar, "Ctrl Shift<Key>B", "Ctrl+Shift+B");
+    set_menu_accelerator(view_fullscreen, "<Key>F11", "F11");
+    set_menu_accelerator(view_source, "Ctrl<Key>U", "Ctrl+U");
+    set_menu_accelerator(view_devtools, "<Key>F12", "F12");
+
+    /* Mnemonics */
     XtVaSetValues(file_new_window, XmNmnemonic, 'N', NULL);
     XtVaSetValues(file_new_tab, XmNmnemonic, 'T', NULL);
+    XtVaSetValues(file_reopen_tab, XmNmnemonic, 'R', NULL);
     XtVaSetValues(file_close_tab, XmNmnemonic, 'C', NULL);
     XtVaSetValues(file_open_file, XmNmnemonic, 'O', NULL);
+    XtVaSetValues(file_print, XmNmnemonic, 'P', NULL);
+    XtVaSetValues(file_downloads, XmNmnemonic, 'D', NULL);
     XtVaSetValues(file_exit, XmNmnemonic, 'X', NULL);
+    XtVaSetValues(edit_cut, XmNmnemonic, 't', NULL);
+    XtVaSetValues(edit_copy, XmNmnemonic, 'C', NULL);
+    XtVaSetValues(edit_paste, XmNmnemonic, 'P', NULL);
+    XtVaSetValues(edit_select_all, XmNmnemonic, 'A', NULL);
+    XtVaSetValues(edit_find, XmNmnemonic, 'F', NULL);
     XtVaSetValues(nav_back, XmNmnemonic, 'B', NULL);
     XtVaSetValues(nav_forward, XmNmnemonic, 'F', NULL);
     XtVaSetValues(nav_reload, XmNmnemonic, 'R', NULL);
     XtVaSetValues(nav_open_url, XmNmnemonic, 'O', NULL);
+    XtVaSetValues(nav_history, XmNmnemonic, 'H', NULL);
 
+    XtSetSensitive(file_reopen_tab, False);
+
+    /* Callbacks */
     XtAddCallback(file_new_window, XmNactivateCallback, on_new_window, NULL);
     XtAddCallback(file_new_tab, XmNactivateCallback, on_new_tab, NULL);
+    XtAddCallback(file_reopen_tab, XmNactivateCallback, on_reopen_closed_tab, NULL);
     XtAddCallback(file_close_tab, XmNactivateCallback, on_close_tab, NULL);
     XtAddCallback(file_open_file, XmNactivateCallback, on_open_file_menu, NULL);
-    XtAddCallback(bookmark_add, XmNactivateCallback, on_add_bookmark_menu, NULL);
-    XtAddCallback(bookmark_open_manager, XmNactivateCallback, on_open_bookmark_manager_menu, NULL);
-    XtAddCallback(help_view, XmNactivateCallback, on_help_view, NULL);
-    XtAddCallback(help_about, XmNactivateCallback, on_help_about, NULL);
-    XtAddCallback(nav_open_url, XmNactivateCallback, on_enter_url, NULL);
+    XtAddCallback(file_print, XmNactivateCallback, on_print_menu, NULL);
+    XtAddCallback(file_print_pdf, XmNactivateCallback, on_print_pdf_menu, NULL);
+    XtAddCallback(file_downloads, XmNactivateCallback, on_open_downloads_menu, NULL);
     XtAddCallback(file_exit, XmNactivateCallback, on_menu_exit, NULL);
+
+    XtAddCallback(edit_cut, XmNactivateCallback, on_edit_cut, NULL);
+    XtAddCallback(edit_copy, XmNactivateCallback, on_edit_copy, NULL);
+    XtAddCallback(edit_paste, XmNactivateCallback, on_edit_paste, NULL);
+    XtAddCallback(edit_select_all, XmNactivateCallback, on_edit_select_all, NULL);
+    XtAddCallback(edit_find, XmNactivateCallback, on_find_in_page_menu, NULL);
+    XtAddCallback(edit_prefs, XmNactivateCallback, on_open_preferences_menu, NULL);
+
     XtAddCallback(nav_back, XmNactivateCallback, on_go_back_menu, NULL);
     XtAddCallback(nav_forward, XmNactivateCallback, on_go_forward_menu, NULL);
     XtAddCallback(nav_reload, XmNactivateCallback, on_reload_menu, NULL);
+    XtAddCallback(nav_open_url, XmNactivateCallback, on_enter_url, NULL);
+    XtAddCallback(nav_history, XmNactivateCallback, on_open_history_menu, NULL);
     XtAddCallback(nav_restore, XmNactivateCallback, on_restore_session, NULL);
+
+    XtAddCallback(bookmark_add, XmNactivateCallback, on_add_bookmark_menu, NULL);
+    XtAddCallback(bookmark_open_manager, XmNactivateCallback, on_open_bookmark_manager_menu, NULL);
+
     XtAddCallback(view_zoom_in, XmNactivateCallback, on_zoom_in, NULL);
     XtAddCallback(view_zoom_out, XmNactivateCallback, on_zoom_out, NULL);
     XtAddCallback(view_zoom_reset, XmNactivateCallback, on_zoom_reset, NULL);
+    XtAddCallback(view_bookmarks_bar, XmNvalueChangedCallback, on_toggle_bookmarks_bar, NULL);
+    XtAddCallback(view_status_bar, XmNvalueChangedCallback, on_toggle_status_bar, NULL);
+    XtAddCallback(view_fullscreen, XmNvalueChangedCallback, on_toggle_fullscreen, NULL);
+    XtAddCallback(view_source, XmNactivateCallback, on_view_page_source, NULL);
+    XtAddCallback(view_devtools, XmNactivateCallback, on_view_devtools, NULL);
+
+    XtAddCallback(help_view, XmNactivateCallback, on_help_view, NULL);
+    XtAddCallback(help_about, XmNactivateCallback, on_help_about, NULL);
 
     if (handles_out) {
         handles_out->bookmarks_menu = bookmarks_menu;
         handles_out->nav_back = nav_back;
         handles_out->nav_forward = nav_forward;
+        handles_out->file_reopen_tab = file_reopen_tab;
+        handles_out->view_bookmarks_bar = view_bookmarks_bar;
+        handles_out->view_status_bar = view_status_bar;
+        handles_out->view_fullscreen = view_fullscreen;
     }
 
     return menu_bar;
@@ -303,8 +440,8 @@ Widget createToolbar(Widget parent, Widget attach_top, const MenuHandles *menu_h
     XtVaSetValues(button_row,
                   XmNorientation, XmHORIZONTAL,
                   XmNpacking, XmPACK_TIGHT,
-                  XmNspacing, 12,
-                  XmNmarginWidth, 6,
+                  XmNspacing, 8,
+                  XmNmarginWidth, 4,
                   XmNmarginHeight, 4,
                   XmNleftAttachment, XmATTACH_FORM,
                   XmNtopAttachment, XmATTACH_FORM,
@@ -371,6 +508,41 @@ Widget createToolbar(Widget parent, Widget attach_top, const MenuHandles *menu_h
         NULL);
     TabManager::instance().registerFaviconLabel(favicon);
 
+    Widget right_row = XmCreateRowColumn(toolbar, xm_name("toolbarRightButtons"), NULL, 0);
+    XtVaSetValues(right_row,
+                  XmNorientation, XmHORIZONTAL,
+                  XmNpacking, XmPACK_TIGHT,
+                  XmNspacing, 6,
+                  XmNmarginWidth, 4,
+                  XmNmarginHeight, 4,
+                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNtopAttachment, XmATTACH_FORM,
+                  XmNbottomAttachment, XmATTACH_FORM,
+                  NULL);
+    XtManageChild(right_row);
+
+    XmString star_label = make_string("Bookmark");
+    Widget bookmark_star = XtVaCreateManagedWidget("bookmarkStarButton",
+                                                   xmPushButtonWidgetClass,
+                                                   right_row,
+                                                   XmNlabelString, star_label,
+                                                   XmNmarginWidth, 8,
+                                                   XmNmarginHeight, 2,
+                                                   NULL);
+    XmStringFree(star_label);
+    XtAddCallback(bookmark_star, XmNactivateCallback, on_bookmark_star_activate, NULL);
+    TabManager::instance().registerBookmarkStarButton(bookmark_star);
+
+    XmString new_tab_label = make_string("+");
+    Widget new_tab_button = XtVaCreateManagedWidget("newTabButton",
+                                                    xmPushButtonWidgetClass,
+                                                    right_row,
+                                                    XmNlabelString, new_tab_label,
+                                                    NULL);
+    XmStringFree(new_tab_label);
+    (void)ck_toolbar_apply_icon(new_tab_button, "tab-new", "New Tab (Ctrl+T)", 24);
+    XtAddCallback(new_tab_button, XmNactivateCallback, on_new_tab, NULL);
+
     Widget url_field = XtVaCreateManagedWidget(
         "urlField",
         xmTextFieldWidgetClass, toolbar,
@@ -381,7 +553,9 @@ Widget createToolbar(Widget parent, Widget attach_top, const MenuHandles *menu_h
         XmNleftAttachment, XmATTACH_WIDGET,
         XmNleftWidget, favicon,
         XmNleftOffset, 8,
-        XmNrightAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_WIDGET,
+        XmNrightWidget, right_row,
+        XmNrightOffset, 6,
         XmNtopAttachment, XmATTACH_FORM,
         XmNbottomAttachment, XmATTACH_FORM,
         NULL);
@@ -395,9 +569,128 @@ Widget createToolbar(Widget parent, Widget attach_top, const MenuHandles *menu_h
     if (handles_out) {
         handles_out->url_field = url_field;
         handles_out->home_button = home_button;
+        handles_out->bookmark_star_button = bookmark_star;
+        handles_out->new_tab_button = new_tab_button;
     }
 
     return toolbar;
+}
+
+Widget createBookmarksBar(Widget parent, Widget attach_top, Widget *out_row)
+{
+    Widget frame = XmCreateFrame(parent, xm_name("bookmarksBarFrame"), NULL, 0);
+    XtVaSetValues(frame,
+                  XmNshadowType, XmSHADOW_ETCHED_IN,
+                  XmNmarginWidth, 4,
+                  XmNmarginHeight, 2,
+                  XmNtopAttachment, XmATTACH_WIDGET,
+                  XmNtopWidget, attach_top,
+                  XmNtopOffset, 4,
+                  XmNleftAttachment, XmATTACH_FORM,
+                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNleftOffset, 10,
+                  XmNrightOffset, 10,
+                  NULL);
+    XtManageChild(frame);
+
+    Widget row = XmCreateRowColumn(frame, xm_name("bookmarksBarRow"), NULL, 0);
+    XtVaSetValues(row,
+                  XmNorientation, XmHORIZONTAL,
+                  XmNpacking, XmPACK_TIGHT,
+                  XmNspacing, 4,
+                  XmNmarginWidth, 2,
+                  XmNmarginHeight, 2,
+                  NULL);
+    XtManageChild(row);
+
+    if (out_row) {
+        *out_row = row;
+    }
+    return frame;
+}
+
+Widget createEmptyStatePanel(Widget parent, Widget attach_top, Widget attach_bottom, EmptyStateHandles *handles_out)
+{
+    Widget frame = XmCreateFrame(parent, xm_name("emptyStateFrame"), NULL, 0);
+    XtVaSetValues(frame,
+                  XmNshadowType, XmSHADOW_ETCHED_IN,
+                  XmNtopAttachment, XmATTACH_WIDGET,
+                  XmNtopWidget, attach_top,
+                  XmNtopOffset, 10,
+                  XmNbottomAttachment, XmATTACH_WIDGET,
+                  XmNbottomWidget, attach_bottom,
+                  XmNbottomOffset, 10,
+                  XmNleftAttachment, XmATTACH_FORM,
+                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNleftOffset, 16,
+                  XmNrightOffset, 16,
+                  NULL);
+
+    Widget form = XmCreateForm(frame, xm_name("emptyStateForm"), NULL, 0);
+    XtVaSetValues(form,
+                  XmNfractionBase, 100,
+                  XmNmarginWidth, 24,
+                  XmNmarginHeight, 24,
+                  NULL);
+    XtManageChild(form);
+
+    XmString title_xm = make_string("Internet Web Browser — No Open Tabs");
+    Widget title_label = XtVaCreateManagedWidget("emptyStateTitle",
+                                                 xmLabelGadgetClass, form,
+                                                 XmNlabelString, title_xm,
+                                                 XmNalignment, XmALIGNMENT_CENTER,
+                                                 XmNtopAttachment, XmATTACH_POSITION,
+                                                 XmNtopPosition, 18,
+                                                 XmNleftAttachment, XmATTACH_FORM,
+                                                 XmNrightAttachment, XmATTACH_FORM,
+                                                 NULL);
+    XmStringFree(title_xm);
+
+    XmString info_xm = make_string("All tabs are closed. Choose an action below or enter a URL in the address bar.");
+    Widget info_label = XtVaCreateManagedWidget("emptyStateInfo",
+                                                xmLabelGadgetClass, form,
+                                                XmNlabelString, info_xm,
+                                                XmNalignment, XmALIGNMENT_CENTER,
+                                                XmNtopAttachment, XmATTACH_WIDGET,
+                                                XmNtopWidget, title_label,
+                                                XmNtopOffset, 12,
+                                                XmNleftAttachment, XmATTACH_FORM,
+                                                XmNrightAttachment, XmATTACH_FORM,
+                                                NULL);
+    XmStringFree(info_xm);
+
+    Widget actions_grid = XmCreateRowColumn(form, xm_name("emptyStateActions"), NULL, 0);
+    XtVaSetValues(actions_grid,
+                  XmNorientation, XmHORIZONTAL,
+                  XmNpacking, XmPACK_COLUMN,
+                  XmNnumColumns, 2,
+                  XmNspacing, 14,
+                  XmNmarginWidth, 16,
+                  XmNmarginHeight, 12,
+                  XmNtopAttachment, XmATTACH_WIDGET,
+                  XmNtopWidget, info_label,
+                  XmNtopOffset, 24,
+                  XmNleftAttachment, XmATTACH_POSITION,
+                  XmNleftPosition, 20,
+                  XmNrightAttachment, XmATTACH_POSITION,
+                  XmNrightPosition, 80,
+                  NULL);
+    XtManageChild(actions_grid);
+
+    (void)create_empty_action_button(actions_grid, "emptyNewTabBtn", "Open New Tab (Ctrl+T)", on_new_tab);
+    Widget reopen_btn = create_empty_action_button(actions_grid, "emptyReopenTabBtn", "Reopen Closed Tab (Ctrl+Shift+T)", on_reopen_closed_tab);
+    XtSetSensitive(reopen_btn, False);
+    (void)create_empty_action_button(actions_grid, "emptyRestoreSessionBtn", "Restore Previous Session", on_restore_session);
+    (void)create_empty_action_button(actions_grid, "emptyBookmarksBtn", "Open Bookmark Manager...", on_open_bookmark_manager_menu);
+    (void)create_empty_action_button(actions_grid, "emptyHistoryBtn", "Browse History... (Ctrl+H)", on_open_history_menu);
+    (void)create_empty_action_button(actions_grid, "emptyOpenFileBtn", "Open Local File... (Ctrl+O)", on_open_file_menu);
+
+    if (handles_out) {
+        handles_out->root_frame = frame;
+        handles_out->info_label = info_label;
+        handles_out->reopen_button = reopen_btn;
+    }
+    return frame;
 }
 
 Widget createStatusBar(Widget parent, StatusBarHandles *handles_out)
@@ -445,6 +738,11 @@ Widget createStatusBar(Widget parent, StatusBarHandles *handles_out)
                   XmNbottomAttachment, XmATTACH_FORM,
                   XmNleftOffset, 6,
                   NULL);
+
+    if (handles_out) {
+        handles_out->status_form = status_form;
+        handles_out->security_frame = status_center;
+    }
 
     return status_form;
 }

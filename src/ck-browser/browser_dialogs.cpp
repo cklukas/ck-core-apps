@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <unistd.h>
 
 extern "C" {
@@ -909,5 +910,100 @@ bool ck_browser_handle_permission_prompt(const std::string &origin,
     XtAddCallback(deny_btn, XmNactivateCallback, on_perm_deny, ctx);
 
     XtManageChild(form);
+    return true;
+}
+
+namespace {
+std::set<std::string> g_session_cert_overrides;
+
+struct CertErrorCtx {
+    Widget dialog = NULL;
+    std::string host;
+    CefRefPtr<CefCallback> callback;
+    bool resolved = false;
+};
+
+static void on_cert_proceed(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)call;
+    CertErrorCtx *ctx = (CertErrorCtx *)cd;
+    if (ctx && !ctx->resolved) {
+        ctx->resolved = true;
+        if (!ctx->host.empty()) {
+            g_session_cert_overrides.insert(ctx->host);
+        }
+        if (ctx->callback) ctx->callback->Continue();
+    }
+    if (ctx && ctx->dialog) XtDestroyWidget(ctx->dialog);
+}
+
+static void on_cert_goback(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)call;
+    CertErrorCtx *ctx = (CertErrorCtx *)cd;
+    if (ctx && !ctx->resolved) {
+        ctx->resolved = true;
+        if (ctx->callback) ctx->callback->Cancel();
+    }
+    if (ctx && ctx->dialog) XtDestroyWidget(ctx->dialog);
+}
+
+static void on_cert_destroy(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)call;
+    CertErrorCtx *ctx = (CertErrorCtx *)cd;
+    if (ctx && !ctx->resolved && ctx->callback) {
+        ctx->resolved = true;
+        ctx->callback->Cancel();
+    }
+    delete ctx;
+}
+} // namespace
+
+bool ck_browser_handle_certificate_error(int cert_error,
+                                         const std::string &request_url,
+                                         CefRefPtr<CefCallback> callback)
+{
+    if (!callback) return false;
+    std::string host = extract_host_from_url(request_url);
+    if (!host.empty() && g_session_cert_overrides.count(host) > 0) {
+        callback->Continue();
+        return true;
+    }
+    if (!g_dialogs_toplevel) return false;
+
+    CertErrorCtx *ctx = new CertErrorCtx();
+    ctx->host = host;
+    ctx->callback = callback;
+
+    Widget dlg = XmCreateWarningDialog(g_dialogs_toplevel, const_cast<char *>("certErrorDialog"), NULL, 0);
+    ctx->dialog = dlg;
+
+    std::string msg = "Your connection to " + (host.empty() ? request_url : host) + " is not private.\n\n"
+                      "Certificate error code: " + std::to_string(cert_error) + "\n"
+                      "Proceeding will allow this certificate for the current session only.";
+    XmString title = make_xm("Security Warning — Invalid Certificate");
+    XmString msg_xm = make_xm(msg);
+    XmString safe_xm = make_xm("Go Back (Safe)");
+    XmString unsafe_xm = make_xm("Proceed Anyway (Unsafe)");
+    XtVaSetValues(dlg,
+                  XmNdialogTitle, title,
+                  XmNmessageString, msg_xm,
+                  XmNokLabelString, safe_xm,
+                  XmNcancelLabelString, unsafe_xm,
+                  XmNdefaultButtonType, XmDIALOG_OK_BUTTON,
+                  NULL);
+    XmStringFree(title);
+    XmStringFree(msg_xm);
+    XmStringFree(safe_xm);
+    XmStringFree(unsafe_xm);
+
+    Widget help_b = XmMessageBoxGetChild(dlg, XmDIALOG_HELP_BUTTON);
+    if (help_b) XtUnmanageChild(help_b);
+
+    XtAddCallback(dlg, XmNokCallback, on_cert_goback, ctx);
+    XtAddCallback(dlg, XmNcancelCallback, on_cert_proceed, ctx);
+    XtAddCallback(dlg, XmNdestroyCallback, on_cert_destroy, ctx);
+    XtManageChild(dlg);
     return true;
 }

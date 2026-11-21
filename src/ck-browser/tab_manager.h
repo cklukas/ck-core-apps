@@ -63,6 +63,7 @@ public:
     void zoomIn(BrowserTab *tab);
     void zoomOut(BrowserTab *tab);
     void setTabZoomLevel(BrowserTab *tab, double level);
+    void applySavedZoomForTab(BrowserTab *tab);
     void registerFaviconLabel(Widget favicon_label);
     void updateFaviconControls(BrowserTab *tab);
     void requestFaviconDownload(BrowserTab *tab, const char *reason);

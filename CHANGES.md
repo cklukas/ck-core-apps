@@ -2,6 +2,26 @@
 
 ## 2026-11-21
 
+- Add **everyday browsing ergonomics** to **`ck-browser`**
+  (`src/ck-browser/zoom_store.h`, `src/ck-browser/zoom_store.cpp`,
+  `src/ck-browser/error_pages.h`, `src/ck-browser/error_pages.cpp`,
+  `src/ck-browser/browser_tab.h`, `src/ck-browser/tab_manager.h`,
+  `src/ck-browser/tab_manager.cpp`, `src/ck-browser/browser_dialogs.h`,
+  `src/ck-browser/browser_dialogs.cpp`, `src/ck-browser/ui_builder.cpp`,
+  `src/ck-browser/browser_app.cpp`, `src/ck-browser/ck-browser.cpp`,
+  `tests/ck_browser_zoom_test.cpp`, `Makefile`):
+  - Adds friendly CDE-styled HTML error pages on `CefLoadHandler::OnLoadError`
+    with a **Try Again** button, and a Motif security warning dialog on
+    `CefRequestHandler::OnCertificateError` with **Go Back (Safe)** and
+    session-only **Proceed Anyway (Unsafe)**.
+  - Persists per-site zoom levels in `ck-browser-zoom.tsv` and restores them
+    automatically when navigating back to a host.
+  - Adds **Mute / Unmute Tab** (`[Muted]`), **Duplicate Tab**, and **Pin / Unpin
+    Tab** (`[P]`, protected from Close Tabs to The Right) to the tab context
+    menu.
+  - Adds **File → Save Page As... (`Ctrl+S`)**, **Edit → Copy Page Link
+    (`Ctrl+Shift+C`)**, and **View → Reader Mode (`Alt+R`)**, plus unit test
+    `ck-browser-zoom-test`.
 - Add **Preferences dialog (`Edit → Preferences...`)**, clickable **SSL
   Certificate Inspector**, and updated **`ck-browser`** documentation
   (`src/ck-browser/preferences_dialog.h`, `src/ck-browser/preferences_dialog.cpp`,

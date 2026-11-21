@@ -1,6 +1,7 @@
 #include "browser_app.h"
 #include "browser_dialogs.h"
 #include "browser_tab.h"
+#include "error_pages.h"
 #include "history_ui.h"
 #include "browser_ui_bridge.h"
 #include "tab_manager.h"
@@ -268,7 +269,9 @@ void BrowserApp::handle_tab_address_change(BrowserTab *tab, const std::string &u
 {
     if (!tab) return;
     tab->current_url = url;
+    tab->reader_mode = false;
     ck_browser_record_history_visit(url, tab->title_full);
+    TabManager::instance().applySavedZoomForTab(tab);
     update_tab_security_status(tab);
     BrowserTab *current = get_current_tab();
     if (tab == current) {
@@ -609,6 +612,33 @@ class BrowserClient : public CefClient,
     CEF_REQUIRE_UI_THREAD();
     (void)httpStatusCode;
     if (!tab_ || !browser || !frame || !frame->IsMain()) return;
+    TabManager::instance().applySavedZoomForTab(tab_);
+  }
+
+  void OnLoadError(CefRefPtr<CefBrowser> browser,
+                   CefRefPtr<CefFrame> frame,
+                   ErrorCode errorCode,
+                   const CefString &errorText,
+                   const CefString &failedUrl) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    if (!frame || !frame->IsMain()) return;
+    if (errorCode == ERR_ABORTED) return;
+    std::string url = failedUrl.ToString();
+    if (url.rfind("data:", 0) == 0) return;
+    std::string data_url = ck_browser_error_page_data_url((int)errorCode, errorText.ToString(), url);
+    frame->LoadURL(data_url);
+  }
+
+  bool OnCertificateError(CefRefPtr<CefBrowser> browser,
+                          cef_errorcode_t cert_error,
+                          const CefString &request_url,
+                          CefRefPtr<CefSSLInfo> ssl_info,
+                          CefRefPtr<CefCallback> callback) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    (void)ssl_info;
+    return ck_browser_handle_certificate_error((int)cert_error, request_url.ToString(), callback);
   }
 
   bool OnOpenURLFromTab(CefRefPtr<CefBrowser> browser,

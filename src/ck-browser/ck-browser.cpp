@@ -377,6 +377,9 @@ static void ensure_tab_header_menu();
 static BrowserTab *get_visible_tab_at_index(int index);
 static int get_visible_tab_index(const BrowserTab *tab);
 static void on_tab_menu_reload(Widget w, XtPointer client_data, XtPointer call_data);
+static void on_tab_menu_mute(Widget w, XtPointer client_data, XtPointer call_data);
+static void on_tab_menu_duplicate(Widget w, XtPointer client_data, XtPointer call_data);
+static void on_tab_menu_pin(Widget w, XtPointer client_data, XtPointer call_data);
 static void on_tab_menu_close(Widget w, XtPointer client_data, XtPointer call_data);
 static void on_tab_menu_close_right(Widget w, XtPointer client_data, XtPointer call_data);
 static void on_tab_menu_move_new_window(Widget w, XtPointer client_data, XtPointer call_data);
@@ -1125,6 +1128,11 @@ void update_tab_label(BrowserTab *tab, const char *text)
     if (!tab || !tab->page) return;
     const char *label = (text && text[0]) ? text : (tab->base_title.empty() ? "New Tab" : tab->base_title.c_str());
     tab->title_full = label ? label : "";
+    std::string decorated;
+    if (tab->pinned) decorated += "[P] ";
+    if (tab->muted) decorated += "[Muted] ";
+    decorated += tab->title_full;
+    label = decorated.c_str();
 
     Dimension tabbox_width = 0;
     Widget tabbox = g_tab_stack ? find_tab_stack_tabbox(g_tab_stack) : NULL;
@@ -2180,6 +2188,27 @@ static void ensure_tab_header_menu()
                                             NULL);
     XmStringFree(reload_label);
 
+    XmString dup_label = make_string("Duplicate Tab");
+    Widget dup = XtVaCreateManagedWidget("tabMenuDuplicate", xmPushButtonGadgetClass, menu,
+                                         XmNlabelString, dup_label,
+                                         NULL);
+    XmStringFree(dup_label);
+
+    XmString mute_label = make_string("Mute / Unmute Tab");
+    Widget mute = XtVaCreateManagedWidget("tabMenuMute", xmPushButtonGadgetClass, menu,
+                                          XmNlabelString, mute_label,
+                                          NULL);
+    XmStringFree(mute_label);
+
+    XmString pin_label = make_string("Pin / Unpin Tab");
+    Widget pin = XtVaCreateManagedWidget("tabMenuPin", xmPushButtonGadgetClass, menu,
+                                         XmNlabelString, pin_label,
+                                         NULL);
+    XmStringFree(pin_label);
+    XtAddCallback(dup, XmNactivateCallback, on_tab_menu_duplicate, NULL);
+    XtAddCallback(mute, XmNactivateCallback, on_tab_menu_mute, NULL);
+    XtAddCallback(pin, XmNactivateCallback, on_tab_menu_pin, NULL);
+
     XmString close_label = make_string("Close Tab");
     Widget close = XtVaCreateManagedWidget("tabMenuClose", xmPushButtonGadgetClass, menu,
                                            XmNlabelString, close_label,
@@ -2250,6 +2279,45 @@ static void on_tab_menu_reload(Widget w, XtPointer client_data, XtPointer call_d
     resize_cef_browser_to_area(tab, "tab menu reload");
 }
 
+static void on_tab_menu_mute(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    BrowserTab *tab = g_tab_header_menu_target;
+    if (!tab) return;
+    tab->muted = !tab->muted;
+    if (tab->browser && tab->browser->GetHost()) {
+        tab->browser->GetHost()->SetAudioMuted(tab->muted);
+    }
+    update_tab_label(tab, tab->title_full.c_str());
+    set_status_label_text(tab->muted ? "Tab muted" : "Tab unmuted");
+}
+
+static void on_tab_menu_duplicate(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    BrowserTab *tab = g_tab_header_menu_target;
+    if (!tab) return;
+    std::string url = tab->current_url.empty() ? tab->pending_url : tab->current_url;
+    if (url.empty()) url = kInitialBrowserUrl;
+    open_url_in_new_tab(url, true);
+}
+
+static void on_tab_menu_pin(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    BrowserTab *tab = g_tab_header_menu_target;
+    if (!tab) return;
+    tab->pinned = !tab->pinned;
+    update_tab_label(tab, tab->title_full.c_str());
+    set_status_label_text(tab->pinned ? "Tab pinned" : "Tab unpinned");
+}
+
 static void on_tab_menu_close(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w;
@@ -2286,6 +2354,7 @@ static void on_tab_menu_close_right(Widget w, XtPointer client_data, XtPointer c
     for (int i = index + 1;; ++i) {
         BrowserTab *candidate = get_visible_tab_at_index(i);
         if (!candidate) break;
+        if (candidate->pinned) continue;
         to_close.push_back(candidate);
     }
     for (auto it = to_close.rbegin(); it != to_close.rend(); ++it) {
@@ -5148,6 +5217,111 @@ void on_print_menu(Widget w, XtPointer client_data, XtPointer call_data)
     }
 }
 
+class SaveSourceVisitor : public CefStringVisitor {
+public:
+    explicit SaveSourceVisitor(std::string path) : path_(std::move(path)) {}
+    void Visit(const CefString &string) override {
+        FILE *fp = fopen(path_.c_str(), "wb");
+        if (fp) {
+            std::string data = string.ToString();
+            fwrite(data.data(), 1, data.size(), fp);
+            fclose(fp);
+            set_status_label_text(("Saved page to " + path_).c_str());
+        } else {
+            set_status_label_text(("Failed to save page to " + path_).c_str());
+        }
+    }
+private:
+    std::string path_;
+    IMPLEMENT_REFCOUNTING(SaveSourceVisitor);
+};
+
+static void on_save_page_dialog_ok(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)client_data;
+    XmFileSelectionBoxCallbackStruct *cbs = (XmFileSelectionBoxCallbackStruct *)call_data;
+    char *path = NULL;
+    if (cbs && cbs->value && XmStringGetLtoR(cbs->value, XmFONTLIST_DEFAULT_TAG, &path) && path && path[0]) {
+        std::string out_path(path);
+        BrowserTab *tab = get_selected_tab();
+        if (tab && tab->browser && tab->browser->GetMainFrame()) {
+            tab->browser->GetMainFrame()->GetSource(new SaveSourceVisitor(out_path));
+        }
+    }
+    if (path) XtFree(path);
+    XtDestroyWidget(w);
+}
+
+void on_save_page_menu(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    if (!g_toplevel || !get_selected_tab()) return;
+    Widget dialog = XmCreateFileSelectionDialog(g_toplevel, xm_name("savePageDialog"), NULL, 0);
+    XmString title = make_string("Save Page As");
+    XmString pattern = make_string("*.html");
+    XtVaSetValues(dialog, XmNdialogTitle, title, XmNpattern, pattern, NULL);
+    XmStringFree(title);
+    XmStringFree(pattern);
+    XtAddCallback(dialog, XmNokCallback, on_save_page_dialog_ok, NULL);
+    XtAddCallback(dialog, XmNcancelCallback, (XtCallbackProc)XtDestroyWidget, dialog);
+    XtManageChild(dialog);
+}
+
+void on_copy_page_link(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    BrowserTab *tab = get_selected_tab();
+    if (!tab || !g_url_field) return;
+    std::string url = tab->current_url.empty() ? tab->pending_url : tab->current_url;
+    if (url.empty()) return;
+    /* Copy via urlField selection to X11 CLIPBOARD cleanly */
+    char *old_val = XmTextFieldGetString(g_url_field);
+    XmTextFieldSetString(g_url_field, const_cast<char *>(url.c_str()));
+    XmTextFieldSetSelection(g_url_field, 0, (XmTextPosition)url.size(), CurrentTime);
+    XmTextFieldCopy(g_url_field, CurrentTime);
+    XmTextFieldClearSelection(g_url_field, CurrentTime);
+    if (old_val) {
+        XmTextFieldSetString(g_url_field, old_val);
+        XtFree(old_val);
+    }
+    set_status_label_text("Page link copied to clipboard");
+}
+
+void on_toggle_reader_mode(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    BrowserTab *tab = get_selected_tab();
+    if (!tab || !tab->browser || !tab->browser->GetMainFrame()) return;
+    tab->reader_mode = !tab->reader_mode;
+    if (tab->reader_mode) {
+        const char *js =
+            "(function(){"
+            "if(document.getElementById('ck-reader-style')) return;"
+            "var s=document.createElement('style');"
+            "s.id='ck-reader-style';"
+            "s.textContent='html,body{background:#f4efe6 !important;color:#1f1f1f !important;"
+            "max-width:740px !important;margin:24px auto !important;padding:0 24px !important;"
+            "font-family:Georgia,serif !important;font-size:19px !important;line-height:1.7 !important;}"
+            "nav,aside,footer,header,iframe,[role=\"banner\"],[role=\"navigation\"],[role=\"complementary\"]{display:none !important;}"
+            "img{max-width:100% !important;height:auto !important;}';"
+            "document.head.appendChild(s);"
+            "})();";
+        tab->browser->GetMainFrame()->ExecuteJavaScript(js, tab->browser->GetMainFrame()->GetURL(), 0);
+        set_status_label_text("Reader Mode enabled (Alt+R to exit)");
+    } else {
+        const char *js =
+            "(function(){var s=document.getElementById('ck-reader-style');if(s)s.remove();})();";
+        tab->browser->GetMainFrame()->ExecuteJavaScript(js, tab->browser->GetMainFrame()->GetURL(), 0);
+        set_status_label_text("Reader Mode disabled");
+    }
+}
+
 class PdfPrintCallback : public CefPdfPrintCallback {
 public:
     void OnPdfPrintFinished(const CefString &path, bool ok) override {
@@ -5404,6 +5578,10 @@ bool handle_browser_keyboard_shortcut(int vk, uint32_t modifiers)
             on_forward(NULL, NULL, NULL);
             return true;
         }
+        if (vk == 'R') { /* Alt+R */
+            on_toggle_reader_mode(NULL, NULL, NULL);
+            return true;
+        }
     }
 
     if (ctrl && !alt) {
@@ -5414,6 +5592,10 @@ bool handle_browser_keyboard_shortcut(int vk, uint32_t modifiers)
         if (shift) {
             if (vk == 'T') {
                 on_reopen_closed_tab(NULL, NULL, NULL);
+                return true;
+            }
+            if (vk == 'C') {
+                on_copy_page_link(NULL, NULL, NULL);
                 return true;
             }
             if (vk == 'B') {
@@ -5436,6 +5618,7 @@ bool handle_browser_keyboard_shortcut(int vk, uint32_t modifiers)
                 case 'W': on_close_tab(NULL, NULL, NULL); return true;
                 case 'L': on_enter_url(NULL, NULL, NULL); return true;
                 case 'R': on_reload(NULL, NULL, NULL); return true;
+                case 'S': on_save_page_menu(NULL, NULL, NULL); return true;
                 case 'D': on_add_bookmark_menu(NULL, NULL, NULL); return true;
                 case 'H': on_open_history_menu(NULL, NULL, NULL); return true;
                 case 'J': on_open_downloads_menu(NULL, NULL, NULL); return true;

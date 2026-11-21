@@ -46,4 +46,8 @@ bool ck_browser_handle_permission_prompt(const std::string &origin,
                                          uint32_t requested_permissions,
                                          CefRefPtr<CefPermissionPromptCallback> callback);
 
+bool ck_browser_handle_certificate_error(int cert_error,
+                                         const std::string &request_url,
+                                         CefRefPtr<CefCallback> callback);
+
 #endif // CK_BROWSER_BROWSER_DIALOGS_H

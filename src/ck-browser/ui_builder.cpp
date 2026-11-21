@@ -23,6 +23,7 @@ extern void on_new_tab(Widget, XtPointer, XtPointer);
 extern void on_reopen_closed_tab(Widget, XtPointer, XtPointer);
 extern void on_close_tab(Widget, XtPointer, XtPointer);
 extern void on_open_file_menu(Widget, XtPointer, XtPointer);
+extern void on_save_page_menu(Widget, XtPointer, XtPointer);
 extern void on_print_menu(Widget, XtPointer, XtPointer);
 extern void on_print_pdf_menu(Widget, XtPointer, XtPointer);
 extern void on_open_downloads_menu(Widget, XtPointer, XtPointer);
@@ -30,6 +31,8 @@ extern void on_edit_cut(Widget, XtPointer, XtPointer);
 extern void on_edit_copy(Widget, XtPointer, XtPointer);
 extern void on_edit_paste(Widget, XtPointer, XtPointer);
 extern void on_edit_select_all(Widget, XtPointer, XtPointer);
+extern void on_copy_page_link(Widget, XtPointer, XtPointer);
+extern void on_toggle_reader_mode(Widget, XtPointer, XtPointer);
 extern void on_find_in_page_menu(Widget, XtPointer, XtPointer);
 extern void on_find_text_changed(Widget, XtPointer, XtPointer);
 extern void on_find_activate(Widget, XtPointer, XtPointer);
@@ -260,6 +263,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     Widget file_reopen_tab = create_menu_item(file_menu, "fileReopenTab", "Reopen Closed Tab");
     Widget file_close_tab = create_menu_item(file_menu, "fileCloseTab", "Close Tab");
     Widget file_open_file = create_menu_item(file_menu, "fileOpenFile", "Open File...");
+    Widget file_save_page = create_menu_item(file_menu, "fileSavePage", "Save Page As...");
     XtVaCreateManagedWidget("fileSepPrint", xmSeparatorGadgetClass, file_menu, NULL);
     Widget file_print = create_menu_item(file_menu, "filePrint", "Print...");
     Widget file_print_pdf = create_menu_item(file_menu, "filePrintPdf", "Print to PDF...");
@@ -273,6 +277,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     Widget edit_copy = create_menu_item(edit_menu, "editCopy", "Copy");
     Widget edit_paste = create_menu_item(edit_menu, "editPaste", "Paste");
     Widget edit_select_all = create_menu_item(edit_menu, "editSelectAll", "Select All");
+    Widget edit_copy_link = create_menu_item(edit_menu, "editCopyLink", "Copy Page Link");
     XtVaCreateManagedWidget("editSepFind", xmSeparatorGadgetClass, edit_menu, NULL);
     Widget edit_find = create_menu_item(edit_menu, "editFind", "Find in Page...");
     XtVaCreateManagedWidget("editSepPrefs", xmSeparatorGadgetClass, edit_menu, NULL);
@@ -304,6 +309,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     Widget view_status_bar = create_toggle_menu_item_internal(view_menu, "viewStatusBar", "Status Bar", True);
     XtVaCreateManagedWidget("viewSep2", xmSeparatorGadgetClass, view_menu, NULL);
     Widget view_fullscreen = create_toggle_menu_item_internal(view_menu, "viewFullscreen", "Full Screen", False);
+    Widget view_reader = create_menu_item(view_menu, "viewReaderMode", "Reader Mode");
     Widget view_source = create_menu_item(view_menu, "viewPageSource", "View Page Source");
     Widget view_devtools = create_menu_item(view_menu, "viewDevTools", "Developer Tools");
 
@@ -330,6 +336,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     set_menu_accelerator(file_reopen_tab, "Ctrl Shift<Key>T", "Ctrl+Shift+T");
     set_menu_accelerator(file_close_tab, "Ctrl<Key>W", "Ctrl+W");
     set_menu_accelerator(file_open_file, "Ctrl<Key>O", "Ctrl+O");
+    set_menu_accelerator(file_save_page, "Ctrl<Key>S", "Ctrl+S");
     set_menu_accelerator(file_print, "Ctrl<Key>P", "Ctrl+P");
     set_menu_accelerator(file_downloads, "Ctrl<Key>J", "Ctrl+J");
     set_menu_accelerator(file_exit, "Alt<Key>F4", "Alt+F4");
@@ -338,6 +345,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     set_menu_accelerator(edit_copy, "Ctrl<Key>C", "Ctrl+C");
     set_menu_accelerator(edit_paste, "Ctrl<Key>V", "Ctrl+V");
     set_menu_accelerator(edit_select_all, "Ctrl<Key>A", "Ctrl+A");
+    set_menu_accelerator(edit_copy_link, "Ctrl Shift<Key>C", "Ctrl+Shift+C");
     set_menu_accelerator(edit_find, "Ctrl<Key>F", "Ctrl+F");
 
     set_menu_accelerator(nav_back, "Alt<Key>osfLeft", "Alt+Left");
@@ -353,6 +361,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     set_menu_accelerator(view_zoom_reset, "Ctrl<Key>0", "Ctrl+0");
     set_menu_accelerator(view_bookmarks_bar, "Ctrl Shift<Key>B", "Ctrl+Shift+B");
     set_menu_accelerator(view_fullscreen, "<Key>F11", "F11");
+    set_menu_accelerator(view_reader, "Alt<Key>R", "Alt+R");
     set_menu_accelerator(view_source, "Ctrl<Key>U", "Ctrl+U");
     set_menu_accelerator(view_devtools, "<Key>F12", "F12");
 
@@ -384,6 +393,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     XtAddCallback(file_reopen_tab, XmNactivateCallback, on_reopen_closed_tab, NULL);
     XtAddCallback(file_close_tab, XmNactivateCallback, on_close_tab, NULL);
     XtAddCallback(file_open_file, XmNactivateCallback, on_open_file_menu, NULL);
+    XtAddCallback(file_save_page, XmNactivateCallback, on_save_page_menu, NULL);
     XtAddCallback(file_print, XmNactivateCallback, on_print_menu, NULL);
     XtAddCallback(file_print_pdf, XmNactivateCallback, on_print_pdf_menu, NULL);
     XtAddCallback(file_downloads, XmNactivateCallback, on_open_downloads_menu, NULL);
@@ -393,6 +403,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     XtAddCallback(edit_copy, XmNactivateCallback, on_edit_copy, NULL);
     XtAddCallback(edit_paste, XmNactivateCallback, on_edit_paste, NULL);
     XtAddCallback(edit_select_all, XmNactivateCallback, on_edit_select_all, NULL);
+    XtAddCallback(edit_copy_link, XmNactivateCallback, on_copy_page_link, NULL);
     XtAddCallback(edit_find, XmNactivateCallback, on_find_in_page_menu, NULL);
     XtAddCallback(edit_prefs, XmNactivateCallback, on_open_preferences_menu, NULL);
 
@@ -412,6 +423,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     XtAddCallback(view_bookmarks_bar, XmNvalueChangedCallback, on_toggle_bookmarks_bar, NULL);
     XtAddCallback(view_status_bar, XmNvalueChangedCallback, on_toggle_status_bar, NULL);
     XtAddCallback(view_fullscreen, XmNvalueChangedCallback, on_toggle_fullscreen, NULL);
+    XtAddCallback(view_reader, XmNactivateCallback, on_toggle_reader_mode, NULL);
     XtAddCallback(view_source, XmNactivateCallback, on_view_page_source, NULL);
     XtAddCallback(view_devtools, XmNactivateCallback, on_view_devtools, NULL);
 

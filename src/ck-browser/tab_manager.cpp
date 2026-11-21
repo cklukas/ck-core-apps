@@ -1,5 +1,6 @@
 #include "tab_manager.h"
 #include "bookmark_manager.h"
+#include "zoom_store.h"
 
 #include <Xm/DrawingA.h>
 #include <Xm/Form.h>
@@ -1046,8 +1047,31 @@ void TabManager::setTabZoomLevel(BrowserTab *tab, double level)
     if (!host) return;
     host->SetZoomLevel(level);
     tab->zoom_level = level;
+    std::string url = tab->current_url.empty() ? tab->pending_url : tab->current_url;
+    std::string host_name = extract_host_from_url(url);
+    if (!host_name.empty()) {
+        ck_browser_zoom_store().setZoom(host_name, level);
+    }
     if (tab == current_tab_) {
         updateZoomControls(tab);
+    }
+}
+
+void TabManager::applySavedZoomForTab(BrowserTab *tab)
+{
+    if (!tab || !tab->browser) return;
+    CefRefPtr<CefBrowserHost> host = tab->browser->GetHost();
+    if (!host) return;
+    std::string url = tab->current_url.empty() ? tab->pending_url : tab->current_url;
+    std::string host_name = extract_host_from_url(url);
+    if (host_name.empty()) return;
+    double saved = 0.0;
+    if (ck_browser_zoom_store().getZoom(host_name, &saved)) {
+        host->SetZoomLevel(saved);
+        tab->zoom_level = saved;
+        if (tab == current_tab_) {
+            updateZoomControls(tab);
+        }
     }
 }
 

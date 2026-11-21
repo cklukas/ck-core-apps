@@ -56,6 +56,9 @@ struct BrowserTab {
     int devtools_inspect_y = 0;
     bool devtools_show_scheduled = false;
     bool loading = false;
+    bool muted = false;
+    bool pinned = false;
+    bool reader_mode = false;
     std::string current_host;
     ~BrowserTab();
 };

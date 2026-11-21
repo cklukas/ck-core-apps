@@ -2,6 +2,18 @@
 
 ## 2026-11-21
 
+- Add **Find in Page (`Ctrl+F`)** and **global CEF keyboard shortcuts** to
+  **`ck-browser`** (`src/ck-browser/ui_builder.h`, `src/ck-browser/ui_builder.cpp`,
+  `src/ck-browser/browser_ui_bridge.h`, `src/ck-browser/browser_app.cpp`,
+  `src/ck-browser/ck-browser.cpp`):
+  - Adds a collapsible Motif Find Bar (`Prev`/`Next`, `Match Case`, live
+    `N / M` match counter via `CefFindHandler::OnFindResult`, `Enter` /
+    `Shift+Enter` stepping, and `Esc` dismiss).
+  - Wires `CefKeyboardHandler::OnPreKeyEvent` so browser shortcuts (`Ctrl+F`,
+    `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T`, `Ctrl+L`, `Ctrl+R`, `F5`, `Ctrl+D`,
+    `Ctrl+H`, `Ctrl+J`, `Ctrl+P`, `Ctrl+U`, `Ctrl+Shift+B`, `F11`, `F12`,
+    `Ctrl++/-/0`, `Ctrl+Tab`/`Ctrl+Shift+Tab`, `Alt+Left/Right`, and `Esc`)
+    work even when keyboard focus is inside the embedded Chromium viewport.
 - Add **Phase 1 UI enhancements** to **`ck-browser`** (`src/ck-browser/ui_builder.h`,
   `src/ck-browser/ui_builder.cpp`, `src/ck-browser/tab_manager.h`,
   `src/ck-browser/tab_manager.cpp`, `src/ck-browser/browser_ui_bridge.h`,

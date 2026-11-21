@@ -238,6 +238,12 @@ static Widget g_toolbar_widget = NULL;
 static Widget g_bookmarks_bar_frame = NULL;
 static Widget g_bookmarks_bar_row = NULL;
 static Widget g_status_bar_widget = NULL;
+static Widget g_find_bar_frame = NULL;
+static Widget g_find_field = NULL;
+static Widget g_find_match_case_toggle = NULL;
+static Widget g_find_count_label = NULL;
+static bool g_find_bar_visible = false;
+static std::string g_find_last_query;
 static Widget g_empty_panel_frame = NULL;
 static Widget g_empty_info_label = NULL;
 static Widget g_empty_reopen_button = NULL;
@@ -4837,15 +4843,37 @@ static void relayout_main_content_area()
         }
     }
 
+    Widget bottom_anchor = status_visible ? g_status_bar_widget : NULL;
+    if (g_find_bar_frame) {
+        if (g_find_bar_visible) {
+            if (bottom_anchor) {
+                XtVaSetValues(g_find_bar_frame,
+                              XmNbottomAttachment, XmATTACH_WIDGET,
+                              XmNbottomWidget, bottom_anchor,
+                              XmNbottomOffset, 4,
+                              NULL);
+            } else {
+                XtVaSetValues(g_find_bar_frame,
+                              XmNbottomAttachment, XmATTACH_FORM,
+                              XmNbottomOffset, 6,
+                              NULL);
+            }
+            if (!XtIsManaged(g_find_bar_frame)) XtManageChild(g_find_bar_frame);
+            bottom_anchor = g_find_bar_frame;
+        } else {
+            if (XtIsManaged(g_find_bar_frame)) XtUnmanageChild(g_find_bar_frame);
+        }
+    }
+
     auto attach_content = [&](Widget content) {
         if (!content) return;
-        if (status_visible) {
+        if (bottom_anchor) {
             XtVaSetValues(content,
                           XmNtopAttachment, XmATTACH_WIDGET,
                           XmNtopWidget, top_anchor,
                           XmNtopOffset, 8,
                           XmNbottomAttachment, XmATTACH_WIDGET,
-                          XmNbottomWidget, g_status_bar_widget,
+                          XmNbottomWidget, bottom_anchor,
                           XmNbottomOffset, 8,
                           NULL);
         } else {
@@ -5139,12 +5167,264 @@ void on_print_pdf_menu(Widget w, XtPointer client_data, XtPointer call_data)
     XtManageChild(dialog);
 }
 
+static void set_find_count_text(const char *text)
+{
+    if (!g_find_count_label) return;
+    XmString xm = make_string(text ? text : "");
+    XtVaSetValues(g_find_count_label, XmNlabelString, xm, NULL);
+    XmStringFree(xm);
+}
+
+static void run_find_query(bool forward, bool find_next)
+{
+    BrowserTab *tab = get_selected_tab();
+    if (!tab || !tab->browser || !tab->browser->GetHost() || !g_find_field) return;
+    char *raw = XmTextFieldGetString(g_find_field);
+    std::string query = raw ? raw : "";
+    if (raw) XtFree(raw);
+    if (query.empty()) {
+        tab->browser->GetHost()->StopFinding(true);
+        set_find_count_text("");
+        g_find_last_query.clear();
+        return;
+    }
+    bool match_case = g_find_match_case_toggle && XmToggleButtonGetState(g_find_match_case_toggle);
+    bool is_same = (query == g_find_last_query);
+    g_find_last_query = query;
+    tab->browser->GetHost()->Find(query, forward, match_case, find_next && is_same);
+}
+
+static void show_find_bar()
+{
+    if (!g_find_bar_frame) return;
+    g_find_bar_visible = true;
+    relayout_main_content_area();
+    if (g_find_field) {
+        BrowserTab *tab = get_selected_tab();
+        if (tab) browser_set_focus(tab, false);
+        focus_motif_widget(g_find_field);
+        char *text = XmTextFieldGetString(g_find_field);
+        if (text) {
+            size_t len = strlen(text);
+            if (len > 0) {
+                XmTextFieldSetSelection(g_find_field, 0, (XmTextPosition)len, CurrentTime);
+            }
+            XtFree(text);
+        }
+    }
+}
+
+static void hide_find_bar()
+{
+    if (!g_find_bar_visible) return;
+    g_find_bar_visible = false;
+    BrowserTab *tab = get_selected_tab();
+    if (tab && tab->browser && tab->browser->GetHost()) {
+        tab->browser->GetHost()->StopFinding(true);
+    }
+    set_find_count_text("");
+    relayout_main_content_area();
+    if (tab) {
+        focus_browser_area(tab);
+    }
+}
+
+void update_find_result_ui(BrowserTab *tab, int count, int active_ordinal, bool final_update)
+{
+    (void)final_update;
+    if (!tab || tab != get_selected_tab() || !g_find_bar_visible) return;
+    if (count <= 0) {
+        set_find_count_text("No matches");
+    } else {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%d / %d", active_ordinal, count);
+        set_find_count_text(buf);
+    }
+}
+
 void on_find_in_page_menu(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w;
     (void)client_data;
     (void)call_data;
-    set_status_label_text("Find in Page (coming in Phase 2)");
+    show_find_bar();
+}
+
+void on_find_text_changed(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    run_find_query(true, false);
+}
+
+void on_find_activate(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    run_find_query(true, true);
+}
+
+void on_find_key_press(Widget w, XtPointer client_data, XEvent *event, Boolean *continue_to_dispatch)
+{
+    (void)w;
+    (void)client_data;
+    if (!event || event->type != KeyPress) return;
+    XKeyEvent *kev = &event->xkey;
+    KeySym ks = XLookupKeysym(kev, 0);
+    if (ks == XK_Escape) {
+        hide_find_bar();
+        if (continue_to_dispatch) *continue_to_dispatch = False;
+    } else if ((ks == XK_Return || ks == XK_KP_Enter) && (kev->state & ShiftMask)) {
+        run_find_query(false, true);
+        if (continue_to_dispatch) *continue_to_dispatch = False;
+    }
+}
+
+void on_find_next(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    run_find_query(true, true);
+}
+
+void on_find_prev(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    run_find_query(false, true);
+}
+
+void on_find_match_case(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    g_find_last_query.clear();
+    run_find_query(true, false);
+}
+
+void on_find_close(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    hide_find_bar();
+}
+
+static void switch_relative_tab(int delta)
+{
+    auto &tabs = TabManager::instance().tabs();
+    if (tabs.size() <= 1 || !g_tab_stack) return;
+    BrowserTab *cur = get_selected_tab();
+    int idx = -1;
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        if (tabs[i].get() == cur) {
+            idx = (int)i;
+            break;
+        }
+    }
+    if (idx < 0) idx = 0;
+    int next = (idx + delta + (int)tabs.size()) % (int)tabs.size();
+    BrowserTab *target = tabs[(size_t)next].get();
+    if (target && target->page) {
+        XmTabStackSelectTab(target->page, True);
+        set_current_tab(target);
+    }
+}
+
+void on_open_downloads_menu(Widget w, XtPointer client_data, XtPointer call_data);
+void on_open_history_menu(Widget w, XtPointer client_data, XtPointer call_data);
+void on_open_preferences_menu(Widget w, XtPointer client_data, XtPointer call_data);
+
+bool handle_browser_keyboard_shortcut(int vk, uint32_t modifiers)
+{
+    bool ctrl = (modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
+    bool shift = (modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
+    bool alt = (modifiers & EVENTFLAG_ALT_DOWN) != 0;
+
+    if (!ctrl && !alt && !shift) {
+        if (vk == 0x1B && g_find_bar_visible) { /* Escape */
+            hide_find_bar();
+            return true;
+        }
+        if (vk == 0x74) { /* F5 */
+            on_reload(NULL, NULL, NULL);
+            return true;
+        }
+        if (vk == 0x7A) { /* F11 */
+            set_window_fullscreen_state(!g_is_fullscreen);
+            return true;
+        }
+        if (vk == 0x7B) { /* F12 */
+            on_view_devtools(NULL, NULL, NULL);
+            return true;
+        }
+    }
+
+    if (alt && !ctrl && !shift) {
+        if (vk == 0x25) { /* Alt+Left */
+            on_back(NULL, NULL, NULL);
+            return true;
+        }
+        if (vk == 0x27) { /* Alt+Right */
+            on_forward(NULL, NULL, NULL);
+            return true;
+        }
+    }
+
+    if (ctrl && !alt) {
+        if (vk == 0x09) { /* Ctrl+Tab / Ctrl+Shift+Tab */
+            switch_relative_tab(shift ? -1 : 1);
+            return true;
+        }
+        if (shift) {
+            if (vk == 'T') {
+                on_reopen_closed_tab(NULL, NULL, NULL);
+                return true;
+            }
+            if (vk == 'B') {
+                g_show_bookmarks_bar = !g_show_bookmarks_bar;
+                if (g_menu_view_bookmarks_bar) {
+                    XmToggleButtonGadgetSetState(g_menu_view_bookmarks_bar, g_show_bookmarks_bar ? True : False, False);
+                }
+                config_write_int_map("ck-browser.conf", "show_bookmarks_bar", g_show_bookmarks_bar ? 1 : 0);
+                relayout_main_content_area();
+                return true;
+            }
+            if (vk == 'I') {
+                on_view_devtools(NULL, NULL, NULL);
+                return true;
+            }
+        } else {
+            switch (vk) {
+                case 'F': show_find_bar(); return true;
+                case 'T': on_new_tab(NULL, NULL, NULL); return true;
+                case 'W': on_close_tab(NULL, NULL, NULL); return true;
+                case 'L': on_enter_url(NULL, NULL, NULL); return true;
+                case 'R': on_reload(NULL, NULL, NULL); return true;
+                case 'D': on_add_bookmark_menu(NULL, NULL, NULL); return true;
+                case 'H': on_open_history_menu(NULL, NULL, NULL); return true;
+                case 'J': on_open_downloads_menu(NULL, NULL, NULL); return true;
+                case 'P': on_print_menu(NULL, NULL, NULL); return true;
+                case 'U': on_view_page_source(NULL, NULL, NULL); return true;
+                case 'O': on_open_file_menu(NULL, NULL, NULL); return true;
+                case 'N': on_new_window(NULL, NULL, NULL); return true;
+                case '0': on_zoom_reset(NULL, NULL, NULL); return true;
+                case 0xBB: /* '+' / '=' */
+                case 0x6B: /* Numpad '+' */
+                    on_zoom_in(NULL, NULL, NULL); return true;
+                case 0xBD: /* '-' */
+                case 0x6D: /* Numpad '-' */
+                    on_zoom_out(NULL, NULL, NULL); return true;
+                default: break;
+            }
+        }
+    }
+    return false;
 }
 
 void on_open_downloads_menu(Widget w, XtPointer client_data, XtPointer call_data)
@@ -5244,6 +5524,12 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
     Widget status_bar = UiBuilder::createStatusBar(main_form, &status_handles);
     g_status_bar_widget = status_bar;
     g_security_label = status_handles.security_label;
+
+    UiBuilder::FindBarHandles find_handles;
+    g_find_bar_frame = UiBuilder::createFindBar(main_form, status_bar, &find_handles);
+    g_find_field = find_handles.text_field;
+    g_find_match_case_toggle = find_handles.match_case_toggle;
+    g_find_count_label = find_handles.count_label;
 
     UiBuilder::EmptyStateHandles empty_handles;
     g_empty_panel_frame = UiBuilder::createEmptyStatePanel(main_form,

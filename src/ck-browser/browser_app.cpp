@@ -25,8 +25,10 @@
 #include <include/cef_client.h>
 #include <include/cef_context_menu_handler.h>
 #include <include/cef_display_handler.h>
+#include <include/cef_find_handler.h>
 #include <include/cef_focus_handler.h>
 #include <include/cef_frame.h>
+#include <include/cef_keyboard_handler.h>
 #include <include/cef_life_span_handler.h>
 #include <include/cef_load_handler.h>
 #include <include/cef_menu_model.h>
@@ -370,7 +372,9 @@ void BrowserApp::handle_tab_focus(BrowserTab *tab)
 class BrowserClient : public CefClient,
                       public CefLifeSpanHandler,
                       public CefDisplayHandler,
+                      public CefFindHandler,
                       public CefFocusHandler,
+                      public CefKeyboardHandler,
                       public CefLoadHandler,
                       public CefRequestHandler,
                       public CefContextMenuHandler {
@@ -389,7 +393,15 @@ class BrowserClient : public CefClient,
     return this;
   }
 
+  CefRefPtr<CefFindHandler> GetFindHandler() override {
+    return this;
+  }
+
   CefRefPtr<CefFocusHandler> GetFocusHandler() override {
+    return this;
+  }
+
+  CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override {
     return this;
   }
 
@@ -907,6 +919,36 @@ class BrowserClient : public CefClient,
     (void)browser;
     if (!tab_) return;
     BrowserApp::instance().handle_tab_focus(tab_);
+  }
+
+  void OnFindResult(CefRefPtr<CefBrowser> browser,
+                    int identifier,
+                    int count,
+                    const CefRect &selectionRect,
+                    int activeMatchOrdinal,
+                    bool finalUpdate) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    (void)identifier;
+    (void)selectionRect;
+    if (!tab_) return;
+    update_find_result_ui(tab_, count, activeMatchOrdinal, finalUpdate);
+  }
+
+  bool OnPreKeyEvent(CefRefPtr<CefBrowser> browser,
+                     const CefKeyEvent &event,
+                     CefEventHandle os_event,
+                     bool *is_keyboard_shortcut) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    (void)os_event;
+    if (event.type == KEYEVENT_RAWKEYDOWN || event.type == KEYEVENT_KEYDOWN) {
+      if (handle_browser_keyboard_shortcut(event.windows_key_code, event.modifiers)) {
+        if (is_keyboard_shortcut) *is_keyboard_shortcut = false;
+        return true;
+      }
+    }
+    return false;
   }
 
   private:

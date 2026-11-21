@@ -36,6 +36,13 @@ struct EmptyStateHandles {
     Widget reopen_button = NULL;
 };
 
+struct FindBarHandles {
+    Widget root_frame = NULL;
+    Widget text_field = NULL;
+    Widget match_case_toggle = NULL;
+    Widget count_label = NULL;
+};
+
 XmString make_string(const char *text);
 
 Widget create_menu_item(Widget parent, const char *name, const char *label, Pixmap icon = XmUNSPECIFIED_PIXMAP);
@@ -46,6 +53,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out);
 Widget createToolbar(Widget parent, Widget attach_top, const MenuHandles *menu_handles, ToolbarHandles *handles_out);
 Widget createBookmarksBar(Widget parent, Widget attach_top, Widget *out_row);
 Widget createEmptyStatePanel(Widget parent, Widget attach_top, Widget attach_bottom, EmptyStateHandles *handles_out);
+Widget createFindBar(Widget parent, Widget attach_bottom, FindBarHandles *handles_out);
 Widget createStatusBar(Widget parent, StatusBarHandles *handles_out);
 
 void UiBuilderInit();

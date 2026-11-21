@@ -31,6 +31,13 @@ extern void on_edit_copy(Widget, XtPointer, XtPointer);
 extern void on_edit_paste(Widget, XtPointer, XtPointer);
 extern void on_edit_select_all(Widget, XtPointer, XtPointer);
 extern void on_find_in_page_menu(Widget, XtPointer, XtPointer);
+extern void on_find_text_changed(Widget, XtPointer, XtPointer);
+extern void on_find_activate(Widget, XtPointer, XtPointer);
+extern void on_find_key_press(Widget, XtPointer, XEvent *, Boolean *);
+extern void on_find_next(Widget, XtPointer, XtPointer);
+extern void on_find_prev(Widget, XtPointer, XtPointer);
+extern void on_find_match_case(Widget, XtPointer, XtPointer);
+extern void on_find_close(Widget, XtPointer, XtPointer);
 extern void on_open_preferences_menu(Widget, XtPointer, XtPointer);
 extern void on_open_history_menu(Widget, XtPointer, XtPointer);
 extern void on_add_bookmark_menu(Widget, XtPointer, XtPointer);
@@ -689,6 +696,92 @@ Widget createEmptyStatePanel(Widget parent, Widget attach_top, Widget attach_bot
         handles_out->root_frame = frame;
         handles_out->info_label = info_label;
         handles_out->reopen_button = reopen_btn;
+    }
+    return frame;
+}
+
+Widget createFindBar(Widget parent, Widget attach_bottom, FindBarHandles *handles_out)
+{
+    Widget frame = XmCreateFrame(parent, xm_name("findBarFrame"), NULL, 0);
+    XtVaSetValues(frame,
+                  XmNshadowType, XmSHADOW_ETCHED_IN,
+                  XmNmarginWidth, 6,
+                  XmNmarginHeight, 4,
+                  XmNleftAttachment, XmATTACH_FORM,
+                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNleftOffset, 10,
+                  XmNrightOffset, 10,
+                  XmNbottomAttachment, attach_bottom ? XmATTACH_WIDGET : XmATTACH_FORM,
+                  XmNbottomWidget, attach_bottom,
+                  XmNbottomOffset, 4,
+                  NULL);
+
+    Widget row = XmCreateRowColumn(frame, xm_name("findBarRow"), NULL, 0);
+    XtVaSetValues(row,
+                  XmNorientation, XmHORIZONTAL,
+                  XmNpacking, XmPACK_TIGHT,
+                  XmNspacing, 6,
+                  XmNmarginWidth, 4,
+                  XmNmarginHeight, 2,
+                  NULL);
+    XtManageChild(row);
+
+    XmString find_lbl_xm = make_string("Find:");
+    XtVaCreateManagedWidget("findBarLabel", xmLabelGadgetClass, row,
+                            XmNlabelString, find_lbl_xm, NULL);
+    XmStringFree(find_lbl_xm);
+
+    Widget field = XtVaCreateManagedWidget("findBarField",
+                                           xmTextFieldWidgetClass, row,
+                                           XmNcolumns, 28,
+                                           XmNeditable, True,
+                                           XmNcursorPositionVisible, True,
+                                           NULL);
+    XtAddCallback(field, XmNvalueChangedCallback, on_find_text_changed, NULL);
+    XtAddCallback(field, XmNactivateCallback, on_find_activate, NULL);
+    XtAddEventHandler(field, KeyPressMask, False, on_find_key_press, NULL);
+
+    XmString prev_xm = make_string("Prev");
+    Widget prev_btn = XtVaCreateManagedWidget("findPrevButton", xmPushButtonWidgetClass, row,
+                                              XmNlabelString, prev_xm, NULL);
+    XmStringFree(prev_xm);
+    (void)ck_toolbar_apply_icon(prev_btn, "find-previous", "Previous Match (Shift+Enter)", 16);
+    XtAddCallback(prev_btn, XmNactivateCallback, on_find_prev, NULL);
+
+    XmString next_xm = make_string("Next");
+    Widget next_btn = XtVaCreateManagedWidget("findNextButton", xmPushButtonWidgetClass, row,
+                                              XmNlabelString, next_xm, NULL);
+    XmStringFree(next_xm);
+    (void)ck_toolbar_apply_icon(next_btn, "find-next", "Next Match (Enter)", 16);
+    XtAddCallback(next_btn, XmNactivateCallback, on_find_next, NULL);
+
+    XmString case_xm = make_string("Match Case");
+    Widget case_toggle = XtVaCreateManagedWidget("findMatchCase", xmToggleButtonWidgetClass, row,
+                                                 XmNlabelString, case_xm,
+                                                 XmNset, False,
+                                                 NULL);
+    XmStringFree(case_xm);
+    XtAddCallback(case_toggle, XmNvalueChangedCallback, on_find_match_case, NULL);
+
+    XmString count_xm = make_string("");
+    Widget count_label = XtVaCreateManagedWidget("findCountLabel", xmLabelGadgetClass, row,
+                                                 XmNlabelString, count_xm,
+                                                 XmNrecomputeSize, True,
+                                                 NULL);
+    XmStringFree(count_xm);
+
+    XmString close_xm = make_string("Close");
+    Widget close_btn = XtVaCreateManagedWidget("findCloseButton", xmPushButtonWidgetClass, row,
+                                               XmNlabelString, close_xm, NULL);
+    XmStringFree(close_xm);
+    (void)ck_toolbar_apply_icon(close_btn, "window-close", "Close Find Bar (Esc)", 16);
+    XtAddCallback(close_btn, XmNactivateCallback, on_find_close, NULL);
+
+    if (handles_out) {
+        handles_out->root_frame = frame;
+        handles_out->text_field = field;
+        handles_out->match_case_toggle = case_toggle;
+        handles_out->count_label = count_label;
     }
     return frame;
 }

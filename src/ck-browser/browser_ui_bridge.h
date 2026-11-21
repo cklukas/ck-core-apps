@@ -26,6 +26,8 @@ void set_current_tab(BrowserTab *tab);
 void set_status_label_text(const char *text);
 void update_loading_progress_ui(BrowserTab *tab, double progress);
 void set_window_fullscreen_state(bool fullscreen);
+void update_find_result_ui(BrowserTab *tab, int count, int active_ordinal, bool final_update);
+bool handle_browser_keyboard_shortcut(int windows_key_code, uint32_t modifiers);
 BrowserTab *get_selected_tab();
 BrowserTab *get_current_tab();
 std::string extract_host_from_url(const std::string &url);

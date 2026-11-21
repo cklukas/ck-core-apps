@@ -35,6 +35,7 @@ struct EmptyStateHandles {
     Widget root_frame = NULL;
     Widget info_label = NULL;
     Widget reopen_button = NULL;
+    Widget quick_links_row = NULL;
 };
 
 struct FindBarHandles {

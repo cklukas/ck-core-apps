@@ -715,10 +715,41 @@ Widget createEmptyStatePanel(Widget parent, Widget attach_top, Widget attach_bot
     (void)create_empty_action_button(actions_grid, "emptyHistoryBtn", "Browse History... (Ctrl+H)", on_open_history_menu);
     (void)create_empty_action_button(actions_grid, "emptyOpenFileBtn", "Open Local File... (Ctrl+O)", on_open_file_menu);
 
+    XmString ql_title_xm = make_string("Favorites & Recent Sites:");
+    Widget ql_title = XtVaCreateManagedWidget("emptyQuickLinksTitle",
+                                              xmLabelGadgetClass, form,
+                                              XmNlabelString, ql_title_xm,
+                                              XmNalignment, XmALIGNMENT_CENTER,
+                                              XmNtopAttachment, XmATTACH_WIDGET,
+                                              XmNtopWidget, actions_grid,
+                                              XmNtopOffset, 20,
+                                              XmNleftAttachment, XmATTACH_FORM,
+                                              XmNrightAttachment, XmATTACH_FORM,
+                                              NULL);
+    XmStringFree(ql_title_xm);
+
+    Widget quick_links_row = XmCreateRowColumn(form, xm_name("emptyQuickLinksRow"), NULL, 0);
+    XtVaSetValues(quick_links_row,
+                  XmNorientation, XmHORIZONTAL,
+                  XmNpacking, XmPACK_TIGHT,
+                  XmNspacing, 8,
+                  XmNmarginWidth, 8,
+                  XmNmarginHeight, 6,
+                  XmNtopAttachment, XmATTACH_WIDGET,
+                  XmNtopWidget, ql_title,
+                  XmNtopOffset, 8,
+                  XmNleftAttachment, XmATTACH_POSITION,
+                  XmNleftPosition, 12,
+                  XmNrightAttachment, XmATTACH_POSITION,
+                  XmNrightPosition, 88,
+                  NULL);
+    XtManageChild(quick_links_row);
+
     if (handles_out) {
         handles_out->root_frame = frame;
         handles_out->info_label = info_label;
         handles_out->reopen_button = reopen_btn;
+        handles_out->quick_links_row = quick_links_row;
     }
     return frame;
 }

@@ -4,6 +4,7 @@
 #include "content_blocker.h"
 #include "error_pages.h"
 #include "history_ui.h"
+#include "ipc_server.h"
 #include "browser_ui_bridge.h"
 #include "tab_manager.h"
 #include "x11_env.h"
@@ -33,6 +34,7 @@ extern "C" {
 #include <include/cef_client.h>
 #include <include/cef_context_menu_handler.h>
 #include <include/cef_display_handler.h>
+#include <include/cef_drag_handler.h>
 #include <include/cef_find_handler.h>
 #include <include/cef_focus_handler.h>
 #include <include/cef_frame.h>
@@ -108,6 +110,15 @@ int BrowserApp::run_main(int argc, char *argv[])
     int preflight_exit = run_cef_preflight(argc, argv, cef_app, &preflight);
     if (preflight_exit >= 0) {
         return preflight_exit;
+    }
+    if (!preflight.private_mode && !preflight.force_new_window) {
+        std::string sock = ck_browser_ipc_default_socket_path();
+        std::string handoff_url = preflight.has_startup_url ? preflight.startup_url : "";
+        if (ck_browser_ipc_try_send_url(sock, handoff_url)) {
+            fprintf(stderr, "[ck-browser] forwarded launch to existing primary instance (%s)\n",
+                    handoff_url.empty() ? "RAISE" : handoff_url.c_str());
+            return 0;
+        }
     }
     private_mode_ = preflight.private_mode;
     reload_privacy_settings();
@@ -426,6 +437,7 @@ class BrowserClient : public CefClient,
                       public CefDisplayHandler,
                       public CefDialogHandler,
                       public CefDownloadHandler,
+                      public CefDragHandler,
                       public CefFindHandler,
                       public CefFocusHandler,
                       public CefJSDialogHandler,
@@ -455,6 +467,10 @@ class BrowserClient : public CefClient,
   }
 
   CefRefPtr<CefDownloadHandler> GetDownloadHandler() override {
+    return this;
+  }
+
+  CefRefPtr<CefDragHandler> GetDragHandler() override {
     return this;
   }
 
@@ -1126,6 +1142,25 @@ class BrowserClient : public CefClient,
     CEF_REQUIRE_UI_THREAD();
     (void)browser;
     ck_browser_handle_download_updated(download_item, callback);
+  }
+
+  bool OnDragEnter(CefRefPtr<CefBrowser> browser,
+                   CefRefPtr<CefDragData> dragData,
+                   DragOperationsMask mask) override {
+    CEF_REQUIRE_UI_THREAD();
+    (void)browser;
+    (void)mask;
+    if (dragData && dragData->IsFile()) {
+      std::vector<CefString> paths;
+      if (dragData->GetFilePaths(paths) && !paths.empty()) {
+        std::string p = paths[0].ToString();
+        if (!p.empty() && p[0] == '/') {
+          open_url_in_new_tab("file://" + p, true);
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   bool OnJSDialog(CefRefPtr<CefBrowser> browser,
@@ -1972,11 +2007,17 @@ int BrowserApp::run_cef_preflight(int argc, char *argv[], CefRefPtr<CefApp> cef_
     state->has_startup_url = parse_startup_url_arg(argc, argv, &state->startup_url);
     parse_cache_suffix_arg(argc, argv, &state->cache_suffix);
     for (int i = 1; i < argc; ++i) {
-        if (argv[i] && strcmp(argv[i], "--ck-private") == 0) {
+        if (!argv[i]) continue;
+        if (strcmp(argv[i], "--ck-private") == 0) {
             state->private_mode = true;
-        }
-        if (argv[i] && strcmp(argv[i], "--ck-new-window") == 0) {
+        } else if (strcmp(argv[i], "--ck-new-window") == 0) {
             state->force_new_window = true;
+        } else if (!state->has_startup_url && argv[i][0] != '-') {
+            std::string candidate = argv[i];
+            if (candidate.find("://") != std::string::npos || candidate[0] == '/') {
+                state->startup_url = normalize_url(candidate.c_str());
+                state->has_startup_url = !state->startup_url.empty();
+            }
         }
     }
     if (state->private_mode && state->cache_suffix.empty()) {

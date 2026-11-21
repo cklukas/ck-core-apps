@@ -16,9 +16,20 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
 
 - **Tabbed Motif interface (`XmTabStack`):**
   - Uses proportional scrolled tabs (`XmTABS_SCROLLED` + `XmNtabOverflowMenu = True`) with mouse-wheel tab scrolling, middle-click tab closing, a bounded **Reopen Closed Tab** (`Ctrl+Shift+T`) stack, and a right-hand `<` / `>` / `▾` overflow menu.
-  - Closing the last open tab keeps the window open and shows a dedicated **No Open Tabs** Motif start panel with large action buttons (New Tab, Reopen Closed Tab, Restore Previous Session, Bookmark Manager, History, Open Local File).
+  - Closing the last open tab keeps the window open and shows a dedicated **No Open Tabs** Motif start panel with large action buttons plus clickable **Favorites & Recent Sites** quick-launch buttons.
   - **Theme-colored active tabs:** An injected renderer bridge inspects `<meta name="theme-color">` and document background styles to tint the active Motif tab header to match the current site.
-  - **Right-click tab menu:** Supports **Reload**, **Close Tab**, **Close Tabs to The Right**, and **Move Tab to New Window**.
+  - **Right-click tab menu:** Supports **Reload**, **Duplicate Tab**, **Mute / Unmute Tab** (`[Muted]`), **Pin / Unpin Tab** (`[P]`, protected from Close Tabs to The Right), **Close Tab**, **Close Tabs to The Right**, and **Move Tab to New Window**.
+- **Error pages, per-site zoom & Reader Mode:**
+  - Shows clean CDE-styled HTML error pages on load failures with a **Try Again** button, and a Motif security warning dialog on invalid TLS certificates with **Go Back (Safe)** and session-only **Proceed Anyway (Unsafe)**.
+  - Persists per-site zoom levels (`ck-browser-zoom.tsv`) and restores them automatically per host.
+  - Includes **File → Save Page As... (`Ctrl+S`)**, **Edit → Copy Page Link (`Ctrl+Shift+C`)**, and **View → Reader Mode (`Alt+R`)**.
+- **Privacy, Speed & Power-User Controls:**
+  - **Private Windows (`Ctrl+Shift+N` / `--ck-private`):** Ephemeral session cookies, disabled history logging, and `[Private]` window title.
+  - **Opt-in Ad & Tracker Blocker:** Toggleable in `Edit → Preferences... → Privacy` (off by default), combining a built-in domain list with optional `$XDG_CONFIG_HOME/ck-core/ck-browser-blocklist.txt`.
+  - **Popup Blocker, Proxy & User-Agent:** Blocks unsolicited popups with `View → Allow Blocked Popups`, and provides **System / Direct / Manual Proxy** and **Custom User-Agent** settings in `Edit → Preferences... → Network`.
+- **Single-instance CDE handoff, Drag & Drop & Built-in Help:**
+  - Running `ck-browser <url>` while a primary browser window is open forwards the URL over `$XDG_RUNTIME_DIR/ck-browser.sock` to open a new tab and raise the existing window (bypassed with `--ck-new-window` or `--ck-private`).
+  - Supports dropping local files from CDE File Manager onto the browser (`CefDragHandler`) and provides a scrollable Motif Quick Reference under **Help → View Help**.
 - **Navigation toolbar, Bookmarks Bar & status bar:**
   - **Back** / **Forward** (right-click either button for a per-tab session history dropdown), **Reload / Stop**, **Home** (right-click to set blank or current page), live **favicon** badge, **URL entry field** with live bookmark + history autocomplete, quick **Bookmark** status button, and **New Tab (`+`)** button.
   - **First-use search engine prompt:** When non-URL text is entered in the address bar for the first time, `ck-browser` prompts to choose a search engine (DuckDuckGo, Startpage, Wikipedia, Google, or a custom `%s` URL template) or disable auto-search for direct URL/host lookup.
@@ -46,14 +57,17 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+N` | **File → New Window** |
+| `Ctrl+Shift+N` | **File → New Private Window** |
 | `Ctrl+T` | **File → New Tab** |
 | `Ctrl+Shift+T` | **File → Reopen Closed Tab** |
 | `Ctrl+W` | **File → Close Tab** (also middle-click on tab) |
 | `Ctrl+O` | **File → Open File...** (`file://` picker) |
+| `Ctrl+S` | **File → Save Page As...** |
 | `Ctrl+P` | **File → Print...** |
 | `Ctrl+J` | **File → Downloads...** |
 | `Alt+F4` | **File → Exit** |
 | `Ctrl+X` / `C` / `V` / `A` | **Edit → Cut / Copy / Paste / Select All** |
+| `Ctrl+Shift+C` | **Edit → Copy Page Link** |
 | `Ctrl+F` | **Edit → Find in Page...** (`Esc` closes Find Bar) |
 | `Alt+Left` / `Alt+Right` | **Navigate → Go Back / Go Forward** |
 | `Ctrl+R` / `F5` | **Navigate → Reload Page** |
@@ -63,6 +77,7 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
 | `Ctrl+1` .. `Ctrl+9` | Open the first nine pinned **Bookmarks** menu favorites |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | **View → Zoom In / Zoom Out / Reset Zoom** |
 | `Ctrl+Shift+B` | **View → Bookmarks Bar** |
+| `Alt+R` | **View → Reader Mode** |
 | `F11` | **View → Full Screen** |
 | `Ctrl+U` | **View → View Page Source** |
 | `F12` / `Ctrl+Shift+I` | **View → Developer Tools** |
@@ -83,21 +98,26 @@ make -j6 ck-browser \
 ### Command-line options
 
 ```sh
-ck-browser [-session <id>] [--ck-open-url=<url>] [--ck-cache-suffix=<suffix>] [Xt options...]
+ck-browser [-session <id>] [--ck-new-window] [--ck-private] [--ck-open-url=<url>] [--ck-cache-suffix=<suffix>] [<url>] [Xt options...]
 ```
 
 | Flag | Purpose |
 | --- | --- |
 | `-session <id>` | Restores CDE session window geometry, active tab index, and up to 100 open tab URLs. |
+| `--ck-new-window` | Forces a new browser window instead of forwarding to an existing primary instance. |
+| `--ck-private` | Launches a Private window with ephemeral cookies and no history recording. |
 | `--ck-open-url=<url>` | Opens the specified URL on startup (used automatically when moving a tab or link to a new window). |
 | `--ck-cache-suffix=<suffix>` | Appends `-<suffix>` to CEF's cache path so concurrent multi-window browser processes do not contend on Chromium's cache lock. |
 
 ## Configuration and runtime files
 
-- `$XDG_CONFIG_HOME/ck-core/ck-browser.conf`: UI visibility, search engine mode/preset, and download settings.
+- `$XDG_CONFIG_HOME/ck-core/ck-browser.conf`: UI visibility, search engine mode/preset, download settings, blocker/popup/proxy/User-Agent preferences.
 - `$XDG_CONFIG_HOME/ck-core/bookmarks.html` (default `~/.config/ck-core/bookmarks.html`): Netscape bookmark store with embedded favicons.
 - `$XDG_CONFIG_HOME/ck-core/ck-browser-permissions.tsv`: Remembered per-origin site permission decisions.
+- `$XDG_CONFIG_HOME/ck-core/ck-browser-zoom.tsv`: Remembered per-host zoom levels.
+- `$XDG_CONFIG_HOME/ck-core/ck-browser-blocklist.txt`: Optional user domain blocklist for the opt-in ad/tracker blocker.
 - `$XDG_CONFIG_HOME/ck-core/ck-browser.homepage`: Custom homepage URL.
 - `$XDG_CONFIG_HOME/ck-core/ck-browser.lastsession`: Last closed window's tab list, restorable at any time via **Navigate → Restore Session**.
 - `$XDG_DATA_HOME/ck-core/ck-browser-history.tsv`: Persistent browsing history (up to 5,000 deduplicated entries).
+- `$XDG_RUNTIME_DIR/ck-browser.sock`: Unix domain socket for single-instance tab handoff.
 - `$XDG_CACHE_HOME/ck-core/ck-browser-cache*` (or `./build/ck-browser-cache*` in a build tree) and `ck-browser-cef.log`: CEF profile cache and log.

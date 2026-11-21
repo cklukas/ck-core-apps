@@ -2,6 +2,21 @@
 
 ## 2026-11-21
 
+- Add **CDE & Motif desktop integration** to **`ck-browser`**
+  (`src/ck-browser/ipc_server.h`, `src/ck-browser/ipc_server.cpp`,
+  `src/ck-browser/browser_app.cpp`, `src/ck-browser/ui_builder.h`,
+  `src/ck-browser/ui_builder.cpp`, `src/ck-browser/ck-browser.cpp`,
+  `tests/ck_browser_ipc_test.cpp`, `docs/companions/ck-browser.md`, `Makefile`):
+  - Adds **single-instance tab handoff** over `$XDG_RUNTIME_DIR/ck-browser.sock`
+    so invoking `ck-browser <url>` from another CDE app opens a new tab in the
+    existing window and raises it (bypassed with `--ck-new-window` or
+    `--ck-private`).
+  - Adds `CefDragHandler` file-drop support to open local files dropped from CDE
+    File Manager, populates live **Favorites & Recent Sites** quick-launch
+    buttons on the **No Open Tabs** panel, and replaces the placeholder
+    **Help → View Help** dialog with a scrollable Motif Quick Reference.
+  - Adds unit test `ck-browser-ipc-test` and updates
+    `docs/companions/ck-browser.md`.
 - Add **Privacy, Speed & Power-User controls** to **`ck-browser`**
   (`src/ck-browser/content_blocker.h`, `src/ck-browser/content_blocker.cpp`,
   `src/ck-browser/browser_tab.h`, `src/ck-browser/browser_app.h`,

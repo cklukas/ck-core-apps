@@ -19,6 +19,7 @@
 #endif
 #include <Xm/TabBox.h>
 #include <Xm/TabStack.h>
+#include <Xm/Text.h>
 #include <Xm/TextF.h>
 #include <Xm/ToggleB.h>
 #include <Xm/ToggleBG.h>
@@ -55,6 +56,7 @@
 #include "browser_app.h"
 #include "browser_dialogs.h"
 #include "history_ui.h"
+#include "ipc_server.h"
 #include "preferences_dialog.h"
 
 extern "C" {
@@ -250,6 +252,12 @@ static std::string g_find_last_query;
 static Widget g_empty_panel_frame = NULL;
 static Widget g_empty_info_label = NULL;
 static Widget g_empty_reopen_button = NULL;
+static Widget g_empty_quick_links_row = NULL;
+static std::vector<Widget> g_empty_quick_link_buttons;
+static int g_ipc_listen_fd = -1;
+static std::string g_ipc_socket_path;
+static XtInputId g_ipc_input_id = 0;
+static Widget g_help_dialog = NULL;
 static Widget g_menu_reopen_tab = NULL;
 static Widget g_menu_view_bookmarks_bar = NULL;
 static Widget g_menu_view_status_bar = NULL;
@@ -2940,19 +2948,108 @@ void on_help_about(Widget w, XtPointer client_data, XtPointer call_data)
     XtPopup(shell, XtGrabNone);
 }
 
+static void on_help_dialog_destroy(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    g_help_dialog = NULL;
+}
+
 void on_help_view(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w;
     (void)client_data;
     (void)call_data;
     if (!g_toplevel) return;
-    Widget dialog = XmCreateInformationDialog(g_toplevel, xm_name("browserHelpDialog"), NULL, 0);
-    XmString msg = make_string("Help will be added once browsing features are implemented.");
-    XtVaSetValues(dialog, XmNmessageString, msg, NULL);
-    XmStringFree(msg);
-    XtAddCallback(dialog, XmNokCallback, (XtCallbackProc)XtDestroyWidget, dialog);
-    XtUnmanageChild(XmMessageBoxGetChild(dialog, XmDIALOG_HELP_BUTTON));
-    XtManageChild(dialog);
+    if (g_help_dialog && XtIsWidget(g_help_dialog)) {
+        XtManageChild(g_help_dialog);
+        return;
+    }
+
+    Arg args[4];
+    int n = 0;
+    XmString title = make_string("Internet Web Browser — Help");
+    XtSetArg(args[n], XmNdialogTitle, title); n++;
+    XtSetArg(args[n], XmNwidth, 640); n++;
+    XtSetArg(args[n], XmNheight, 480); n++;
+    Widget form = XmCreateFormDialog(g_toplevel, xm_name("browserHelpDialog"), args, n);
+    XmStringFree(title);
+    g_help_dialog = form;
+    XtAddCallback(form, XmNdestroyCallback, on_help_dialog_destroy, NULL);
+
+    XmString close_xm = make_string("Close");
+    Widget close_btn = XtVaCreateManagedWidget("helpCloseBtn", xmPushButtonWidgetClass, form,
+                                               XmNlabelString, close_xm,
+                                               XmNmarginWidth, 16,
+                                               XmNmarginHeight, 4,
+                                               XmNbottomAttachment, XmATTACH_FORM,
+                                               XmNbottomOffset, 10,
+                                               XmNrightAttachment, XmATTACH_FORM,
+                                               XmNrightOffset, 12,
+                                               NULL);
+    XmStringFree(close_xm);
+    XtAddCallback(close_btn, XmNactivateCallback, (XtCallbackProc)XtDestroyWidget, form);
+
+    static const char *kHelpText =
+        "Internet Web Browser (ck-browser) — Quick Reference\n"
+        "===================================================\n\n"
+        "NAVIGATION & TABS\n"
+        "  Ctrl+T              Open New Tab\n"
+        "  Ctrl+W              Close Tab (or middle-click a tab header)\n"
+        "  Ctrl+Shift+T        Reopen Closed Tab\n"
+        "  Ctrl+Tab / Shift    Switch to Next / Previous Tab\n"
+        "  Ctrl+N              Open New Window\n"
+        "  Ctrl+Shift+N        Open New Private Window (no history / ephemeral cookies)\n"
+        "  Ctrl+L              Focus Address Bar (with Bookmark & History autocomplete)\n"
+        "  Alt+Left / Right    Go Back / Forward (right-click buttons for tab history)\n"
+        "  Ctrl+R / F5         Reload Page\n"
+        "  Right-click Tab     Reload, Duplicate, Mute/Unmute, Pin/Unpin, Close\n\n"
+        "PAGE TOOLS & VIEW\n"
+        "  Ctrl+F              Find in Page (Enter = Next, Shift+Enter = Prev, Esc = Close)\n"
+        "  Ctrl+S / Ctrl+P     Save Page As... / Print... (also Print to PDF in File)\n"
+        "  Ctrl+Shift+C        Copy Current Page Link\n"
+        "  Alt+R               Toggle Reader Mode\n"
+        "  Ctrl+Shift+B        Show / Hide Bookmarks Bar\n"
+        "  Ctrl++ / - / 0      Zoom In / Out / Reset (saved automatically per site)\n"
+        "  F11                 Toggle Full Screen\n"
+        "  Ctrl+U / F12        View Page Source / Developer Tools\n\n"
+        "BOOKMARKS, HISTORY, DOWNLOADS & PRIVACY\n"
+        "  Ctrl+D              Add / Edit Bookmark for Current Page\n"
+        "  Ctrl+H              Open Browsing History Manager\n"
+        "  Ctrl+J              Open Downloads Manager (or click Downloads in status bar)\n"
+        "  Click Security bar  Inspect TLS/SSL Certificate Details\n"
+        "  Edit -> Preferences Configure Homepage, Search Engine, Downloads, Ad/Tracker\n"
+        "                      Blocker, Popup Blocker, Proxy, and Custom User-Agent.\n\n"
+        "CDE INTEGRATION & CLI\n"
+        "  ck-browser <url>    Opens <url> as a new tab in the running browser window\n"
+        "  --ck-new-window     Force a separate window\n"
+        "  --ck-private        Start a Private window\n"
+        "  Drag & Drop         Drop local .html / .pdf / image files onto the browser\n";
+
+    Arg targs[6];
+    int tn = 0;
+    XtSetArg(targs[tn], XmNeditMode, XmMULTI_LINE_EDIT); tn++;
+    XtSetArg(targs[tn], XmNeditable, False); tn++;
+    XtSetArg(targs[tn], XmNcursorPositionVisible, False); tn++;
+    XtSetArg(targs[tn], XmNwordWrap, True); tn++;
+    XtSetArg(targs[tn], XmNvalue, const_cast<char *>(kHelpText)); tn++;
+    Widget text = XmCreateScrolledText(form, xm_name("helpScrolledText"), targs, tn);
+    XtManageChild(text);
+    Widget sw = XtParent(text);
+    XtVaSetValues(sw,
+                  XmNtopAttachment, XmATTACH_FORM,
+                  XmNtopOffset, 10,
+                  XmNleftAttachment, XmATTACH_FORM,
+                  XmNleftOffset, 10,
+                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNrightOffset, 10,
+                  XmNbottomAttachment, XmATTACH_WIDGET,
+                  XmNbottomWidget, close_btn,
+                  XmNbottomOffset, 10,
+                  NULL);
+
+    XtManageChild(form);
 }
 
 void on_add_bookmark_menu(Widget w, XtPointer client_data, XtPointer call_data)
@@ -5021,6 +5118,89 @@ static void relayout_main_content_area()
     }
 }
 
+static void on_empty_quick_link_activate(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)call_data;
+    std::string *url = (std::string *)client_data;
+    if (url && !url->empty()) {
+        open_url_in_new_tab(*url, true);
+    }
+}
+
+static void on_empty_quick_link_destroy(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)call_data;
+    delete (std::string *)client_data;
+}
+
+static void rebuild_empty_quick_links()
+{
+    if (!g_empty_quick_links_row) return;
+    for (Widget w : g_empty_quick_link_buttons) {
+        if (w) XtDestroyWidget(w);
+    }
+    g_empty_quick_link_buttons.clear();
+
+    std::vector<std::pair<std::string, std::string>> links;
+    BookmarkGroup *root = get_bookmark_root();
+    if (root) {
+        std::vector<BookmarkEntry *> favs;
+        collect_bookmark_menu_entries(root, favs);
+        for (BookmarkEntry *e : favs) {
+            if (!e || e->url.empty()) continue;
+            links.push_back({e->name.empty() ? e->url : e->name, e->url});
+            if (links.size() >= 4) break;
+        }
+    }
+    const auto &hist = ck_browser_history().entries();
+    for (const auto &h : hist) {
+        if (links.size() >= 6) break;
+        bool dup = false;
+        for (const auto &l : links) {
+            if (l.second == h.url) { dup = true; break; }
+        }
+        if (dup) continue;
+        links.push_back({h.title.empty() ? h.url : h.title, h.url});
+    }
+
+    for (const auto &l : links) {
+        std::string lbl = l.first;
+        if (lbl.size() > 24) lbl = lbl.substr(0, 21) + "...";
+        XmString xm = make_string(lbl.c_str());
+        Widget btn = XtVaCreateManagedWidget("emptyQuickLinkBtn",
+                                             xmPushButtonWidgetClass,
+                                             g_empty_quick_links_row,
+                                             XmNlabelString, xm,
+                                             XmNmarginWidth, 10,
+                                             XmNmarginHeight, 5,
+                                             NULL);
+        XmStringFree(xm);
+        std::string *url_copy = new std::string(l.second);
+        XtAddCallback(btn, XmNactivateCallback, on_empty_quick_link_activate, url_copy);
+        XtAddCallback(btn, XmNdestroyCallback, on_empty_quick_link_destroy, url_copy);
+        g_empty_quick_link_buttons.push_back(btn);
+    }
+}
+
+static void on_ipc_input(XtPointer client_data, int *source, XtInputId *id)
+{
+    (void)client_data;
+    (void)id;
+    if (!source || *source < 0) return;
+    std::string url;
+    while (ck_browser_ipc_accept_message(*source, &url)) {
+        if (!url.empty()) {
+            open_url_in_new_tab(url, true);
+        }
+        if (g_toplevel && XtIsRealized(g_toplevel)) {
+            XMapRaised(XtDisplay(g_toplevel), XtWindow(g_toplevel));
+            XFlush(XtDisplay(g_toplevel));
+        }
+    }
+}
+
 static void update_empty_state_ui()
 {
     bool empty = TabManager::instance().tabs().empty();
@@ -5033,6 +5213,7 @@ static void update_empty_state_ui()
     }
     if (g_empty_panel_frame) {
         if (empty && !XtIsManaged(g_empty_panel_frame)) {
+            rebuild_empty_quick_links();
             XtManageChild(g_empty_panel_frame);
         } else if (!empty && XtIsManaged(g_empty_panel_frame)) {
             XtUnmanageChild(g_empty_panel_frame);
@@ -5836,6 +6017,7 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
                                                            &empty_handles);
     g_empty_info_label = empty_handles.info_label;
     g_empty_reopen_button = empty_handles.reopen_button;
+    g_empty_quick_links_row = empty_handles.quick_links_row;
 
     Widget tab_stack = XmCreateTabStack(main_form, xm_name("browserTabStack"), NULL, 0);
     XtVaSetValues(tab_stack,
@@ -5909,9 +6091,29 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
     fprintf(stderr, "[ck-browser] CEF initialized, refreshing bookmark icons\n");
     rebuild_bookmarks_menu_items();
 
+    if (!preflight.private_mode && !preflight.force_new_window) {
+        g_ipc_socket_path = ck_browser_ipc_default_socket_path();
+        g_ipc_listen_fd = ck_browser_ipc_start_server(g_ipc_socket_path);
+        if (g_ipc_listen_fd >= 0) {
+            g_ipc_input_id = XtAppAddInput(app, g_ipc_listen_fd,
+                                           (XtPointer)XtInputReadMask,
+                                           on_ipc_input, NULL);
+        }
+    }
+
     XtAppMainLoop(app);
+    if (g_ipc_input_id) {
+        XtRemoveInput(g_ipc_input_id);
+        g_ipc_input_id = 0;
+    }
+    if (g_ipc_listen_fd >= 0) {
+        ck_browser_ipc_stop_server(g_ipc_listen_fd, g_ipc_socket_path);
+        g_ipc_listen_fd = -1;
+    }
     LOG_ENTER("main loop finished, beginning shutdown");
-    save_last_session_file("main loop exit");
+    if (!preflight.private_mode) {
+        save_last_session_file("main loop exit");
+    }
     LOG_ENTER("saved session; shutdown requested=%d pending=%d",
               g_shutdown_requested ? 1 : 0,
               g_shutdown_pending_browsers);

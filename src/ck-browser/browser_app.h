@@ -63,6 +63,8 @@ public:
     void build_cef_argv(int argc, char *argv[], std::vector<char *> *out_argv) const;
     bool has_opengl_support() const;
     bool running_under_wayland() const { return running_under_wayland_; }
+    bool use_wayland_osr() const { return motif_wayland_active_; }
+    bool should_disable_gpu() const;
     bool is_private_mode() const { return private_mode_; }
     bool popup_blocker_enabled() const { return popup_blocker_enabled_; }
     const std::string &custom_user_agent() const { return custom_user_agent_; }
@@ -102,6 +104,7 @@ private:
     bool is_devtools_url(const std::string &url) const;
     std::string subprocess_path_;
     bool running_under_wayland_ = false;
+    bool motif_wayland_active_ = false;
     bool private_mode_ = false;
     bool popup_blocker_enabled_ = true;
     std::string custom_user_agent_;

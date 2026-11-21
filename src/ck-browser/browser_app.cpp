@@ -7,6 +7,8 @@
 #include "ipc_server.h"
 #include "browser_ui_bridge.h"
 #include "tab_manager.h"
+#include "wayland_input.h"
+#include "wayland_surface.h"
 #include "x11_env.h"
 
 extern "C" {
@@ -29,6 +31,7 @@ extern "C" {
 #include <utility>
 #include <vector>
 #include <include/cef_app.h>
+#include <include/cef_render_handler.h>
 #include <include/cef_render_process_handler.h>
 #include <include/cef_browser.h>
 #include <include/cef_client.h>
@@ -86,6 +89,17 @@ constexpr int kThemeColorReadyRetryLimit = 6;
 }  // namespace
 
 
+#if defined(__linux__)
+/*
+ * Tell libXm's pre-main() Wayland constructor (<Xm/Wayland.h>) to keep
+ * standard X11/XWayland when a real X11 DISPLAY is present, even if the
+ * session sets CK_MOTIF_BACKEND=wayland. When DISPLAY is unset
+ * (dtwm-wayland --no-xwayland), libXm still activates its native Wayland
+ * backend and ck-browser automatically enters wl_subsurface + CEF OSR mode.
+ */
+extern "C" const int ck_motif_prefer_x11 = 1;
+#endif
+
 int main(int argc, char *argv[])
 {
     return BrowserApp::instance().run(argc, argv);
@@ -104,7 +118,12 @@ int BrowserApp::run(int argc, char *argv[])
 
 int BrowserApp::run_main(int argc, char *argv[])
 {
+    motif_wayland_active_ = ck_browser_env_is_motif_wayland(getenv("CK_MOTIF_WAYLAND_ACTIVE"));
     running_under_wayland_ = ck_browser_prepare_x11_environment();
+    if (motif_wayland_active_) {
+        fprintf(stderr,
+                "[ck-browser] native Motif Wayland backend active (CK_MOTIF_WAYLAND_ACTIVE=1) -> using CEF OSR + wl_subsurface\n");
+    }
     CefRefPtr<CefApp> cef_app = ensure_cef_app();
     BrowserPreflightState preflight;
     int preflight_exit = run_cef_preflight(argc, argv, cef_app, &preflight);
@@ -444,11 +463,87 @@ class BrowserClient : public CefClient,
                       public CefKeyboardHandler,
                       public CefLoadHandler,
                       public CefPermissionHandler,
+                      public CefRenderHandler,
                       public CefRequestHandler,
                       public CefResourceRequestHandler,
                       public CefContextMenuHandler {
  public:
   explicit BrowserClient(BrowserTab *tab) : tab_(tab) {}
+
+  CefRefPtr<CefRenderHandler> GetRenderHandler() override {
+    return BrowserApp::instance().use_wayland_osr() ? this : nullptr;
+  }
+
+  void GetViewRect(CefRefPtr<CefBrowser> browser, CefRect &rect) override {
+    (void)browser;
+    int w = 800;
+    int h = 600;
+    if (tab_ && tab_->wayland_surface && tab_->wayland_surface->is_attached()) {
+      w = tab_->wayland_surface->logical_width();
+      h = tab_->wayland_surface->logical_height();
+    } else if (tab_ && tab_->browser_area) {
+      Dimension dw = 0, dh = 0;
+      XtVaGetValues(tab_->browser_area, XmNwidth, &dw, XmNheight, &dh, NULL);
+      if (dw > 1) w = static_cast<int>(dw);
+      if (dh > 1) h = static_cast<int>(dh);
+    }
+    rect = CefRect(0, 0, w > 0 ? w : 1, h > 0 ? h : 1);
+  }
+
+  bool GetScreenInfo(CefRefPtr<CefBrowser> browser, CefScreenInfo &screen_info) override {
+    CefRect view_rect;
+    GetViewRect(browser, view_rect);
+    double scale = 1.0;
+    if (tab_ && tab_->wayland_surface && tab_->wayland_surface->is_attached()) {
+      scale = tab_->wayland_surface->scale();
+    }
+    screen_info.device_scale_factor = static_cast<float>(scale > 0.0 ? scale : 1.0);
+    screen_info.depth = 32;
+    screen_info.depth_per_component = 8;
+    screen_info.is_monochrome = false;
+    screen_info.rect = view_rect;
+    screen_info.available_rect = view_rect;
+    return true;
+  }
+
+  void OnPopupShow(CefRefPtr<CefBrowser> browser, bool show) override {
+    (void)browser;
+    if (tab_ && tab_->wayland_surface) {
+      tab_->wayland_surface->set_popup_visible(show);
+    }
+  }
+
+  void OnPopupSize(CefRefPtr<CefBrowser> browser, const CefRect &rect) override {
+    (void)browser;
+    if (tab_ && tab_->wayland_surface) {
+      tab_->wayland_surface->set_popup_rect(rect.x, rect.y, rect.width, rect.height);
+    }
+  }
+
+  void OnPaint(CefRefPtr<CefBrowser> browser,
+               PaintElementType type,
+               const RectList &dirtyRects,
+               const void *buffer,
+               int width,
+               int height) override {
+    (void)browser;
+    if (!tab_ || !tab_->wayland_surface || !buffer || width <= 0 || height <= 0) {
+      return;
+    }
+    if (!tab_->wayland_surface->is_attached() && tab_->browser_area) {
+      tab_->wayland_surface->attach(tab_->browser_area);
+    }
+    if (type == PET_POPUP) {
+      tab_->wayland_surface->present_popup(buffer, width, height);
+    } else {
+      std::vector<ck_browser_wayland::PixelRect> rects;
+      rects.reserve(dirtyRects.size());
+      for (const auto &r : dirtyRects) {
+        rects.push_back({r.x, r.y, r.width, r.height});
+      }
+      tab_->wayland_surface->present_view(buffer, width, height, rects);
+    }
+  }
 
   CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override {
     return this;
@@ -1146,7 +1241,7 @@ class BrowserClient : public CefClient,
 
   bool OnDragEnter(CefRefPtr<CefBrowser> browser,
                    CefRefPtr<CefDragData> dragData,
-                   DragOperationsMask mask) override {
+                   CefDragHandler::DragOperationsMask mask) override {
     CEF_REQUIRE_UI_THREAD();
     (void)browser;
     (void)mask;
@@ -1274,7 +1369,12 @@ class CkCefApp : public CefApp, public CefRenderProcessHandler {
       }
     }
     bool under_wayland = BrowserApp::instance().running_under_wayland();
-    if (under_wayland) {
+    bool use_osr = BrowserApp::instance().use_wayland_osr();
+    if (use_osr) {
+      if (!command_line->HasSwitch("ozone-platform")) {
+        command_line->AppendSwitchWithValue("ozone-platform", "headless");
+      }
+    } else if (under_wayland) {
       if (!command_line->HasSwitch("ozone-platform")) {
         command_line->AppendSwitchWithValue("ozone-platform", "x11");
       }
@@ -1282,9 +1382,7 @@ class CkCefApp : public CefApp, public CefRenderProcessHandler {
         command_line->AppendSwitchWithValue("ozone-platform-hint", "x11");
       }
     }
-    bool disable_gpu = !BrowserApp::instance().has_opengl_support() ||
-                       under_wayland ||
-                       getenv("CK_BROWSER_DISABLE_GPU") != nullptr;
+    bool disable_gpu = BrowserApp::instance().should_disable_gpu();
     if (disable_gpu) {
       if (!command_line->HasSwitch("disable-gpu")) {
         command_line->AppendSwitch("disable-gpu");
@@ -1854,6 +1952,7 @@ void BrowserApp::build_cef_argv(int argc, char *argv[], std::vector<char *> *out
     out_argv->push_back(argv[0]);
 
     static char s_ozone_x11[] = "--ozone-platform=x11";
+    static char s_ozone_headless[] = "--ozone-platform=headless";
     static char s_pw_basic[] = "--password-store=basic";
     bool has_ozone = false;
     bool has_pw_store = false;
@@ -1900,9 +1999,13 @@ void BrowserApp::build_cef_argv(int argc, char *argv[], std::vector<char *> *out
 
         out_argv->push_back(argv[i]);
     }
-    /* ck-browser embeds CEF inside an X11 Motif DrawingArea XID; force X11 Ozone under Wayland */
-    if (!has_ozone && running_under_wayland_) {
-        out_argv->push_back(s_ozone_x11);
+    if (!has_ozone) {
+        if (motif_wayland_active_) {
+            out_argv->push_back(s_ozone_headless);
+        } else if (running_under_wayland_) {
+            /* ck-browser embeds CEF inside an X11 Motif DrawingArea XID; force X11 Ozone under Wayland */
+            out_argv->push_back(s_ozone_x11);
+        }
     }
     if (!is_subproc && !has_pw_store) {
         out_argv->push_back(s_pw_basic);
@@ -1920,6 +2023,17 @@ bool BrowserApp::has_opengl_support() const
         if (sym) return true;
     }
     return false;
+}
+
+bool BrowserApp::should_disable_gpu() const
+{
+    if (!has_opengl_support()) return true;
+    if (motif_wayland_active_) return true; /* OSR wl_shm mode uses software paint; Phase 3 adds DMA-BUF */
+    return ck_browser_env_should_disable_gpu(getenv("WLR_RENDERER"),
+                                             getenv("DTWM_WAYLAND_RENDERER"),
+                                             getenv("LIBGL_ALWAYS_SOFTWARE"),
+                                             getenv("CK_BROWSER_ENABLE_GPU"),
+                                             getenv("CK_BROWSER_DISABLE_GPU"));
 }
 
 void BrowserApp::apply_gpu_switches(bool disable_gpu) const
@@ -1976,11 +2090,13 @@ int BrowserApp::run_cef_preflight(int argc, char *argv[], CefRefPtr<CefApp> cef_
     if (!state) return -1;
     state->homepage_url = load_homepage_file();
     state->cef_paths = discover_cef_paths();
-    bool force_disable_gpu = !has_opengl_support();
+    bool force_disable_gpu = should_disable_gpu();
     state->force_disable_gpu = force_disable_gpu;
     if (force_disable_gpu) {
         fprintf(stderr,
-                "[ck-browser] OpenGL stack missing (libGL), forcing --disable-gpu + software fallback\n");
+                "[ck-browser] software rendering selected (%s), forcing --disable-gpu\n",
+                !has_opengl_support() ? "libGL missing" :
+                (motif_wayland_active_ ? "Wayland OSR wl_shm" : "software compositor/override"));
     } else {
         fprintf(stderr, "[ck-browser] OpenGL stack present, GPU acceleration enabled\n");
     }
@@ -2038,6 +2154,7 @@ bool BrowserApp::initialize_cef(const BrowserPreflightState &preflight,
     settings.no_sandbox = 1;
     settings.external_message_pump = 1;
     settings.command_line_args_disabled = 1;
+    settings.windowless_rendering_enabled = motif_wayland_active_ ? 1 : 0;
     if (preflight.private_mode) {
         settings.persist_session_cookies = 0;
     }

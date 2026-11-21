@@ -49,8 +49,9 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
   - Stores bookmarks in standard Netscape HTML format (`bookmarks.html`) with nested folders, inline base64 PNG favicons, and `SHOW_IN_MENU` flags, polling every second to stay synchronized across windows.
 - **Context menu, Printing & Developer Tools:**
   - Supports **Print... (`Ctrl+P`)**, **Print to PDF...**, **View Page Source (`Ctrl+U`)**, **Full Screen (`F11`)**, and **Developer Tools (`F12` / `Ctrl+Shift+I` / right-click Inspect)**.
-- **Wayland / XWayland compatibility:**
-  - Automatically normalizes Wayland session variables (`XDG_SESSION_TYPE=x11`, `GDK_BACKEND=x11`, unsetting `WAYLAND_DISPLAY` and Wayland-only `GTK_IM_MODULE`/`QT_IM_MODULE`) before CEF initialization so windowed X11/Motif embedding works reliably under `dtwm-wayland` + `Xwayland`.
+- **Native Wayland & XWayland integration:**
+  - Under standard `dtwm-wayland` + `Xwayland`, `ck-browser` declares `ck_motif_prefer_x11` (`<Xm/Wayland.h>`) so windowed X11/Motif embedding stays active even if `CK_MOTIF_BACKEND=wayland` is exported, normalizes Wayland session/IM variables (`XDG_SESSION_TYPE=x11`, `GDK_BACKEND=x11`, clearing Wayland-only `GTK_IM_MODULE`/`QT_IM_MODULE`), and only forces `--disable-gpu` when software rendering is detected (`WLR_RENDERER=pixman`, `DTWM_WAYLAND_RENDERER=pixman`, `LIBGL_ALWAYS_SOFTWARE=1`, missing `libGL`, or `CK_BROWSER_DISABLE_GPU=1`; override with `CK_BROWSER_ENABLE_GPU=1`).
+  - Under pure XWayland-free Wayland (`dtwm-wayland --no-xwayland`, where `CK_MOTIF_WAYLAND_ACTIVE=1`), `ck-browser` automatically switches to **CEF Off-Screen Rendering (`CefRenderHandler`)** presented onto a native `wl_subsurface` via `<Xm/Wayland.h>` (`XmWaylandGetDisplayHandles`, `XmWaylandGetWidgetSurface`, `wp_viewporter` fractional HiDPI scaling, and an empty input region so Motif retains pointer, wheel, keyboard, popup menu, and `zwp_text_input_v3` IME routing).
 
 ## Keyboard shortcuts
 

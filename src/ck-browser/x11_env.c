@@ -20,6 +20,36 @@ bool ck_browser_env_is_wayland(const char *wayland_display,
     return false;
 }
 
+bool ck_browser_env_is_motif_wayland(const char *motif_wl_active)
+{
+    return motif_wl_active && strcmp(motif_wl_active, "1") == 0;
+}
+
+bool ck_browser_env_should_disable_gpu(const char *wlr_renderer,
+                                       const char *dtwm_renderer,
+                                       const char *libgl_always_software,
+                                       const char *force_enable_gpu,
+                                       const char *force_disable_gpu)
+{
+    if (force_enable_gpu && strcmp(force_enable_gpu, "1") == 0) {
+        return false;
+    }
+    if (force_disable_gpu && force_disable_gpu[0] != '\0' &&
+        strcmp(force_disable_gpu, "0") != 0) {
+        return true;
+    }
+    if (wlr_renderer && strcasecmp(wlr_renderer, "pixman") == 0) {
+        return true;
+    }
+    if (dtwm_renderer && strcasecmp(dtwm_renderer, "pixman") == 0) {
+        return true;
+    }
+    if (libgl_always_software && strcmp(libgl_always_software, "1") == 0) {
+        return true;
+    }
+    return false;
+}
+
 bool ck_browser_prepare_x11_environment(void)
 {
     const char *wayland_display = getenv("WAYLAND_DISPLAY");

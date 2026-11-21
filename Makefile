@@ -143,7 +143,7 @@ CK_CALC_LOGIC := src/ck-calc/logic/ddnum.c src/ck-calc/logic/formula_eval.c \
 
 VIDEO_TEST_TARGET := $(if $(VIDEO_LIBS),$(BUILD_DIR)/ck-video-test,)
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(VIDEO_TEST_TARGET)
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET)
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -173,6 +173,12 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-browser-zoom-test
 	$(BUILD_DIR)/ck-browser-blocker-test
 	$(BUILD_DIR)/ck-browser-ipc-test
+	$(BUILD_DIR)/ck-browser-wayland-input-test
+
+$(BUILD_DIR)/ck-browser-wayland-input-test: tests/ck_browser_wayland_input_test.cpp src/ck-browser/wayland_input.cpp src/ck-browser/wayland_input.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) tests/ck_browser_wayland_input_test.cpp \
+		src/ck-browser/wayland_input.cpp -o $@ -lm
 
 $(BUILD_DIR)/ck-browser-env-test: tests/ck_browser_env_test.c src/ck-browser/x11_env.c src/ck-browser/x11_env.h
 	@mkdir -p $(dir $@)
@@ -562,6 +568,44 @@ $(BIN_DIR)/ck-pkg-install: src/ck-pkg-install/ck-pkg-install.c src/ck-pkg-instal
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/ck-pkg-install/ck-pkg-install.c src/ck-pkg-install/ck-pkg-backend.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS)
 
 # ck-browser
+BROWSER_GEN_DIR := $(BUILD_DIR)/ck-browser-gen
+WAYLAND_PROTOCOLS_DIR := $(shell pkg-config --variable=pkgdatadir wayland-protocols 2>/dev/null)
+VIEWPORTER_XML := $(if $(WAYLAND_PROTOCOLS_DIR),$(wildcard $(WAYLAND_PROTOCOLS_DIR)/stable/viewporter/viewporter.xml),)
+ifneq ($(WAYLAND_CLIENT_LIBS),)
+  BROWSER_WL_FLAGS := -DCK_HAVE_WAYLAND_SUBSURFACE $(WAYLAND_CLIENT_CFLAGS)
+  BROWSER_WL_LIBS := $(WAYLAND_CLIENT_LIBS) -Wl,--export-dynamic-symbol=ck_motif_prefer_x11
+  ifneq ($(and $(WAYLAND_SCANNER),$(VIEWPORTER_XML)),)
+    BROWSER_WL_FLAGS += -DCK_HAVE_WAYLAND_VIEWPORTER -I$(BROWSER_GEN_DIR)
+    BROWSER_WL_HDRS := $(BROWSER_GEN_DIR)/viewporter-client-protocol.h
+    BROWSER_WL_SRCS := $(BROWSER_GEN_DIR)/viewporter-protocol.c
+    BROWSER_WL_OBJS := $(BUILD_DIR)/ck-browser-viewporter-protocol.o
+  else
+    BROWSER_WL_HDRS :=
+    BROWSER_WL_SRCS :=
+    BROWSER_WL_OBJS :=
+  endif
+else
+  BROWSER_WL_FLAGS :=
+  BROWSER_WL_HDRS :=
+  BROWSER_WL_SRCS :=
+  BROWSER_WL_OBJS :=
+  BROWSER_WL_LIBS :=
+endif
+
+ifneq ($(VIEWPORTER_XML),)
+$(BROWSER_GEN_DIR)/viewporter-client-protocol.h: $(VIEWPORTER_XML)
+	@mkdir -p $(BROWSER_GEN_DIR)
+	$(WAYLAND_SCANNER) client-header $< $@
+
+$(BROWSER_GEN_DIR)/viewporter-protocol.c: $(VIEWPORTER_XML)
+	@mkdir -p $(BROWSER_GEN_DIR)
+	$(WAYLAND_SCANNER) private-code $< $@
+
+$(BUILD_DIR)/ck-browser-viewporter-protocol.o: $(BROWSER_GEN_DIR)/viewporter-protocol.c $(BROWSER_GEN_DIR)/viewporter-client-protocol.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(WAYLAND_CLIENT_CFLAGS) -I$(BROWSER_GEN_DIR) -c $< -o $@
+endif
+
 $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \
     src/ck-browser/browser_app.cpp src/ck-browser/browser_app.h \
     src/ck-browser/browser_dialogs.cpp src/ck-browser/browser_dialogs.h \
@@ -574,6 +618,8 @@ $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \
     src/ck-browser/history_manager.cpp src/ck-browser/history_manager.h \
     src/ck-browser/history_ui.cpp src/ck-browser/history_ui.h \
     src/ck-browser/preferences_dialog.cpp src/ck-browser/preferences_dialog.h \
+    src/ck-browser/wayland_input.cpp src/ck-browser/wayland_input.h \
+    src/ck-browser/wayland_surface.cpp src/ck-browser/wayland_surface.h \
     src/ck-browser/x11_env.c src/ck-browser/x11_env.h \
     src/ck-browser/tab_manager.cpp src/ck-browser/tab_manager.h \
     src/ck-browser/bookmark_manager.cpp src/ck-browser/bookmark_manager.h \
@@ -582,6 +628,7 @@ $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \
     src/shared/session_utils.c src/shared/session_utils.h \
     src/shared/config_utils.c src/shared/config_utils.h \
     src/shared/toolbar_icons.c src/shared/toolbar_icons.h \
+    $(BROWSER_WL_HDRS) $(BROWSER_WL_OBJS) \
     $(CEF_WRAPPER_LIB) | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/about_dialog.c -o $(BUILD_DIR)/ck-browser-about_dialog.o
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/session_utils.c -o $(BUILD_DIR)/ck-browser-session_utils.o
@@ -595,6 +642,8 @@ $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \
 	$(CXX) $(CXXFLAGS) -c src/ck-browser/content_blocker.cpp -o $(BUILD_DIR)/ck-browser-content_blocker.o
 	$(CXX) $(CXXFLAGS) -c src/ck-browser/ipc_server.cpp -o $(BUILD_DIR)/ck-browser-ipc_server.o
 	$(CXX) $(CXXFLAGS) -c src/ck-browser/history_manager.cpp -o $(BUILD_DIR)/ck-browser-history_manager.o
+	$(CXX) $(CXXFLAGS) -c src/ck-browser/wayland_input.cpp -o $(BUILD_DIR)/ck-browser-wayland_input.o
+	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(BROWSER_WL_FLAGS) -c src/ck-browser/wayland_surface.cpp -o $(BUILD_DIR)/ck-browser-wayland_surface.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/history_ui.cpp -o $(BUILD_DIR)/ck-browser-history_ui.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/preferences_dialog.cpp -o $(BUILD_DIR)/ck-browser-preferences_dialog.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/browser_dialogs.cpp -o $(BUILD_DIR)/ck-browser-browser_dialogs.o
@@ -602,7 +651,7 @@ $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/tab_manager.cpp -o $(BUILD_DIR)/ck-browser-tab_manager.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/bookmark_manager.cpp -o $(BUILD_DIR)/ck-browser-bookmark_manager.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/ui_builder.cpp -o $(BUILD_DIR)/ck-browser-ui_builder.o
-	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) src/ck-browser/ck-browser.cpp $(BUILD_DIR)/ck-browser-about_dialog.o $(BUILD_DIR)/ck-browser-session_utils.o $(BUILD_DIR)/ck-browser-config_utils.o $(BUILD_DIR)/ck-browser-toolbar_icons.o $(BUILD_DIR)/ck-browser-x11_env.o $(BUILD_DIR)/ck-browser-download_utils.o $(BUILD_DIR)/ck-browser-permission_store.o $(BUILD_DIR)/ck-browser-zoom_store.o $(BUILD_DIR)/ck-browser-error_pages.o $(BUILD_DIR)/ck-browser-content_blocker.o $(BUILD_DIR)/ck-browser-ipc_server.o $(BUILD_DIR)/ck-browser-history_manager.o $(BUILD_DIR)/ck-browser-history_ui.o $(BUILD_DIR)/ck-browser-preferences_dialog.o $(BUILD_DIR)/ck-browser-browser_dialogs.o $(BUILD_DIR)/ck-browser-browser_app.o $(BUILD_DIR)/ck-browser-tab_manager.o $(BUILD_DIR)/ck-browser-bookmark_manager.o $(BUILD_DIR)/ck-browser-ui_builder.o $(CEF_WRAPPER_LIB) -o $@ $(CDE_LDFLAGS) $(CEF_LDFLAGS) $(CEF_RPATH) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) $(CEF_LIBS)
+	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) src/ck-browser/ck-browser.cpp $(BUILD_DIR)/ck-browser-about_dialog.o $(BUILD_DIR)/ck-browser-session_utils.o $(BUILD_DIR)/ck-browser-config_utils.o $(BUILD_DIR)/ck-browser-toolbar_icons.o $(BUILD_DIR)/ck-browser-x11_env.o $(BUILD_DIR)/ck-browser-download_utils.o $(BUILD_DIR)/ck-browser-permission_store.o $(BUILD_DIR)/ck-browser-zoom_store.o $(BUILD_DIR)/ck-browser-error_pages.o $(BUILD_DIR)/ck-browser-content_blocker.o $(BUILD_DIR)/ck-browser-ipc_server.o $(BUILD_DIR)/ck-browser-history_manager.o $(BUILD_DIR)/ck-browser-wayland_input.o $(BUILD_DIR)/ck-browser-wayland_surface.o $(BROWSER_WL_OBJS) $(BUILD_DIR)/ck-browser-history_ui.o $(BUILD_DIR)/ck-browser-preferences_dialog.o $(BUILD_DIR)/ck-browser-browser_dialogs.o $(BUILD_DIR)/ck-browser-browser_app.o $(BUILD_DIR)/ck-browser-tab_manager.o $(BUILD_DIR)/ck-browser-bookmark_manager.o $(BUILD_DIR)/ck-browser-ui_builder.o $(CEF_WRAPPER_LIB) -o $@ $(CDE_LDFLAGS) $(CEF_LDFLAGS) $(CEF_RPATH) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) $(BROWSER_WL_LIBS) $(CEF_LIBS)
 
 # ck-nibbles (Motif/X11 game, with CDE session dependency)
 $(BIN_DIR)/ck-nibbles: src/games/ck-nibbles/ck-nibbles.c src/shared/about_dialog.c src/shared/about_dialog.h src/shared/session_utils.c src/shared/session_utils.h | $(BIN_DIR)

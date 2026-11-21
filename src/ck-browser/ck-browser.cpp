@@ -91,6 +91,8 @@ extern "C" {
 #include "browser_tab.h"
 #include "bookmark_manager.h"
 #include "tab_manager.h"
+#include "wayland_input.h"
+#include "wayland_surface.h"
 
 #include "browser_ui_bridge.h"
 #include "ui_builder.h"
@@ -1568,6 +1570,26 @@ static void resize_cef_browser_to_area(BrowserTab *tab, const char *reason)
     CefRefPtr<CefBrowserHost> host = tab->browser->GetHost();
     if (!host) return;
 
+    if (tab->wayland_surface) {
+        if (!tab->wayland_surface->is_attached()) {
+            tab->wayland_surface->attach(tab->browser_area);
+        } else {
+            tab->wayland_surface->update_geometry();
+        }
+        host->NotifyMoveOrResizeStarted();
+        host->WasResized();
+        host->NotifyScreenInfoChanged();
+        fprintf(stderr,
+                "[ck-browser] resize_cef_browser_to_area(%s) [wayland-osr] tab=%s (%p) area=%dx%d scale=%.2f\n",
+                reason ? reason : "unknown",
+                tab->base_title.empty() ? "Tab" : tab->base_title.c_str(),
+                (void *)tab,
+                tab->wayland_surface->logical_width(),
+                tab->wayland_surface->logical_height(),
+                tab->wayland_surface->scale());
+        return;
+    }
+
     Dimension width = 0;
     Dimension height = 0;
     XtVaGetValues(tab->browser_area, XmNwidth, &width, XmNheight, &height, NULL);
@@ -1894,6 +1916,112 @@ void TabScheduler::schedule_retry(BrowserTab *tab)
     XtAppAddTimeOut(app_, 20, initialize_cef_browser_cb, tab);
 }
 
+static void on_wayland_osr_event(Widget w, XtPointer client_data, XEvent *event, Boolean *cont)
+{
+    (void)w;
+    (void)cont;
+    BrowserTab *tab = static_cast<BrowserTab *>(client_data);
+    if (!tab || !tab->browser || !event) return;
+    CefRefPtr<CefBrowserHost> host = tab->browser->GetHost();
+    if (!host) return;
+
+    switch (event->type) {
+        case ButtonPress:
+        case ButtonRelease: {
+            const bool is_up = (event->type == ButtonRelease);
+            CefMouseEvent me;
+            me.x = event->xbutton.x;
+            me.y = event->xbutton.y;
+            me.modifiers = ck_browser_wayland::x11_state_to_cef_modifiers(event->xbutton.state);
+
+            if (!is_up && (event->xbutton.button == Button4 || event->xbutton.button == Button5 ||
+                           event->xbutton.button == 6 || event->xbutton.button == 7)) {
+                int dx = 0, dy = 0;
+                if (event->xbutton.button == Button4) dy = 120;
+                else if (event->xbutton.button == Button5) dy = -120;
+                else if (event->xbutton.button == 6) dx = 120;
+                else if (event->xbutton.button == 7) dx = -120;
+                host->SendMouseWheelEvent(me, dx, dy);
+                break;
+            }
+
+            cef_mouse_button_type_t btn = MBT_LEFT;
+            if (event->xbutton.button == Button2) btn = MBT_MIDDLE;
+            else if (event->xbutton.button == Button3) btn = MBT_RIGHT;
+            else if (event->xbutton.button != Button1) break;
+
+            if (!is_up && tab->browser_area) {
+                XmProcessTraversal(tab->browser_area, XmTRAVERSE_CURRENT);
+                host->SetFocus(true);
+            }
+            host->SendMouseClickEvent(me, btn, is_up, 1);
+            break;
+        }
+        case MotionNotify: {
+            CefMouseEvent me;
+            me.x = event->xmotion.x;
+            me.y = event->xmotion.y;
+            me.modifiers = ck_browser_wayland::x11_state_to_cef_modifiers(event->xmotion.state);
+            host->SendMouseMoveEvent(me, false);
+            break;
+        }
+        case EnterNotify:
+        case LeaveNotify: {
+            CefMouseEvent me;
+            me.x = event->xcrossing.x;
+            me.y = event->xcrossing.y;
+            me.modifiers = ck_browser_wayland::x11_state_to_cef_modifiers(event->xcrossing.state);
+            host->SendMouseMoveEvent(me, event->type == LeaveNotify);
+            break;
+        }
+        case KeyPress:
+        case KeyRelease: {
+            char buf[32] = {0};
+            KeySym keysym = NoSymbol;
+            int len = XLookupString(&event->xkey, buf, sizeof(buf) - 1, &keysym, nullptr);
+            uint32_t mods = ck_browser_wayland::x11_state_to_cef_modifiers(event->xkey.state);
+            int vk = ck_browser_wayland::keysym_to_windows_key_code(static_cast<unsigned long>(keysym));
+
+            CefKeyEvent ke;
+            ke.type = (event->type == KeyPress) ? KEYEVENT_RAWKEYDOWN : KEYEVENT_KEYUP;
+            ke.modifiers = mods;
+            ke.windows_key_code = vk;
+            ke.native_key_code = static_cast<int>(event->xkey.keycode);
+            ke.is_system_key = false;
+            host->SendKeyEvent(ke);
+
+            if (event->type == KeyPress && len > 0 &&
+                (mods & (ck_browser_wayland::kModControl | ck_browser_wayland::kModAlt |
+                         ck_browser_wayland::kModCommand)) == 0) {
+                for (int i = 0; i < len; ++i) {
+                    unsigned char ch = static_cast<unsigned char>(buf[i]);
+                    if (ch < 0x20 && ch != '\r' && ch != '\n' && ch != '\t') continue;
+                    CefKeyEvent ce;
+                    ce.type = KEYEVENT_CHAR;
+                    ce.modifiers = mods;
+                    ce.windows_key_code = ch;
+                    ce.character = static_cast<char16_t>(ch);
+                    ce.unmodified_character = static_cast<char16_t>(ch);
+                    ce.native_key_code = static_cast<int>(event->xkey.keycode);
+                    host->SendKeyEvent(ce);
+                }
+            }
+            break;
+        }
+        case FocusIn:
+            host->SetFocus(true);
+            break;
+        case FocusOut:
+            host->SetFocus(false);
+            break;
+        case ConfigureNotify:
+            resize_cef_browser_to_area(tab, "osr configure");
+            break;
+        default:
+            break;
+    }
+}
+
 bool TabScheduler::create_cef_browser_for_tab(BrowserTab *tab)
 {
     if (!tab || !tab->browser_area) return false;
@@ -1907,8 +2035,28 @@ bool TabScheduler::create_cef_browser_for_tab(BrowserTab *tab)
     if (width <= 1 || height <= 1) return false;
 
     CefWindowInfo window_info;
-    window_info.SetAsChild(reinterpret_cast<CefWindowHandle>(xid),
-                           CefRect(0, 0, (int)width, (int)height));
+    const bool use_osr = BrowserApp::instance().use_wayland_osr();
+    if (use_osr) {
+        if (!tab->wayland_surface) {
+            tab->wayland_surface = std::make_unique<WaylandBrowserSurface>();
+        }
+        tab->wayland_surface->attach(tab->browser_area);
+        tab->wayland_surface->set_visible(is_tab_selected(tab));
+        window_info.SetAsWindowless(0);
+        if (!tab->wayland_input_attached) {
+            XtAddEventHandler(tab->browser_area,
+                              ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
+                                  EnterWindowMask | LeaveWindowMask | KeyPressMask |
+                                  KeyReleaseMask | FocusChangeMask | StructureNotifyMask,
+                              False,
+                              on_wayland_osr_event,
+                              tab);
+            tab->wayland_input_attached = true;
+        }
+    } else {
+        window_info.SetAsChild(reinterpret_cast<CefWindowHandle>(xid),
+                               CefRect(0, 0, (int)width, (int)height));
+    }
 
     CefBrowserSettings browser_settings;
     browser_settings.chrome_status_bubble = STATE_DISABLED;
@@ -2013,7 +2161,10 @@ void browser_set_focus(BrowserTab *tab, bool focus)
 
 void focus_browser_area(BrowserTab *tab)
 {
+    static bool s_in_focus_browser_area = false;
+    if (s_in_focus_browser_area) return;
     if (!tab || !tab->browser_area) return;
+    s_in_focus_browser_area = true;
     if (g_url_field) {
         XtVaSetValues(g_url_field, XmNcursorPositionVisible, False, NULL);
     }
@@ -2021,7 +2172,7 @@ void focus_browser_area(BrowserTab *tab)
         XtSetKeyboardFocus(tab->page ? tab->page : g_toplevel, tab->browser_area);
     }
     XmProcessTraversal(tab->browser_area, XmTRAVERSE_CURRENT);
-    if (tab->browser) {
+    if (tab->browser && !BrowserApp::instance().use_wayland_osr()) {
         CefRefPtr<CefBrowserHost> host = tab->browser->GetHost();
         if (host) {
             CefWindowHandle child_handle = host->GetWindowHandle();
@@ -2033,6 +2184,7 @@ void focus_browser_area(BrowserTab *tab)
             host->SetFocus(1);
         }
     }
+    s_in_focus_browser_area = false;
 }
 
 void on_url_focus(Widget w, XtPointer client_data, XtPointer call_data)
@@ -2811,6 +2963,12 @@ static void tab_selection_handler(BrowserTab *tab, BrowserTab *previous)
 {
     if (previous && previous != tab) {
         apply_tab_theme_colors(previous, false);
+        if (previous->wayland_surface) {
+            previous->wayland_surface->set_visible(false);
+        }
+    }
+    if (tab && tab->wayland_surface) {
+        tab->wayland_surface->set_visible(true);
     }
     if (tab) {
         apply_tab_theme_colors(tab, true);

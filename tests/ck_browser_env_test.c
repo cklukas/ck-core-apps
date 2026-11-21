@@ -89,6 +89,29 @@ static void test_prepare_xdg_session_type_only(void)
     assert(strcmp(getenv("CK_BROWSER_XWAYLAND"), "1") == 0);
 }
 
+static void test_motif_wayland_and_gpu_detection(void)
+{
+    assert(!ck_browser_env_is_motif_wayland(NULL));
+    assert(!ck_browser_env_is_motif_wayland(""));
+    assert(!ck_browser_env_is_motif_wayland("0"));
+    assert(ck_browser_env_is_motif_wayland("1"));
+
+    /* Default (no software renderer hints): GPU enabled */
+    assert(!ck_browser_env_should_disable_gpu(NULL, NULL, NULL, NULL, NULL));
+    assert(!ck_browser_env_should_disable_gpu("gles2", "gpu", "0", NULL, NULL));
+    assert(!ck_browser_env_should_disable_gpu("vulkan", "gpu", NULL, NULL, "0"));
+
+    /* Software renderer hints disable GPU */
+    assert(ck_browser_env_should_disable_gpu("pixman", NULL, NULL, NULL, NULL));
+    assert(ck_browser_env_should_disable_gpu("PIXMAN", NULL, NULL, NULL, NULL));
+    assert(ck_browser_env_should_disable_gpu(NULL, "pixman", NULL, NULL, NULL));
+    assert(ck_browser_env_should_disable_gpu(NULL, NULL, "1", NULL, NULL));
+    assert(ck_browser_env_should_disable_gpu(NULL, NULL, NULL, NULL, "1"));
+
+    /* Explicit CK_BROWSER_ENABLE_GPU=1 overrides software hints */
+    assert(!ck_browser_env_should_disable_gpu("pixman", "pixman", "1", "1", "1"));
+}
+
 int main(void)
 {
     test_detection();
@@ -96,6 +119,7 @@ int main(void)
     test_prepare_wayland_full_session();
     test_preserve_non_wayland_im();
     test_prepare_xdg_session_type_only();
+    test_motif_wayland_and_gpu_detection();
     printf("ck_browser_env_test: all checks passed\n");
     return 0;
 }

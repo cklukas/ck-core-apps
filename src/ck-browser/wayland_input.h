@@ -1,0 +1,69 @@
+#ifndef CK_BROWSER_WAYLAND_INPUT_H
+#define CK_BROWSER_WAYLAND_INPUT_H
+
+#include <cstdint>
+#include <cstddef>
+
+namespace ck_browser_wayland {
+
+/* CEF-compatible event flag bits (matching cef_event_flags_t). */
+constexpr uint32_t kModNone            = 0;
+constexpr uint32_t kModCapsLock        = 1u << 0;
+constexpr uint32_t kModShift           = 1u << 1;
+constexpr uint32_t kModControl         = 1u << 2;
+constexpr uint32_t kModAlt             = 1u << 3;
+constexpr uint32_t kModLeftMouse       = 1u << 4;
+constexpr uint32_t kModMiddleMouse     = 1u << 5;
+constexpr uint32_t kModRightMouse      = 1u << 6;
+constexpr uint32_t kModCommand         = 1u << 7;
+constexpr uint32_t kModNumLock         = 1u << 8;
+
+struct PixelRect {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+};
+
+/*
+ * Convert an X11 KeySym (unsigned long) to a Chromium/Windows virtual key code
+ * (VKEY_*) used by CefKeyEvent::windows_key_code.
+ */
+int keysym_to_windows_key_code(unsigned long keysym);
+
+/*
+ * Convert X11 event state mask (ShiftMask, ControlMask, etc.) to CEF
+ * cef_event_flags_t modifier bitmask.
+ */
+uint32_t x11_state_to_cef_modifiers(unsigned int x11_state);
+
+/*
+ * Compute physical buffer dimension for a logical widget dimension and
+ * Wayland output/fractional scale factor (clamped to >= 1).
+ */
+int physical_dimension(int logical_size, double scale);
+
+/*
+ * Clamp a dirty/source rectangle to fit within [0, max_w) x [0, max_h).
+ * Returns false if the resulting rectangle is empty.
+ */
+bool clamp_rect(const PixelRect &in, int max_w, int max_h, PixelRect *out);
+
+/*
+ * Copy a rectangle from src (src_w x src_h, 4 bytes/pixel BGRA) into dst
+ * (dst_w x dst_h, 4 bytes/pixel ARGB8888 little-endian) at (dst_x, dst_y).
+ * Clamps safely against both source and destination bounds.
+ */
+void blit_bgra_rect(uint8_t *dst,
+                    int dst_w,
+                    int dst_h,
+                    int dst_x,
+                    int dst_y,
+                    const uint8_t *src,
+                    int src_w,
+                    int src_h,
+                    const PixelRect &src_rect);
+
+}  // namespace ck_browser_wayland
+
+#endif /* CK_BROWSER_WAYLAND_INPUT_H */

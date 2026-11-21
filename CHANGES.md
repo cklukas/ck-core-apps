@@ -2,6 +2,28 @@
 
 ## 2026-11-21
 
+- Add **native Wayland (`<Xm/Wayland.h>`) & smart GPU acceleration** to **`ck-browser`**
+  (`src/ck-browser/x11_env.h`, `src/ck-browser/x11_env.c`,
+  `src/ck-browser/wayland_input.h`, `src/ck-browser/wayland_input.cpp`,
+  `src/ck-browser/wayland_surface.h`, `src/ck-browser/wayland_surface.cpp`,
+  `src/ck-browser/browser_tab.h`, `src/ck-browser/browser_app.h`,
+  `src/ck-browser/browser_app.cpp`, `src/ck-browser/ck-browser.cpp`,
+  `tests/ck_browser_env_test.c`, `tests/ck_browser_wayland_input_test.cpp`,
+  `docs/companions/ck-browser.md`, `Makefile`):
+  - Exports `ck_motif_prefer_x11 = 1` so `libXm`'s Wayland constructor keeps
+    windowed X11/XWayland mode when a real `DISPLAY` exists even if
+    `CK_MOTIF_BACKEND=wayland` is exported, while automatically activating
+    native Wayland mode when `DISPLAY` is unset (`dtwm-wayland --no-xwayland`).
+  - Replaces unconditional `--disable-gpu` under Wayland with renderer-aware
+    detection (`WLR_RENDERER=pixman`, `DTWM_WAYLAND_RENDERER=pixman`,
+    `LIBGL_ALWAYS_SOFTWARE=1`, `CK_BROWSER_ENABLE_GPU=1`,
+    `CK_BROWSER_DISABLE_GPU=1`) so real GPU Wayland hosts get hardware
+    acceleration.
+  - Adds XWayland-free native Wayland rendering via CEF Off-Screen Rendering
+    (`CefRenderHandler`) + `wl_subsurface` (`wl_shm` `ARGB8888` double-buffered
+    pools + `wp_viewporter` fractional HiDPI scaling + empty input region with
+    Motif/X11 mouse, wheel, keyboard, and focus forwarding).
+  - Extends `ck-browser-env-test` and adds `ck-browser-wayland-input-test`.
 - Add **CDE & Motif desktop integration** to **`ck-browser`**
   (`src/ck-browser/ipc_server.h`, `src/ck-browser/ipc_server.cpp`,
   `src/ck-browser/browser_app.cpp`, `src/ck-browser/ui_builder.h`,

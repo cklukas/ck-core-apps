@@ -9,11 +9,13 @@
 #include <include/wrapper/cef_helpers.h>
 
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "browser_app.h"
 #include "browser_ui_bridge.h"
+#include "wayland_surface.h"
 
 class DevToolsClient;
 
@@ -62,6 +64,8 @@ struct BrowserTab {
     int blocked_requests_count = 0;
     std::vector<std::string> blocked_popups;
     std::string current_host;
+    std::unique_ptr<WaylandBrowserSurface> wayland_surface;
+    bool wayland_input_attached = false;
     ~BrowserTab();
 };
 

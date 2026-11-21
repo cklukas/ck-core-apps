@@ -169,6 +169,9 @@ typedef struct {
     /* Demos & Radio tabbed dialog */
     Widget demos_dlg;
     Widget demos_notebook;
+    Widget demos_info_btn;
+    Widget demos_credits_dlg;
+    Widget demos_credits_text;
     Widget demos_list;
     Widget demos_desc_label;
     Widget radio_list;
@@ -2800,6 +2803,94 @@ static void on_demos_add_cb(Widget w, XtPointer cd, XtPointer call_data)
     activate_demos_selection(true);
 }
 
+static void on_demos_page_changed_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd;
+    XmNotebookCallbackStruct *cbs = (XmNotebookCallbackStruct *)call_data;
+    if (g_app.demos_info_btn && cbs) {
+        XtSetSensitive(g_app.demos_info_btn, cbs->page_number == 1 ? True : False);
+    }
+}
+
+static void on_demos_info_cb(Widget w, XtPointer cd, XtPointer call_data)
+{
+    (void)w; (void)cd; (void)call_data;
+    if (!g_app.demos_credits_dlg) {
+        Widget shell = XmCreateDialogShell(g_app.toplevel, "demosCreditsShell", NULL, 0);
+        XtVaSetValues(shell, XmNtitle, "Demo Playlist Audio Sources & Licenses", NULL);
+        g_app.demos_credits_dlg = XtVaCreateWidget("demosCreditsForm", xmFormWidgetClass, shell,
+                                                   XmNmarginWidth, 10, XmNmarginHeight, 10,
+                                                   XmNwidth, 620, XmNheight, 440, NULL);
+
+        XmString cxs = XmStringCreateLocalized("Close");
+        Widget bc = XtVaCreateManagedWidget("creditsClose", xmPushButtonWidgetClass, g_app.demos_credits_dlg,
+                                            XmNlabelString, cxs, XmNmarginWidth, 12,
+                                            XmNbottomAttachment, XmATTACH_FORM,
+                                            XmNrightAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(cxs);
+        XtAddCallback(bc, XmNactivateCallback, on_unmanage_client_cb, g_app.demos_credits_dlg);
+
+        Arg targs[8];
+        int tn = 0;
+        XtSetArg(targs[tn], XmNeditMode, XmMULTI_LINE_EDIT); tn++;
+        XtSetArg(targs[tn], XmNeditable, False); tn++;
+        XtSetArg(targs[tn], XmNcursorPositionVisible, False); tn++;
+        XtSetArg(targs[tn], XmNwordWrap, True); tn++;
+        XtSetArg(targs[tn], XmNscrollHorizontal, False); tn++;
+        XtSetArg(targs[tn], XmNscrollVertical, True); tn++;
+        g_app.demos_credits_text = XmCreateScrolledText(g_app.demos_credits_dlg, "creditsText", targs, tn);
+        XtVaSetValues(XtParent(g_app.demos_credits_text),
+                      XmNtopAttachment, XmATTACH_FORM,
+                      XmNleftAttachment, XmATTACH_FORM,
+                      XmNrightAttachment, XmATTACH_FORM,
+                      XmNbottomAttachment, XmATTACH_WIDGET,
+                      XmNbottomWidget, bc, XmNbottomOffset, 8, NULL);
+        XtManageChild(g_app.demos_credits_text);
+    }
+
+    char credits_path[PATH_MAX] = {0};
+    char *buf = NULL;
+    if (resolve_named_demo_playlist_path("CREDITS.md", credits_path, sizeof(credits_path))) {
+        FILE *fp = fopen(credits_path, "rb");
+        if (fp) {
+            if (fseek(fp, 0, SEEK_END) == 0) {
+                long sz = ftell(fp);
+                if (sz > 0 && sz < 262144) {
+                    rewind(fp);
+                    buf = (char *)malloc((size_t)sz + 1u);
+                    if (buf) {
+                        size_t rd = fread(buf, 1u, (size_t)sz, fp);
+                        buf[rd] = '\0';
+                    }
+                }
+            }
+            fclose(fp);
+        }
+    }
+
+    if (buf && buf[0]) {
+        XmTextSetString(g_app.demos_credits_text, buf);
+    } else {
+        XmTextSetString(g_app.demos_credits_text,
+            "CK Core Audio Player - Demo Playlist Sources & Licenses\n\n"
+            "All underlying musical compositions are in the Public Domain worldwide.\n\n"
+            "1. Mutopia Project (https://www.mutopiaproject.org/):\n"
+            "   - Public Domain full scores: Bach BWV 846 (#5), Anh. 114 (#75), Anh. 115 (#76),\n"
+            "     BWV 779 (#61), BWV 784 (#59), BWV 996 (#1743), BWV 565 (#1780);\n"
+            "     Mozart K. 525 (#900), K. 331 (#108), K. 622 (#1635), K. 626 Dies Irae (#364).\n"
+            "   - CC-BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/), unmodified:\n"
+            "     Bach BWV 772 (#40, Maintainer: Jeff Covey),\n"
+            "     Bach BWV 1068 Air (#242, Maintainer: Jeff Covey),\n"
+            "     Mozart K. 545 Sonata Facile (#998, Maintainer: Alejandro Sierra).\n\n"
+            "2. CK Core Clean-Room MIDI Encodings (CC0 1.0 Public Domain):\n"
+            "   - Smetana, remaining Mozart/Bach tracks, Japan (Yatsuhashi Kengyo,\n"
+            "     Rentaro Taki, Edo/Heian), and China (Abing, Liu Tianhua, Classical).\n");
+    }
+    free(buf);
+    XmTextSetInsertionPosition(g_app.demos_credits_text, 0);
+    XtManageChild(g_app.demos_credits_dlg);
+}
+
 static void on_demos_radio_cb(Widget w, XtPointer cd, XtPointer call_data)
 {
     (void)w; (void)cd; (void)call_data;
@@ -2809,6 +2900,14 @@ static void on_demos_radio_cb(Widget w, XtPointer cd, XtPointer call_data)
         g_app.demos_dlg = XtVaCreateWidget("demosForm", xmFormWidgetClass, shell,
                                            XmNmarginWidth, 10, XmNmarginHeight, 10,
                                            XmNwidth, 580, XmNheight, 410, NULL);
+
+        XmString ixs = XmStringCreateLocalized("Info...");
+        g_app.demos_info_btn = XtVaCreateManagedWidget("demosInfo", xmPushButtonWidgetClass, g_app.demos_dlg,
+                                                       XmNlabelString, ixs, XmNmarginWidth, 12,
+                                                       XmNbottomAttachment, XmATTACH_FORM,
+                                                       XmNleftAttachment, XmATTACH_FORM, NULL);
+        XmStringFree(ixs);
+        XtAddCallback(g_app.demos_info_btn, XmNactivateCallback, on_demos_info_cb, NULL);
 
         XmString cxs = XmStringCreateLocalized("Close");
         Widget bc = XtVaCreateManagedWidget("demosClose", xmPushButtonWidgetClass, g_app.demos_dlg,
@@ -2845,6 +2944,7 @@ static void on_demos_radio_cb(Widget w, XtPointer cd, XtPointer call_data)
                                                        XmNrightAttachment, XmATTACH_FORM,
                                                        XmNbottomAttachment, XmATTACH_WIDGET,
                                                        XmNbottomWidget, bc, XmNbottomOffset, 8, NULL);
+        XtAddCallback(g_app.demos_notebook, XmNpageChangedCallback, on_demos_page_changed_cb, NULL);
         Widget scroller = XtNameToWidget(g_app.demos_notebook, "PageScroller");
         if (scroller) XtUnmanageChild(scroller);
 

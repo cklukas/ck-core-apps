@@ -2,6 +2,22 @@
 
 ## 2026-11-20
 
+- Upgrade the 3 remaining Mutopia **CC-BY-SA 3.0** Bach & Mozart tracks to
+  full-length scores, add `assets/midi/CREDITS.md` with full attribution &
+  licensing, and add a playlist-tab-scoped **`Info...`** button to
+  **File → Demos & Radio...** in **`ck-audio`** (`assets/midi/CREDITS.md`,
+  `assets/midi/bach-invention-1-c-bwv772.mid`,
+  `assets/midi/bach-air-on-the-g-string-bwv1068.mid`,
+  `assets/midi/mozart-sonata-facile-k545.mid`, `assets/midi/mozart-masterworks.m3u`,
+  `src/ck-audio/ck-audio.c`, `Makefile`, `docs/tools/ck-audio.md`):
+  - Upgrades Bach *Invention No. 1 BWV 772* (`1:06`, Mutopia #40), Bach *Air on
+    the G String BWV 1068* (`2:32`, 5 orchestral tracks, Mutopia #242), and
+    Mozart *Sonata Facile K. 545* (`2:12`, Mutopia #998) to unmodified
+    full-length Mutopia Project MIDI scores with full CC-BY-SA 3.0 attribution.
+  - Adds an **`Info...`** button in **File → Demos & Radio...** (enabled on the
+    **`Demo Playlists`** tab, disabled on **`Internet Radio`**) opening a
+    scrollable `XmScrolledText` dialog listing all demo audio sources,
+    typesetters, and licenses.
 - Upgrade 11 **`ck-audio`** Bach & Mozart demo MIDI tracks to complete,
   full-length **Public Domain** Mutopia Project scores (`assets/midi/bach-*.mid`,
   `assets/midi/mozart-*.mid`, `assets/midi/mozart-masterworks.m3u`,

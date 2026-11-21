@@ -604,7 +604,7 @@ uninstall-midi-assets:
 install-audio-assets:
 	install -d "$(MIDI_ICON_DEST)" "$(MIDI_DEMO_DEST)" "$(DESKTOP_DEST)"
 	install -m 644 src/ck-audio/icons/ck-audio.m.pm src/ck-audio/icons/ck-audio.l.pm "$(MIDI_ICON_DEST)/"
-	install -m 644 assets/midi/*.mid assets/midi/*.m3u "$(MIDI_DEMO_DEST)/"
+	install -m 644 assets/midi/*.mid assets/midi/*.m3u assets/midi/CREDITS.md "$(MIDI_DEMO_DEST)/"
 	install -m 644 data/applications/ck-audio.desktop "$(DESKTOP_DEST)/"
 
 uninstall-audio-assets:
@@ -617,7 +617,8 @@ uninstall-audio-assets:
 	      "$(MIDI_DEMO_DEST)/japan-classical-tradition.m3u" \
 	      "$(MIDI_DEMO_DEST)/china-abing.m3u" \
 	      "$(MIDI_DEMO_DEST)/china-liu-tianhua.m3u" \
-	      "$(MIDI_DEMO_DEST)/china-classical-tradition.m3u"
+	      "$(MIDI_DEMO_DEST)/china-classical-tradition.m3u" \
+	      "$(MIDI_DEMO_DEST)/CREDITS.md"
 	$(RM) "$(DESKTOP_DEST)/ck-audio.desktop"
 
 install-video-assets:

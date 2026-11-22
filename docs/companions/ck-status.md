@@ -6,7 +6,7 @@ description: Workstation and laptop power/battery, native Motif Wi-Fi/VPN onboar
 
 # System Status & Notifications (`ck-status`)
 
-`ck-status` (`CkStatus` X application class) provides modern Linux desktop notifications, `StatusNotifier` background tray hosting, native Wi-Fi/VPN onboarding, Bluetooth discovery and pairing, MPRIS media transport, and laptop/workstation hardware telemetry in an authentic 1995 SunSoft / IBM CDE Motif interface that runs identically on **CDE (Wayland)** and **CDE (X11 / XLibre)**.
+`ck-status` (`CkStatus` X application class) provides modern Linux desktop notifications, `StatusNotifier` background tray hosting, native Wi-Fi/VPN onboarding, Bluetooth discovery and pairing, MPRIS media transport, and laptop/workstation hardware telemetry in an authentic 1995 SunSoft / IBM CDE Motif interface that runs identically on **CDE (Wayland)** and **CDE (X11 / XLibre)**, with a top 4-card recessed telemetry header strip and a single-column `XmForm` *Overview* dashboard alongside dedicated *Notifications & Tray*, *Power & Battery*, *Network & Wi-Fi*, and *Bluetooth* pages.
 
 ## Subsystems
 

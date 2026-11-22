@@ -3384,44 +3384,78 @@ static void build_console_ui(void) {
     }
 
     /* --- Page 0: Overview + Media/Audio Quick Controls --- */
-    Widget p0_rc = XtVaCreateManagedWidget(
-        "ovRC", xmRowColumnWidgetClass, g_app.tab_pages[CK_TAB_OVERVIEW],
-        XmNorientation, XmVERTICAL,
-        XmNspacing, 6,
+    Widget p0 = g_app.tab_pages[CK_TAB_OVERVIEW];
+    g_app.ov_summary_lbl = XtVaCreateManagedWidget(
+        "ovSummary", xmLabelWidgetClass, p0,
+        XmNalignment, XmALIGNMENT_BEGINNING,
         XmNtopAttachment, XmATTACH_FORM,
+        XmNleftAttachment, XmATTACH_FORM,
+        NULL
+    );
+    Widget ov_sep_m = XtVaCreateManagedWidget(
+        "ovSepM", xmSeparatorGadgetClass, p0,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.ov_summary_lbl, XmNtopOffset, 8,
         XmNleftAttachment, XmATTACH_FORM,
         XmNrightAttachment, XmATTACH_FORM,
         NULL
     );
-    g_app.ov_summary_lbl = XtVaCreateManagedWidget("ovSummary", xmLabelWidgetClass, p0_rc,
-                                                   XmNalignment, XmALIGNMENT_BEGINNING, NULL);
-    XtVaCreateManagedWidget("ovSepM", xmSeparatorGadgetClass, p0_rc, NULL);
 
-    g_app.ov_media_lbl = XtVaCreateManagedWidget("ovMediaLbl", xmLabelWidgetClass, p0_rc,
-                                                 XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    g_app.ov_media_lbl = XtVaCreateManagedWidget(
+        "ovMediaLbl", xmLabelWidgetClass, p0,
+        XmNalignment, XmALIGNMENT_BEGINNING,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, ov_sep_m, XmNtopOffset, 8,
+        XmNleftAttachment, XmATTACH_FORM,
+        NULL
+    );
     Widget media_rc = XtVaCreateManagedWidget(
-        "ovMediaRow", xmRowColumnWidgetClass, p0_rc,
-        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 6, NULL
+        "ovMediaRow", xmRowColumnWidgetClass, p0,
+        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 6,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.ov_media_lbl, XmNtopOffset, 6,
+        XmNleftAttachment, XmATTACH_FORM,
+        NULL
     );
     g_app.ov_mpris_prev_btn = make_push_btn(media_rc, "mprisPrev", "|<< Prev", mpris_btn_cb, (XtPointer)"Previous");
     g_app.ov_mpris_play_btn = make_push_btn(media_rc, "mprisPlay", "Play / Pause", mpris_btn_cb, (XtPointer)"PlayPause");
     g_app.ov_mpris_next_btn = make_push_btn(media_rc, "mprisNext", "Next >>|", mpris_btn_cb, (XtPointer)"Next");
     make_push_btn(media_rc, "ovMixerBtn", "Audio & Mic Mixer...", spawn_cmd_cb, (XtPointer)"ck-mixer");
 
-    XtVaCreateManagedWidget("ovSep", xmSeparatorGadgetClass, p0_rc, NULL);
+    Widget ov_sep = XtVaCreateManagedWidget(
+        "ovSep", xmSeparatorGadgetClass, p0,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, media_rc, XmNtopOffset, 8,
+        XmNleftAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_FORM,
+        NULL
+    );
     XmString x_pin = XmStringCreateLocalized("Pin Live 4-Quadrant Status Gauge in Main Front Panel (~/.dt/types)");
-    g_app.ov_pin_toggle = XtVaCreateManagedWidget("ovPin", xmToggleButtonWidgetClass, p0_rc, XmNlabelString, x_pin, NULL);
+    g_app.ov_pin_toggle = XtVaCreateManagedWidget(
+        "ovPin", xmToggleButtonWidgetClass, p0,
+        XmNlabelString, x_pin,
+        XmNalignment, XmALIGNMENT_BEGINNING,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, ov_sep, XmNtopOffset, 8,
+        XmNleftAttachment, XmATTACH_FORM,
+        NULL
+    );
     XmStringFree(x_pin);
     XtAddCallback(g_app.ov_pin_toggle, XmNvalueChangedCallback, toggle_pin_gauge_cb, NULL);
 
     XmString x_dnd = XmStringCreateLocalized("Do Not Disturb (suppress non-critical popup banners)");
-    g_app.ov_dnd_toggle = XtVaCreateManagedWidget("ovDnd", xmToggleButtonWidgetClass, p0_rc, XmNlabelString, x_dnd, NULL);
+    g_app.ov_dnd_toggle = XtVaCreateManagedWidget(
+        "ovDnd", xmToggleButtonWidgetClass, p0,
+        XmNlabelString, x_dnd,
+        XmNalignment, XmALIGNMENT_BEGINNING,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.ov_pin_toggle, XmNtopOffset, 4,
+        XmNleftAttachment, XmATTACH_FORM,
+        NULL
+    );
     XmStringFree(x_dnd);
     XtAddCallback(g_app.ov_dnd_toggle, XmNvalueChangedCallback, toggle_dnd_cb, NULL);
 
     Widget radio_row = XtVaCreateManagedWidget(
-        "ovRadioRow", xmRowColumnWidgetClass, p0_rc,
-        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 12, NULL
+        "ovRadioRow", xmRowColumnWidgetClass, p0,
+        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 12,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.ov_dnd_toggle, XmNtopOffset, 4,
+        XmNleftAttachment, XmATTACH_FORM,
+        NULL
     );
     XmString x_wf = XmStringCreateLocalized("Enable Wi-Fi Radio");
     g_app.ov_wifi_toggle = XtVaCreateManagedWidget("ovWifi", xmToggleButtonWidgetClass, radio_row, XmNlabelString, x_wf, NULL);
@@ -3434,8 +3468,11 @@ static void build_console_ui(void) {
     XtAddCallback(g_app.ov_bt_toggle, XmNvalueChangedCallback, toggle_bt_cb, NULL);
 
     Widget ov_act_rc = XtVaCreateManagedWidget(
-        "ovActRow", xmRowColumnWidgetClass, p0_rc,
-        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 8, NULL
+        "ovActRow", xmRowColumnWidgetClass, p0,
+        XmNorientation, XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 8,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, radio_row, XmNtopOffset, 8,
+        XmNleftAttachment, XmATTACH_FORM,
+        NULL
     );
     make_push_btn(ov_act_rc, "bSwUpd", "Software & Security Updates...", open_software_updates_cb, NULL);
     make_push_btn(ov_act_rc, "bQuickLaunch", "Quick Launch Apps (Super)...", open_quick_launch_cb, NULL);
@@ -3778,6 +3815,7 @@ static int ignore_x11_error(Display *dpy, XErrorEvent *ev) {
 int main(int argc, char **argv) {
     signal(SIGCHLD, SIG_IGN);
 
+    bool check_layout_only = false;
     const char *req_tab_str = "overview";
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--gauge") == 0 || strcmp(argv[i], "--panel") == 0) {
@@ -3786,6 +3824,9 @@ int main(int argc, char **argv) {
             g_app.daemon_hidden = true;
         } else if (strcmp(argv[i], "--standalone") == 0) {
             g_app.standalone = true;
+        } else if (strcmp(argv[i], "--check-layout") == 0) {
+            g_app.standalone = true;
+            check_layout_only = true;
         } else if (strcmp(argv[i], "--pin-gauge") == 0) {
             set_gauge_pinned_in_fp(true);
             return 0;
@@ -3849,6 +3890,7 @@ int main(int argc, char **argv) {
         );
         ck_status_dbus_init(&g_app.model, on_dbus_toast, on_dbus_state_changed, NULL);
         build_console_ui();
+        refresh_all_ui();
     } else {
         build_gauge_ui();
     }
@@ -3884,6 +3926,52 @@ int main(int argc, char **argv) {
     }
 
     refresh_all_ui();
+    if (check_layout_only && !g_app.gauge_mode) {
+        while (XtAppPending(g_app.app_ctx) & XtIMXEvent) {
+            XtAppProcessEvent(g_app.app_ctx, XtIMXEvent);
+        }
+        switch_to_tab(CK_TAB_OVERVIEW);
+        refresh_all_ui();
+        XSync(g_app.dpy, False);
+
+        Widget p0 = g_app.tab_pages[CK_TAB_OVERVIEW];
+        Dimension p0_w = 0, p0_h = 0;
+        WidgetList children = NULL;
+        Cardinal num_children = 0;
+        XtVaGetValues(p0,
+                      XmNwidth, &p0_w,
+                      XmNheight, &p0_h,
+                      XmNchildren, &children,
+                      XmNnumChildren, &num_children,
+                      NULL);
+        if (num_children < 9 || p0_w < 400 || p0_h < 300) {
+            fprintf(stderr, "FAIL: Overview page unexpected bounds (%ux%u, children=%u)\n",
+                    (unsigned)p0_w, (unsigned)p0_h, (unsigned)num_children);
+            ck_status_dbus_shutdown(&g_app.model);
+            return 1;
+        }
+        int prev_bottom = 0;
+        for (Cardinal ci = 0; ci < num_children; ++ci) {
+            if (!XtIsManaged(children[ci])) continue;
+            Position cx = 0, cy = 0;
+            Dimension cw = 0, ch_h = 0;
+            XtVaGetValues(children[ci], XmNx, &cx, XmNy, &cy, XmNwidth, &cw, XmNheight, &ch_h, NULL);
+            if ((int)cy < prev_bottom || cx < 0 || (int)cx + (int)cw > (int)p0_w ||
+                (int)cy + (int)ch_h > (int)p0_h) {
+                fprintf(stderr,
+                        "FAIL: Overview child[%u] '%s' out of single-column bounds: %ux%u+%d+%d in %ux%u (prev_bottom=%d)\n",
+                        (unsigned)ci, XtName(children[ci]), (unsigned)cw, (unsigned)ch_h,
+                        (int)cx, (int)cy, (unsigned)p0_w, (unsigned)p0_h, prev_bottom);
+                ck_status_dbus_shutdown(&g_app.model);
+                return 1;
+            }
+            prev_bottom = (int)cy + (int)ch_h;
+        }
+        printf("PASS ck-status layout (%u Overview rows in %ux%u, bottom=%d)\n",
+               (unsigned)num_children, (unsigned)p0_w, (unsigned)p0_h, prev_bottom);
+        ck_status_dbus_shutdown(&g_app.model);
+        return 0;
+    }
     XtAppAddTimeOut(g_app.app_ctx, 3000UL, periodic_timer_cb, NULL);
 
     XtAppMainLoop(g_app.app_ctx);

@@ -1,5 +1,15 @@
 # Changes
 
+## 2026-11-22
+
+- Fix initial **`Overview`** tab layout in **`ck-status`**
+  (`src/ck-status/ck-status.c`, `docs/companions/ck-status.md`) by attaching the
+  summary labels, full-width horizontal separators, MPRIS transport controls,
+  radio toggles, and action buttons directly top-to-bottom in the `Overview`
+  `XmForm` page and populating initial telemetry text before `XtRealizeWidget`,
+  preventing `XmRowColumn` height clamping from wrapping lower controls into a
+  clipped second column.
+
 ## 2026-11-21
 
 - Fix **Connection & Certificate Details** dialog sizing in **`ck-browser`**

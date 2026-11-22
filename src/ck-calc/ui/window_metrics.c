@@ -1,8 +1,10 @@
 #include "window_metrics.h"
 
+#include <math.h>
 #include <string.h>
 
 #include <X11/Xlib.h>
+#include <Xm/Display.h>
 #include <Xm/MwmUtil.h>
 
 #include "display_canvas.h"
@@ -14,6 +16,21 @@
 
 #define KEY_COLUMN_WIDTH 60
 #define KEY_ROW_GAP 6            /* the 3px above and below each key */
+
+static double calc_dpi_scale(const AppState *app)
+{
+    double s = 1.0;
+    if (app && app->shell && XmGetWidgetScale(app->shell, &s) && s > 0.25) {
+        return s;
+    }
+    return 1.0;
+}
+
+static Dimension scale_dim(int base_px, double scale)
+{
+    long v = lround((double)base_px * scale);
+    return (Dimension)(v > 1 ? v : 1);
+}
 
 
 static Dimension natural_height(Widget w)
@@ -69,7 +86,10 @@ static Dimension menubar_height_for_width(Widget menubar, Dimension width)
 
 static Dimension natural_width(const AppState *app)
 {
-    Dimension want = (Dimension)(ck_calc_keypad_columns(app) * KEY_COLUMN_WIDTH + 40 +
+    double s = calc_dpi_scale(app);
+    Dimension col_w = scale_dim(KEY_COLUMN_WIDTH, s);
+    Dimension pad_w = scale_dim(40, s);
+    Dimension want = (Dimension)(ck_calc_keypad_columns(app) * col_w + pad_w +
                                  history_panel_width(app));
     Dimension menu_w = menubar_natural_width(app ? app->menubar : NULL);
     return (menu_w > want) ? menu_w : want;
@@ -77,33 +97,37 @@ static Dimension natural_width(const AppState *app)
 
 static Dimension natural_window_height(const AppState *app, Dimension for_width)
 {
+    double s = calc_dpi_scale(app);
     Dimension menu_h = menubar_height_for_width(app->menubar, for_width);
-    if (menu_h == 0) menu_h = 28;
+    if (menu_h == 0) menu_h = scale_dim(28, s);
     /* Compute the two-line display height directly from font metrics rather
      * than reading a mutable widget height that transient layout could alter. */
-    Dimension display_h = 58;
+    Dimension display_h = scale_dim(58, s);
     if (app->display_label && app->display_frame) {
         Dimension lines = display_canvas_natural_height((AppState *)app);
         Dimension shadow = 0, margin = 0;
         XtVaGetValues(app->display_frame, XmNshadowThickness, &shadow, XmNmarginHeight, &margin, NULL);
         if (lines > 1) display_h = (Dimension)(lines + 2 * (shadow + margin));
     }
-    Dimension margin_h = 8;
+    Dimension margin_h = scale_dim(8, s);
     if (app->content_form) {
         XtVaGetValues(app->content_form, XmNmarginHeight, &margin_h, NULL);
     }
     Dimension panel_h = 0;
     if (app->mode == 2 && app->prog_panel) {
         panel_h = natural_height(app->prog_panel);
-        if (panel_h == 0) panel_h = 120;
-        panel_h += 6;                /* its offset below the display */
+        if (panel_h == 0) panel_h = scale_dim(120, s);
+        panel_h = (Dimension)(panel_h + scale_dim(6, s)); /* its offset below the display */
     }
     /* what a key wanted when it was made, before it was given a size or a face */
-    Dimension key_h = app->key_height > 12 ? app->key_height : 26;
-    Dimension keypad_h = (Dimension)(ck_calc_keypad_rows(app) * (key_h + KEY_ROW_GAP));
+    Dimension min_key_h = scale_dim(12, s);
+    Dimension key_h = app->key_height > min_key_h ? app->key_height : scale_dim(26, s);
+    Dimension row_gap = scale_dim(KEY_ROW_GAP, s);
+    Dimension keypad_h = (Dimension)(ck_calc_keypad_rows(app) * (key_h + row_gap));
 
     /* menu bar, 6px, then the content: margin, display, panel, 8px, keypad, margin */
-    return (Dimension)(menu_h + 6 + 2 * margin_h + display_h + panel_h + 8 + keypad_h);
+    return (Dimension)(menu_h + scale_dim(6, s) + 2 * margin_h + display_h +
+                       panel_h + scale_dim(8, s) + keypad_h);
 }
 
 void ck_calc_window_setup(AppState *app)

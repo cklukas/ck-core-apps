@@ -59,10 +59,11 @@ public:
     void set_visible(bool visible);
     bool is_visible() const { return visible_; }
 
-    /* Current logical bounds & scale from XmWaylandGetWidgetSurface(). */
+    /* Current CSS DIP bounds & effective CEF device_scale_factor. */
     int logical_width() const { return logical_w_; }
     int logical_height() const { return logical_h_; }
     double scale() const { return scale_; }
+    double widget_to_dip_scale() const { return widget_to_dip_scale_; }
 
     /* Track HTML <select> / popup overlay visibility & rect (logical coords). */
     void set_popup_visible(bool show);
@@ -143,8 +144,12 @@ private:
 
     int pos_x_ = 0;
     int pos_y_ = 0;
+    int surf_w_ = 1;
+    int surf_h_ = 1;
     int logical_w_ = 1;
     int logical_h_ = 1;
+    double surf_scale_ = 1.0;
+    double widget_to_dip_scale_ = 1.0;
     double scale_ = 1.0;
 
     ShmSlot slots_[2];

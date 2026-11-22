@@ -327,10 +327,22 @@ static int query_active_window_crop(Display *dpy, int include_frame,
         int fmt = 0;
         unsigned long nitems = 0, after = 0;
         unsigned char *data = NULL;
-        if (XGetWindowProperty(dpy, root, box_atom, 0, 8, False, XA_CARDINAL,
+        if (XGetWindowProperty(dpy, root, box_atom, 0, 8, False, AnyPropertyType,
                                &actual, &fmt, &nitems, &after, &data) == Success && data) {
             if (fmt == 32 && nitems >= 8) {
                 const long *vals = (const long *)data;
+                if (include_frame) {
+                    *cx = (int)vals[0]; *cy = (int)vals[1];
+                    *cw = (int)vals[2]; *ch = (int)vals[3];
+                } else {
+                    *cx = (int)vals[4]; *cy = (int)vals[5];
+                    *cw = (int)vals[6]; *ch = (int)vals[7];
+                }
+                XFree(data);
+                return (*cw > 0 && *ch > 0) ? 1 : 0;
+            } else if (fmt == 8 && nitems >= 32) {
+                int32_t vals[8];
+                memcpy(vals, data, sizeof(vals));
                 if (include_frame) {
                     *cx = (int)vals[0]; *cy = (int)vals[1];
                     *cw = (int)vals[2]; *ch = (int)vals[3];

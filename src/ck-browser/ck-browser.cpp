@@ -1926,13 +1926,18 @@ static void on_wayland_osr_event(Widget w, XtPointer client_data, XEvent *event,
     CefRefPtr<CefBrowserHost> host = tab->browser->GetHost();
     if (!host) return;
 
+    const double w2d = (tab->wayland_surface && tab->wayland_surface->is_attached() &&
+                        tab->wayland_surface->widget_to_dip_scale() > 0.25)
+                           ? tab->wayland_surface->widget_to_dip_scale()
+                           : 1.0;
+
     switch (event->type) {
         case ButtonPress:
         case ButtonRelease: {
             const bool is_up = (event->type == ButtonRelease);
             CefMouseEvent me;
-            me.x = event->xbutton.x;
-            me.y = event->xbutton.y;
+            me.x = static_cast<int>(std::lround(event->xbutton.x / w2d));
+            me.y = static_cast<int>(std::lround(event->xbutton.y / w2d));
             me.modifiers = ck_browser_wayland::x11_state_to_cef_modifiers(event->xbutton.state);
 
             if (!is_up && (event->xbutton.button == Button4 || event->xbutton.button == Button5 ||
@@ -1960,8 +1965,8 @@ static void on_wayland_osr_event(Widget w, XtPointer client_data, XEvent *event,
         }
         case MotionNotify: {
             CefMouseEvent me;
-            me.x = event->xmotion.x;
-            me.y = event->xmotion.y;
+            me.x = static_cast<int>(std::lround(event->xmotion.x / w2d));
+            me.y = static_cast<int>(std::lround(event->xmotion.y / w2d));
             me.modifiers = ck_browser_wayland::x11_state_to_cef_modifiers(event->xmotion.state);
             host->SendMouseMoveEvent(me, false);
             break;
@@ -1969,8 +1974,8 @@ static void on_wayland_osr_event(Widget w, XtPointer client_data, XEvent *event,
         case EnterNotify:
         case LeaveNotify: {
             CefMouseEvent me;
-            me.x = event->xcrossing.x;
-            me.y = event->xcrossing.y;
+            me.x = static_cast<int>(std::lround(event->xcrossing.x / w2d));
+            me.y = static_cast<int>(std::lround(event->xcrossing.y / w2d));
             me.modifiers = ck_browser_wayland::x11_state_to_cef_modifiers(event->xcrossing.state);
             host->SendMouseMoveEvent(me, event->type == LeaveNotify);
             break;

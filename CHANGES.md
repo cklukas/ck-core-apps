@@ -2,6 +2,10 @@
 
 ## 2026-11-22
 
+- Support **`1:1` native Retina/HiDPI (`XmGetWidgetScale`) and `--no-xwayland` active-window capture** across **`ck-calc`**, **`ck-grab`**, and **`ck-browser`** (`src/ck-calc/ck-calc.c`, `src/ck-calc/ui/window_metrics.c`, `src/ck-calc/ui/history_panel.c`, `src/ck-grab/ck-grab-wayland.c`, `src/ck-browser/wayland_surface.h`, `src/ck-browser/wayland_surface.cpp`, `src/ck-browser/ck-browser.cpp`):
+  - Scales **`ck-calc`** keypad column width, row spacing, fallback metrics, and History panel width by `XmGetWidgetScale`, and refits the window automatically on live output DPI changes (`96`/`120`/`144`/`192` DPI).
+  - Accepts native Wayland IPC raw byte payloads (`fmt == 8`, 32 bytes) as well as X11 `XA_CARDINAL` for `_DT_ACTIVE_WINDOW_BOX` in **`ck-grab`**, enabling active-window capture under `dtwm-wayland --no-xwayland`.
+  - Combines `XmWaylandGetWidgetSurface` surface bounds with `XmGetWidgetScale` in **`ck-browser`** native Wayland OSR mode so CEF receives CSS DIP view dimensions, `device_scale_factor`, and DIP-translated mouse/popup coordinates while presenting `1:1` physical pixel buffers.
 - Fix initial **`Overview`** tab layout in **`ck-status`**
   (`src/ck-status/ck-status.c`, `docs/companions/ck-status.md`) by attaching the
   summary labels, full-width horizontal separators, MPRIS transport controls,

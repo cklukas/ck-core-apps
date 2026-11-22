@@ -31,6 +31,7 @@
 #include <X11/Intrinsic.h>
 #include <X11/StringDefs.h>
 #include <Xm/Xm.h>
+#include <Xm/Display.h>
 #include <Xm/MainW.h>
 #include <Xm/Form.h>
 #include <Xm/Frame.h>
@@ -1482,6 +1483,8 @@ static Pixel s_calc_last_bg = 0;
 static Pixel s_calc_last_act_bg = 0;
 static Pixel s_calc_last_ina_bg = 0;
 static Dimension s_calc_last_sp = 0;
+static double s_calc_last_scale = 1.0;
+static Boolean s_calc_scale_changed_pending = False;
 static Boolean s_calc_theme_baseline_set = False;
 static Boolean s_calc_sync_pending = False;
 
@@ -1489,6 +1492,8 @@ static void ck_calc_live_theme_sync_timeout(XtPointer client_data, XtIntervalId 
 {
     (void)id;
     AppState *app = (AppState *)client_data;
+    bool fit_exact = (s_calc_scale_changed_pending != False);
+    s_calc_scale_changed_pending = False;
     s_calc_sync_pending = False;
     if (!app || !app->shell || !XtIsRealized(app->shell)) return;
 
@@ -1506,10 +1511,13 @@ static void ck_calc_live_theme_sync_timeout(XtPointer client_data, XtIntervalId 
         XtDestroyWidget(app->keypad);
         app->keypad = NULL;
     }
+    if (app->show_history) {
+        history_panel_set_visible(app, true);
+    }
     display_canvas_sync_metrics(app);
-    ck_calc_window_fit(app, true);
+    ck_calc_window_fit(app, !fit_exact);
     ck_calc_rebuild_keypad(app);
-    ck_calc_window_fit(app, true);
+    ck_calc_window_fit(app, !fit_exact);
     display_canvas_redraw(app);
 }
 
@@ -1524,12 +1532,16 @@ static void ck_calc_live_theme_expose_cb(Widget w, XtPointer client_data, XtPoin
     XmAppearanceProfile prof = XmAPPEARANCE_CLASSIC;
     XmAppearanceDensity dens = XmAPPEARANCE_DENSITY_COMFORTABLE;
     Dimension sp = 0;
+    double cur_scale = 1.0;
     Pixel cur_bg = 0;
     Pixel act_bg = 0, ina_bg = 0;
 
     (void)XmGetAppearanceProfile(dpy, &prof);
     (void)XmGetAppearanceDensity(dpy, &dens);
     (void)XmGetAppearanceSpacing(dpy, XmAPPEARANCE_SPACING_MEDIUM, &sp);
+    if (!XmGetWidgetScale(app->shell, &cur_scale) || !(cur_scale > 0.25)) {
+        cur_scale = 1.0;
+    }
     XtVaGetValues(app->main_form, XmNbackground, &cur_bg, NULL);
     {
         XmPixelSet psets[XmCO_MAX_NUM_COLORS];
@@ -1551,19 +1563,25 @@ static void ck_calc_live_theme_expose_cb(Widget w, XtPointer client_data, XtPoin
         s_calc_last_act_bg = act_bg;
         s_calc_last_ina_bg = ina_bg;
         s_calc_last_sp = sp;
+        s_calc_last_scale = cur_scale;
         s_calc_theme_baseline_set = True;
         return;
     }
 
+    Boolean scale_changed = (fabs(cur_scale - s_calc_last_scale) > 0.01) ? True : False;
     if (prof != s_calc_last_prof || dens != s_calc_last_dens ||
         cur_bg != s_calc_last_bg || act_bg != s_calc_last_act_bg ||
-        ina_bg != s_calc_last_ina_bg || sp != s_calc_last_sp) {
+        ina_bg != s_calc_last_ina_bg || sp != s_calc_last_sp || scale_changed) {
         s_calc_last_prof = prof;
         s_calc_last_dens = dens;
         s_calc_last_bg = cur_bg;
         s_calc_last_act_bg = act_bg;
         s_calc_last_ina_bg = ina_bg;
         s_calc_last_sp = sp;
+        s_calc_last_scale = cur_scale;
+        if (scale_changed) {
+            s_calc_scale_changed_pending = True;
+        }
         if (!s_calc_sync_pending) {
             s_calc_sync_pending = True;
             XtAppAddTimeOut(app->app_context, 15,

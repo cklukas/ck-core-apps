@@ -6,6 +6,7 @@
 #include <cstring>
 
 #ifdef CK_HAVE_WAYLAND_SUBSURFACE
+#include <Xm/Display.h>
 #include <Xm/Wayland.h>
 #include <wayland-client.h>
 #ifdef CK_HAVE_WAYLAND_VIEWPORTER
@@ -166,7 +167,10 @@ bool WaylandBrowserSurface::ensure_popup_surface_locked()
     }
     wl_subsurface_set_desync(sub);
     wl_subsurface_place_above(sub, wl_surf_);
-    wl_subsurface_set_position(sub, pos_x_ + popup_rect_.x, pos_y_ + popup_rect_.y);
+    wl_subsurface_set_position(
+        sub,
+        pos_x_ + static_cast<int>(std::lround(popup_rect_.x * widget_to_dip_scale_)),
+        pos_y_ + static_cast<int>(std::lround(popup_rect_.y * widget_to_dip_scale_)));
 #ifdef CK_HAVE_WAYLAND_VIEWPORTER
     if (wp_viewporter_) {
         popup_wp_viewport_ = wp_viewporter_get_viewport(wp_viewporter_, ps);
@@ -286,6 +290,13 @@ bool WaylandBrowserSurface::attach(Widget widget)
     wl_display_flush(wl_dpy);
     XmWaylandUnlock(dpy);
 
+    double ui_scale = 1.0;
+    if (!XmGetWidgetScale(widget, &ui_scale) || !(ui_scale > 0.25) || !std::isfinite(ui_scale)) {
+        ui_scale = 1.0;
+    }
+    double surf_scale = (scale > 0.0 && std::isfinite(scale)) ? scale : 1.0;
+    double w2d = (surf_scale > 1.05) ? 1.0 : ui_scale;
+
     widget_ = widget;
     x_display_ = dpy;
     wl_compositor_ = wl_comp;
@@ -298,14 +309,18 @@ bool WaylandBrowserSurface::attach(Widget widget)
     wp_viewport_ = vp;
     pos_x_ = x;
     pos_y_ = y;
-    logical_w_ = std::max(1, w);
-    logical_h_ = std::max(1, h);
-    scale_ = (scale > 0.0 && std::isfinite(scale)) ? scale : 1.0;
+    surf_w_ = std::max(1, w);
+    surf_h_ = std::max(1, h);
+    surf_scale_ = surf_scale;
+    widget_to_dip_scale_ = w2d;
+    scale_ = surf_scale * w2d;
+    logical_w_ = std::max(1, static_cast<int>(std::lround(surf_w_ / w2d)));
+    logical_h_ = std::max(1, static_cast<int>(std::lround(surf_h_ / w2d)));
     attached_ = true;
 
     fprintf(stderr,
-            "[ck-browser] attached native Wayland subsurface pos=(%d,%d) size=%dx%d scale=%.2f viewporter=%d dmabuf=%d\n",
-            pos_x_, pos_y_, logical_w_, logical_h_, scale_, wp_viewport_ ? 1 : 0, dmabuf_ ? 1 : 0);
+            "[ck-browser] attached native Wayland subsurface pos=(%d,%d) surf=%dx%d dip=%dx%d scale=%.2f viewporter=%d dmabuf=%d\n",
+            pos_x_, pos_y_, surf_w_, surf_h_, logical_w_, logical_h_, scale_, wp_viewport_ ? 1 : 0, dmabuf_ ? 1 : 0);
     return true;
 }
 
@@ -444,15 +459,31 @@ bool WaylandBrowserSurface::update_geometry()
         return true;
     }
 
+    double ui_scale = 1.0;
+    if (!XmGetWidgetScale(widget_, &ui_scale) || !(ui_scale > 0.25) || !std::isfinite(ui_scale)) {
+        ui_scale = 1.0;
+    }
+    double surf_scale = scale;
+    double w2d = (surf_scale > 1.05) ? 1.0 : ui_scale;
+    double eff_scale = surf_scale * w2d;
+    int dip_w = std::max(1, static_cast<int>(std::lround(w / w2d)));
+    int dip_h = std::max(1, static_cast<int>(std::lround(h / w2d)));
+
     bool pos_changed = (x != pos_x_ || y != pos_y_);
-    bool size_changed = (w != logical_w_ || h != logical_h_);
-    bool scale_changed = (std::fabs(scale - scale_) > 0.001);
+    bool size_changed = (w != surf_w_ || h != surf_h_ || dip_w != logical_w_ || dip_h != logical_h_);
+    bool scale_changed = (std::fabs(eff_scale - scale_) > 0.001 ||
+                          std::fabs(surf_scale - surf_scale_) > 0.001 ||
+                          std::fabs(w2d - widget_to_dip_scale_) > 0.001);
 
     pos_x_ = x;
     pos_y_ = y;
-    logical_w_ = w;
-    logical_h_ = h;
-    scale_ = scale;
+    surf_w_ = w;
+    surf_h_ = h;
+    logical_w_ = dip_w;
+    logical_h_ = dip_h;
+    surf_scale_ = surf_scale;
+    widget_to_dip_scale_ = w2d;
+    scale_ = eff_scale;
 
     if (pos_changed || size_changed || scale_changed) {
         XmWaylandLock(x_display_);
@@ -461,7 +492,7 @@ bool WaylandBrowserSurface::update_geometry()
         }
 #ifdef CK_HAVE_WAYLAND_VIEWPORTER
         if (wp_viewport_ && visible_ && view_w_ > 0 && view_h_ > 0) {
-            wp_viewport_set_destination(wp_viewport_, logical_w_, logical_h_);
+            wp_viewport_set_destination(wp_viewport_, surf_w_, surf_h_);
         }
 #endif
         if (wl_surf_) {
@@ -598,11 +629,11 @@ void WaylandBrowserSurface::commit_current_frame()
     wl_surface_damage_buffer(wl_surf_, 0, 0, view_w_, view_h_);
 #ifdef CK_HAVE_WAYLAND_VIEWPORTER
     if (wp_viewport_) {
-        wp_viewport_set_destination(wp_viewport_, logical_w_, logical_h_);
+        wp_viewport_set_destination(wp_viewport_, surf_w_, surf_h_);
     } else
 #endif
     {
-        int int_scale = std::max(1, static_cast<int>(std::lround(scale_)));
+        int int_scale = std::max(1, static_cast<int>(std::lround(surf_scale_)));
         wl_surface_set_buffer_scale(wl_surf_, int_scale);
     }
     wl_surface_commit(wl_surf_);
@@ -680,7 +711,7 @@ bool WaylandBrowserSurface::present_dmabuf_on_surface(
     } else
 #endif
     {
-        int int_scale = std::max(1, static_cast<int>(std::lround(scale_)));
+        int int_scale = std::max(1, static_cast<int>(std::lround(surf_scale_)));
         wl_surface_set_buffer_scale(surf, int_scale);
     }
     wl_surface_commit(surf);
@@ -698,7 +729,7 @@ bool WaylandBrowserSurface::present_dmabuf_view(const ck_browser_wayland::Dmabuf
         return false;
     }
     XmWaylandLock(x_display_);
-    bool ok = present_dmabuf_on_surface(wl_surf_, wp_viewport_, logical_w_, logical_h_, frame);
+    bool ok = present_dmabuf_on_surface(wl_surf_, wp_viewport_, surf_w_, surf_h_, frame);
     XmWaylandUnlock(x_display_);
     return ok;
 }
@@ -713,9 +744,16 @@ bool WaylandBrowserSurface::present_dmabuf_popup(const ck_browser_wayland::Dmabu
         XmWaylandUnlock(x_display_);
         return false;
     }
-    wl_subsurface_set_position(popup_wl_subsurf_, pos_x_ + popup_rect_.x, pos_y_ + popup_rect_.y);
-    int dst_w = popup_rect_.width > 0 ? popup_rect_.width : frame.width;
-    int dst_h = popup_rect_.height > 0 ? popup_rect_.height : frame.height;
+    wl_subsurface_set_position(
+        popup_wl_subsurf_,
+        pos_x_ + static_cast<int>(std::lround(popup_rect_.x * widget_to_dip_scale_)),
+        pos_y_ + static_cast<int>(std::lround(popup_rect_.y * widget_to_dip_scale_)));
+    int dst_w = popup_rect_.width > 0
+                    ? std::max(1, static_cast<int>(std::lround(popup_rect_.width * widget_to_dip_scale_)))
+                    : frame.width;
+    int dst_h = popup_rect_.height > 0
+                    ? std::max(1, static_cast<int>(std::lround(popup_rect_.height * widget_to_dip_scale_)))
+                    : frame.height;
     bool ok = present_dmabuf_on_surface(popup_wl_surf_, popup_wp_viewport_, dst_w, dst_h, frame);
     XmWaylandUnlock(x_display_);
     return ok;

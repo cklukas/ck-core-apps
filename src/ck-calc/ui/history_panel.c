@@ -1,8 +1,10 @@
 #include "history_panel.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <Xm/Display.h>
 #include <Xm/Form.h>
 #include <Xm/Label.h>
 #include <Xm/List.h>
@@ -11,6 +13,16 @@
 #include "../logic/display_api.h"
 
 #define HISTORY_PANEL_WIDTH 230
+
+static Dimension scaled_history_px(const AppState *app, int base_px)
+{
+    double s = 1.0;
+    if (app && app->shell && XmGetWidgetScale(app->shell, &s) && s > 0.25) {
+        long v = lround((double)base_px * s);
+        return (Dimension)(v > 1 ? v : 1);
+    }
+    return (Dimension)base_px;
+}
 
 static void list_append(AppState *app, const HistoryEntry *entry)
 {
@@ -51,7 +63,7 @@ void history_panel_create(AppState *app, Widget main_form)
     Widget panel = XtVaCreateWidget(
         "historyPanel", xmFormWidgetClass, main_form,
         XmNshadowThickness,  0,
-        XmNwidth,            HISTORY_PANEL_WIDTH,
+        XmNwidth,            scaled_history_px(app, HISTORY_PANEL_WIDTH),
         XmNtopAttachment,    XmATTACH_FORM,
         XmNtopOffset,        6,
         XmNrightAttachment,  XmATTACH_FORM,
@@ -94,7 +106,7 @@ void history_panel_create(AppState *app, Widget main_form)
 
 Dimension history_panel_width(const AppState *app)
 {
-    return (app && app->show_history) ? (Dimension)(HISTORY_PANEL_WIDTH + 8) : 0;
+    return (app && app->show_history) ? scaled_history_px(app, HISTORY_PANEL_WIDTH + 8) : 0;
 }
 
 void history_panel_set_visible(AppState *app, bool visible)
@@ -102,6 +114,9 @@ void history_panel_set_visible(AppState *app, bool visible)
     if (!app || !app->history_panel || !app->content_form) return;
     app->show_history = visible;
     if (visible) {
+        XtVaSetValues(app->history_panel,
+                      XmNwidth, scaled_history_px(app, HISTORY_PANEL_WIDTH),
+                      NULL);
         list_rebuild(app);
         XtManageChild(app->history_panel);
         XtVaSetValues(app->content_form,

@@ -1,5 +1,11 @@
 # Changes
 
+## 2026-11-24
+
+- Wire **Wayland `xdg-activation-v1` startup and single-instance focus tokens** across **`ck-launch`** and **`ck-browser`** (`src/ck-launch/ck-launch.c`, `src/ck-launch/ck-launch-index.h`, `src/ck-launch/ck-launch-index.c`, `src/ck-browser/ipc_server.cpp`, `src/ck-browser/ck-browser.cpp`, `tests/ck_browser_ipc_test.cpp`, `docs/tools/ck-launch.md`):
+  - Mints a one-shot `xdg_activation_v1` token via `XmWaylandRequestActivationToken` while `ck-launch` still holds keyboard focus before withdrawing its window, exporting `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID` to spawned XDG applications and CDE actions so `dtwm-wayland` lights the Front Panel `Busy` indicator and raises/focuses the launched window cleanly.
+  - Forwards `XDG_ACTIVATION_TOKEN` across `ck-browser`'s single-instance UNIX socket (`ACTIVATE_TOKEN <token>\tOPEN <url>`) and emits `_NET_ACTIVE_WINDOW` on receipt so clicking a link in `dtmail` or opening an HTML file in `dtfile` cleanly unminimizes, switches workspaces, raises, and focuses an already-running `ck-browser` window.
+
 ## 2026-11-22
 
 - Support **`1:1` native Retina/HiDPI (`XmGetWidgetScale`) and `--no-xwayland` active-window capture** across **`ck-calc`**, **`ck-grab`**, and **`ck-browser`** (`src/ck-calc/ck-calc.c`, `src/ck-calc/ui/window_metrics.c`, `src/ck-calc/ui/history_panel.c`, `src/ck-grab/ck-grab-wayland.c`, `src/ck-browser/wayland_surface.h`, `src/ck-browser/wayland_surface.cpp`, `src/ck-browser/ck-browser.cpp`):

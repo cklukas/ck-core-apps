@@ -33,10 +33,21 @@ int main()
     assert(received == "https://www.wikipedia.org/wiki/Motif");
 
     /* Send RAISE (empty url) */
+    unsetenv("XDG_ACTIVATION_TOKEN");
     assert(ck_browser_ipc_try_send_url(sock, ""));
     received = "non-empty";
     assert(ck_browser_ipc_accept_message(listen_fd, &received));
     assert(received.empty());
+
+    /* Forward Wayland XDG_ACTIVATION_TOKEN alongside OPEN <url> */
+    setenv("XDG_ACTIVATION_TOKEN", "dtmail-click-token-77", 1);
+    assert(ck_browser_ipc_try_send_url(sock, "https://cde.example.org/mail-link"));
+    unsetenv("XDG_ACTIVATION_TOKEN");
+    assert(ck_browser_ipc_accept_message(listen_fd, &received));
+    assert(received == "https://cde.example.org/mail-link");
+    const char *restored_tok = getenv("XDG_ACTIVATION_TOKEN");
+    assert(restored_tok && std::string(restored_tok) == "dtmail-click-token-77");
+    unsetenv("XDG_ACTIVATION_TOKEN");
 
     ck_browser_ipc_stop_server(listen_fd, sock);
     assert(!ck_browser_ipc_try_send_url(sock, "https://example.org"));

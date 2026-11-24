@@ -933,7 +933,7 @@ int ck_launch_query(
     return out_n;
 }
 
-bool ck_launch_spawn_item(const CkLaunchItem *item) {
+bool ck_launch_spawn_item_with_token(const CkLaunchItem *item, const char *activation_token) {
     if (!item || !item->exec_cmd[0]) return false;
 
     pid_t pid = fork();
@@ -943,6 +943,11 @@ bool ck_launch_spawn_item(const CkLaunchItem *item) {
         pid_t pid2 = fork();
         if (pid2 < 0) _exit(127);
         if (pid2 > 0) _exit(0);
+
+        if (activation_token && activation_token[0]) {
+            setenv("XDG_ACTIVATION_TOKEN", activation_token, 1);
+            setenv("DESKTOP_STARTUP_ID", activation_token, 1);
+        }
 
         if (item->work_dir[0]) {
             if (chdir(item->work_dir) != 0) {
@@ -968,4 +973,8 @@ bool ck_launch_spawn_item(const CkLaunchItem *item) {
     int status = 0;
     (void)waitpid(pid, &status, 0);
     return true;
+}
+
+bool ck_launch_spawn_item(const CkLaunchItem *item) {
+    return ck_launch_spawn_item_with_token(item, NULL);
 }

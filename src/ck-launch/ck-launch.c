@@ -19,6 +19,7 @@
 #include <Xm/RowColumn.h>
 #include <Xm/Separator.h>
 #include <Xm/TextF.h>
+#include <Xm/Wayland.h>
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -295,11 +296,20 @@ static void activate_selected_match(void) {
         return;
     }
 
-    hide_launcher();
     if (chosen.kind == CK_ITEM_WINDOW) {
+        hide_launcher();
         ck_launch_activate_window(g_app.dpy, &chosen);
     } else {
-        ck_launch_spawn_item(&chosen);
+        char *act_tok = NULL;
+        Window src_win = (g_app.toplevel && XtIsRealized(g_app.toplevel))
+                             ? XtWindow(g_app.toplevel)
+                             : None;
+        (void)XmWaylandRequestActivationToken(
+            g_app.dpy, src_win, chosen.id[0] ? chosen.id : chosen.title, &act_tok
+        );
+        hide_launcher();
+        ck_launch_spawn_item_with_token(&chosen, act_tok);
+        if (act_tok) XtFree(act_tok);
     }
 }
 

@@ -5368,8 +5368,21 @@ static void on_ipc_input(XtPointer client_data, int *source, XtInputId *id)
             open_url_in_new_tab(url, true);
         }
         if (g_toplevel && XtIsRealized(g_toplevel)) {
-            XMapRaised(XtDisplay(g_toplevel), XtWindow(g_toplevel));
-            XFlush(XtDisplay(g_toplevel));
+            Display *dpy = XtDisplay(g_toplevel);
+            Window win = XtWindow(g_toplevel);
+            XMapRaised(dpy, win);
+            Atom net_active = XInternAtom(dpy, "_NET_ACTIVE_WINDOW", False);
+            XEvent xev;
+            memset(&xev, 0, sizeof(xev));
+            xev.xclient.type = ClientMessage;
+            xev.xclient.window = win;
+            xev.xclient.message_type = net_active;
+            xev.xclient.format = 32;
+            xev.xclient.data.l[0] = 2;
+            xev.xclient.data.l[1] = CurrentTime;
+            XSendEvent(dpy, DefaultRootWindow(dpy), False,
+                       SubstructureRedirectMask | SubstructureNotifyMask, &xev);
+            XFlush(dpy);
         }
     }
 }

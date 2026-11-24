@@ -89,6 +89,7 @@ int ck_launch_query(
 
 /* Spawn a catalog/app/settings item detached via double-fork + setsid */
 bool ck_launch_spawn_item(const CkLaunchItem *item);
+bool ck_launch_spawn_item_with_token(const CkLaunchItem *item, const char *activation_token);
 
 /* Discover open windows across Wayland (foreign-toplevel) or X11 (_NET_CLIENT_LIST) */
 int ck_launch_collect_windows(void *x11_dpy, uint64_t self_xid, CkLaunchItem *out_wins, int max_wins);

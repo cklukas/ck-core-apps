@@ -52,7 +52,17 @@ bool ck_browser_ipc_try_send_url(const std::string &socket_path, const std::stri
         close(fd);
         return false;
     }
-    std::string msg = url.empty() ? "RAISE\n" : ("OPEN " + url + "\n");
+    std::string cmd = url.empty() ? "RAISE" : ("OPEN " + url);
+    const char *act_tok = getenv("XDG_ACTIVATION_TOKEN");
+    if (!act_tok || !act_tok[0]) {
+        act_tok = getenv("DESKTOP_STARTUP_ID");
+    }
+    std::string msg;
+    if (act_tok && act_tok[0] && strpbrk(act_tok, "\r\n\t") == NULL) {
+        msg = std::string("ACTIVATE_TOKEN ") + act_tok + "\t" + cmd + "\n";
+    } else {
+        msg = cmd + "\n";
+    }
     size_t sent = 0;
     while (sent < msg.size()) {
         ssize_t n = write(fd, msg.data() + sent, msg.size() - sent);
@@ -122,6 +132,17 @@ bool ck_browser_ipc_accept_message(int listen_fd, std::string *out_url)
         if (line.empty()) {
             /* Ignore empty probe connections and check next queued client */
             continue;
+        }
+
+        if (line.rfind("ACTIVATE_TOKEN ", 0) == 0) {
+            size_t tab = line.find('\t', 15);
+            if (tab != std::string::npos) {
+                std::string tok = line.substr(15, tab - 15);
+                if (!tok.empty()) {
+                    setenv("XDG_ACTIVATION_TOKEN", tok.c_str(), 1);
+                }
+                line = line.substr(tab + 1);
+            }
         }
 
         if (line == "RAISE") {

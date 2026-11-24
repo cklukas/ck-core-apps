@@ -21,7 +21,7 @@ description: Super / Alt+F2 keyboard-driven XDG application, open-window, CDE se
 
 - `Super` (tap), `Super+Space`, or `Alt+F2`: Open or toggle `ck-launch` (singleton IPC via `_CK_LAUNCH_SINGLETON`).
 - `Up` / `Down` / `PageUp` / `PageDown`: Move selection through ranked matches while keeping focus in the search input.
-- `Enter` / `KP_Enter`: Launch the selected application/action, focus the selected window, or copy the calculator result.
+- `Enter` / `KP_Enter`: Launch the selected application/action (minting a Wayland `xdg_activation_v1` startup token via `XmWaylandRequestActivationToken` before dismissing `ck-launch` so the launched app raises cleanly and triggers the Front Panel `Busy` indicator), focus the selected window, or copy the calculator result.
 - `Escape`: Dismiss `ck-launch`.
 
 ## Command-line options

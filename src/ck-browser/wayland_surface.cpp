@@ -18,6 +18,7 @@
 #endif
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -763,6 +764,77 @@ bool WaylandBrowserSurface::present_dmabuf_popup(const ck_browser_wayland::Dmabu
     return ok;
 }
 
+bool WaylandBrowserSurface::present_dmabuf_shm_fallback(
+    bool is_popup, const ck_browser_wayland::DmabufFrame &frame)
+{
+    if (!attached_ || !visible_ || frame.plane_count < 1 || frame.planes[0].fd < 0 ||
+        frame.width <= 0 || frame.height <= 0 || frame.planes[0].stride < static_cast<uint32_t>(frame.width) * 4u) {
+        return false;
+    }
+    constexpr uint64_t kModInvalid = 0x00ffffffffffffffULL;
+    if (frame.modifier != 0ULL && frame.modifier != kModInvalid) {
+        return false;
+    }
+    const bool is_bgra = (frame.drm_format == ck_browser_wayland::kDrmFormatARGB8888 ||
+                          frame.drm_format == 0x34325258u /* XRGB8888 */);
+    const bool is_rgba = (frame.drm_format == ck_browser_wayland::kDrmFormatABGR8888 ||
+                          frame.drm_format == 0x34324258u /* XBGR8888 */);
+    if (!is_bgra && !is_rgba) {
+        return false;
+    }
+    const bool force_opaque = (frame.drm_format == 0x34325258u || frame.drm_format == 0x34324258u);
+    const size_t min_bytes = static_cast<size_t>(frame.planes[0].offset) +
+                             static_cast<size_t>(frame.height - 1) * static_cast<size_t>(frame.planes[0].stride) +
+                             static_cast<size_t>(frame.width) * 4u;
+    size_t map_sz = frame.planes[0].size >= min_bytes ? static_cast<size_t>(frame.planes[0].size) : min_bytes;
+
+#if defined(__linux__)
+    struct LocalDmaBufSync { uint64_t flags; };
+    constexpr unsigned long kSyncIoctl = _IOW('b', 0, LocalDmaBufSync);
+    LocalDmaBufSync s0{1ULL /* READ */ | (0ULL << 2) /* START */};
+    (void)ioctl(frame.planes[0].fd, kSyncIoctl, &s0);
+#endif
+    void *mp = mmap(nullptr, map_sz, PROT_READ, MAP_SHARED, frame.planes[0].fd, 0);
+    if (mp == MAP_FAILED) {
+        return false;
+    }
+    std::vector<uint8_t> bgra(static_cast<size_t>(frame.width) * static_cast<size_t>(frame.height) * 4u);
+    const auto *base = static_cast<const uint8_t *>(mp) + frame.planes[0].offset;
+    for (int y = 0; y < frame.height; ++y) {
+        const uint8_t *srow = base + static_cast<size_t>(y) * static_cast<size_t>(frame.planes[0].stride);
+        uint8_t *drow = bgra.data() + static_cast<size_t>(y) * static_cast<size_t>(frame.width) * 4u;
+        if (is_bgra && !force_opaque) {
+            std::memcpy(drow, srow, static_cast<size_t>(frame.width) * 4u);
+        } else if (is_bgra) {
+            for (int x = 0; x < frame.width; ++x) {
+                drow[x * 4 + 0] = srow[x * 4 + 0];
+                drow[x * 4 + 1] = srow[x * 4 + 1];
+                drow[x * 4 + 2] = srow[x * 4 + 2];
+                drow[x * 4 + 3] = 0xffu;
+            }
+        } else {
+            for (int x = 0; x < frame.width; ++x) {
+                drow[x * 4 + 0] = srow[x * 4 + 2];
+                drow[x * 4 + 1] = srow[x * 4 + 1];
+                drow[x * 4 + 2] = srow[x * 4 + 0];
+                drow[x * 4 + 3] = force_opaque ? 0xffu : srow[x * 4 + 3];
+            }
+        }
+    }
+    munmap(mp, map_sz);
+#if defined(__linux__)
+    LocalDmaBufSync s1{1ULL /* READ */ | (1ULL << 2) /* END */};
+    (void)ioctl(frame.planes[0].fd, kSyncIoctl, &s1);
+#endif
+
+    if (is_popup) {
+        present_popup(bgra.data(), frame.width, frame.height);
+    } else {
+        present_view(bgra.data(), frame.width, frame.height, {});
+    }
+    return true;
+}
+
 #else /* !CK_HAVE_WAYLAND_SUBSURFACE */
 
 void WaylandBrowserSurface::handle_buffer_release(void *, struct wl_buffer *) {}
@@ -781,6 +853,7 @@ void WaylandBrowserSurface::present_view(const void *, int, int,
 void WaylandBrowserSurface::present_popup(const void *, int, int) {}
 bool WaylandBrowserSurface::present_dmabuf_view(const ck_browser_wayland::DmabufFrame &) { return false; }
 bool WaylandBrowserSurface::present_dmabuf_popup(const ck_browser_wayland::DmabufFrame &) { return false; }
+bool WaylandBrowserSurface::present_dmabuf_shm_fallback(bool, const ck_browser_wayland::DmabufFrame &) { return false; }
 bool WaylandBrowserSurface::ensure_slot(ShmSlot &, int, int) { return false; }
 void WaylandBrowserSurface::destroy_slot(ShmSlot &) {}
 void WaylandBrowserSurface::commit_current_frame() {}

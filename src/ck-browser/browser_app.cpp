@@ -20,6 +20,11 @@ extern "C" {
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <drm/drm.h>
+#include <drm/virtgpu_drm.h>
+#include <sys/ioctl.h>
+#endif
 #include <limits.h>
 #include <unistd.h>
 
@@ -598,13 +603,15 @@ class BrowserClient : public CefClient,
                          ? tab_->wayland_surface->present_dmabuf_popup(frame)
                          : tab_->wayland_surface->present_dmabuf_view(frame);
     if (!presented) {
+      bool shm_ok = tab_->wayland_surface->present_dmabuf_shm_fallback(type == PET_POPUP, frame);
       static bool s_logged_reject = false;
       if (!s_logged_reject) {
         s_logged_reject = true;
         fprintf(stderr,
-                "[ck-browser] OnAcceleratedPaint format=0x%08x mod=0x%llx rejected by compositor feedback; awaiting fallback\n",
+                "[ck-browser] OnAcceleratedPaint format=0x%08x mod=0x%llx rejected by zero-copy import; shm_fallback=%d\n",
                 frame.drm_format,
-                static_cast<unsigned long long>(frame.modifier));
+                static_cast<unsigned long long>(frame.modifier),
+                shm_ok ? 1 : 0);
       }
     }
 #else
@@ -1451,6 +1458,14 @@ class CkCefApp : public CefApp, public CefRenderProcessHandler {
       }
     }
     bool disable_gpu = BrowserApp::instance().should_disable_gpu();
+    if (use_osr && !disable_gpu) {
+      if (!command_line->HasSwitch("use-gl")) {
+        command_line->AppendSwitchWithValue("use-gl", "angle");
+      }
+      if (!command_line->HasSwitch("use-angle")) {
+        command_line->AppendSwitchWithValue("use-angle", "gles-egl");
+      }
+    }
     if (disable_gpu) {
       if (!command_line->HasSwitch("disable-gpu")) {
         command_line->AppendSwitch("disable-gpu");
@@ -2093,14 +2108,76 @@ bool BrowserApp::has_opengl_support() const
     return false;
 }
 
+#if defined(__linux__)
+static bool has_usable_3d_render_node()
+{
+    static int cached = -1;
+    if (cached >= 0) return cached == 1;
+
+    static const char *const k2dOnlyDrivers[] = {
+        "vkms", "simpledrm", "bochs-drm", "qxl", "cirrus",
+        "ast", "mgag200", "udl", "evdi", nullptr
+    };
+    bool found_3d = false;
+    for (int idx = 128; idx < 136 && !found_3d; ++idx) {
+        char dev[64];
+        snprintf(dev, sizeof(dev), "/dev/dri/renderD%d", idx);
+        int fd = open(dev, O_RDWR | O_CLOEXEC);
+        if (fd < 0) continue;
+
+        char drv_name[64] = {0};
+        struct drm_version ver;
+        memset(&ver, 0, sizeof(ver));
+        ver.name_len = sizeof(drv_name) - 1;
+        ver.name = drv_name;
+        bool ok = (ioctl(fd, DRM_IOCTL_VERSION, &ver) == 0 && drv_name[0] != '\0');
+        if (ok) {
+            for (int k = 0; k2dOnlyDrivers[k]; ++k) {
+                if (strcmp(drv_name, k2dOnlyDrivers[k]) == 0) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (ok && strcmp(drv_name, "virtio_gpu") == 0) {
+            struct drm_virtgpu_getparam gp;
+            memset(&gp, 0, sizeof(gp));
+            gp.param = VIRTGPU_PARAM_3D_FEATURES;
+            uint64_t val = 0;
+            gp.value = (uint64_t)(uintptr_t)&val;
+            if (ioctl(fd, DRM_IOCTL_VIRTGPU_GETPARAM, &gp) != 0 || val == 0) {
+                ok = false;
+            }
+        }
+        close(fd);
+        if (ok) {
+            found_3d = true;
+        }
+    }
+    cached = found_3d ? 1 : 0;
+    return found_3d;
+}
+#endif
+
 bool BrowserApp::should_disable_gpu() const
 {
     if (!has_opengl_support()) return true;
-    return ck_browser_env_should_disable_gpu(getenv("WLR_RENDERER"),
-                                             getenv("DTWM_WAYLAND_RENDERER"),
-                                             getenv("LIBGL_ALWAYS_SOFTWARE"),
-                                             getenv("CK_BROWSER_ENABLE_GPU"),
-                                             getenv("CK_BROWSER_DISABLE_GPU"));
+    const char *enable_gpu = getenv("CK_BROWSER_ENABLE_GPU");
+    if (ck_browser_env_should_disable_gpu(getenv("WLR_RENDERER"),
+                                          getenv("DTWM_WAYLAND_RENDERER"),
+                                          getenv("LIBGL_ALWAYS_SOFTWARE"),
+                                          enable_gpu,
+                                          getenv("CK_BROWSER_DISABLE_GPU"))) {
+        return true;
+    }
+#if defined(__linux__)
+    if (use_wayland_osr() && !(enable_gpu && strcmp(enable_gpu, "1") == 0)) {
+        if (!has_usable_3d_render_node()) {
+            return true;
+        }
+    }
+#endif
+    return false;
 }
 
 void BrowserApp::apply_gpu_switches(bool disable_gpu) const

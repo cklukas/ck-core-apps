@@ -151,7 +151,7 @@ struct CkViewWaylandSurface {
     struct wp_viewport *viewport;
 
     int drm_fd;
-    Boolean drm_is_card;
+    int card_fd;
     int udmabuf_dev_fd;
     Boolean drm_probed;
 #ifdef CK_HAVE_GBM
@@ -217,24 +217,36 @@ static void probe_dmabuf_devices(CkViewWaylandSurface *ws)
 
 #if defined(__linux__)
     const char *env_drm = getenv("CK_VIEW_DRM_DEVICE");
-    const char *candidates[] = {
-        env_drm,
+    const char *render_candidates[] = {
+        (env_drm && strstr(env_drm, "card") == NULL) ? env_drm : NULL,
         "/dev/dri/renderD128",
         "/dev/dri/renderD129",
-        "/dev/dri/card0",
-        "/dev/dri/card1",
         NULL
     };
-    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
-        const char *p = candidates[i];
+    for (size_t i = 0; i < sizeof(render_candidates) / sizeof(render_candidates[0]); ++i) {
+        const char *p = render_candidates[i];
         if (!p || !p[0]) continue;
         int fd = open(p, O_RDWR | O_CLOEXEC);
         if (fd >= 0) {
             ws->drm_fd = fd;
-            ws->drm_is_card = (strstr(p, "card") != NULL) ? True : False;
 #ifdef CK_HAVE_GBM
             ws->gbm_dev = gbm_create_device(fd);
 #endif
+            break;
+        }
+    }
+    const char *card_candidates[] = {
+        (env_drm && strstr(env_drm, "card") != NULL) ? env_drm : NULL,
+        "/dev/dri/card0",
+        "/dev/dri/card1",
+        NULL
+    };
+    for (size_t i = 0; i < sizeof(card_candidates) / sizeof(card_candidates[0]); ++i) {
+        const char *p = card_candidates[i];
+        if (!p || !p[0]) continue;
+        int fd = open(p, O_RDWR | O_CLOEXEC);
+        if (fd >= 0) {
+            ws->card_fd = fd;
             break;
         }
     }
@@ -468,9 +480,9 @@ static Boolean ensure_dmabuf_slot_locked(CkViewWaylandSurface *ws, CkViewSlot *s
     }
 #endif
 #if defined(__linux__)
-    if (!allocated && ws->drm_fd >= 0 && ws->drm_is_card &&
+    if (!allocated && ws->card_fd >= 0 &&
         XmWaylandHasDmabufFormat(ws->dpy, CK_DRM_FORMAT_ARGB8888, CK_DRM_FORMAT_MOD_LINEAR)) {
-        if (alloc_drm_dumb_backing(ws->drm_fd, width, height, s)) {
+        if (alloc_drm_dumb_backing(ws->card_fd, width, height, s)) {
             allocated = True;
         }
     }
@@ -693,6 +705,7 @@ CkViewWaylandSurface *ck_view_wayland_surface_create(void)
     CkViewWaylandSurface *ws = (CkViewWaylandSurface *)calloc(1, sizeof(*ws));
     if (!ws) return NULL;
     ws->drm_fd = -1;
+    ws->card_fd = -1;
     ws->udmabuf_dev_fd = -1;
     ws->slots[0].dmabuf_fd = -1;
     ws->slots[0].drm_owner_fd = -1;
@@ -714,6 +727,7 @@ void ck_view_wayland_surface_destroy(CkViewWaylandSurface *ws)
     }
 #endif
     if (ws->drm_fd >= 0) close(ws->drm_fd);
+    if (ws->card_fd >= 0) close(ws->card_fd);
     if (ws->udmabuf_dev_fd >= 0) close(ws->udmabuf_dev_fd);
     free(ws);
 }
@@ -869,8 +883,8 @@ int ck_view_wayland_probe_dmabuf_allocator(int width, int height, uint32_t *stri
     }
 #endif
 #if defined(__linux__)
-    if (!ok && ws->drm_fd >= 0 && ws->drm_is_card) {
-        ok = alloc_drm_dumb_backing(ws->drm_fd, width, height, &slot);
+    if (!ok && ws->card_fd >= 0) {
+        ok = alloc_drm_dumb_backing(ws->card_fd, width, height, &slot);
     }
 #endif
     if (ok) {

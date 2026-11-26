@@ -4,9 +4,12 @@
 
 #include <Xm/DrawingA.h>
 #include <Xm/Form.h>
+#include <Xm/Wayland.h>
 #include <Xm/Xm.h>
 #include <cairo/cairo.h>
+#include <wayland-client.h>
 
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -24,7 +27,7 @@
 extern "C" {
 #include "ck-view/ck-view-wayland.h"
 int ck_wayland_dmabuf_server_run(const char *sock_name, const char *sync_dir, const char *state_file);
-int ck_motif_prefer_x11 = 0;
+extern const int ck_motif_prefer_x11 = 0;
 }
 
 static int make_filled_memfd(int w, int h, uint32_t argb)
@@ -75,6 +78,40 @@ static std::map<std::string, std::string> parse_kv(const char *path)
     }
     fclose(f);
     return out;
+}
+
+static void on_wl_sync_done(void *data, struct wl_callback *cb, uint32_t serial)
+{
+    (void)serial;
+    auto *done = static_cast<std::atomic<int> *>(data);
+    if (cb) wl_callback_destroy(cb);
+    if (done) done->store(1, std::memory_order_release);
+}
+
+static void wayland_roundtrip_sync(Display *dpy)
+{
+    struct wl_display *wl_dpy = nullptr;
+    struct wl_compositor *wl_comp = nullptr;
+    struct wl_subcompositor *wl_sub = nullptr;
+    struct wl_shm *wl_shm = nullptr;
+    struct wp_viewporter *wp_vp = nullptr;
+    if (!XmWaylandGetDisplayHandles(dpy, &wl_dpy, &wl_comp, &wl_sub, &wl_shm, &wp_vp) || !wl_dpy) {
+        return;
+    }
+    std::atomic<int> done{0};
+    static const struct wl_callback_listener kSyncListener = { on_wl_sync_done };
+    XmWaylandLock(dpy);
+    struct wl_callback *cb = wl_display_sync(wl_dpy);
+    if (cb) {
+        wl_callback_add_listener(cb, &kSyncListener, &done);
+        wl_display_flush(wl_dpy);
+    }
+    XmWaylandUnlock(dpy);
+    if (!cb) return;
+    for (int i = 0; i < 400 && done.load(std::memory_order_acquire) == 0; ++i) {
+        usleep(5000);
+    }
+    assert(done.load(std::memory_order_acquire) == 1);
 }
 
 static int run_client_mode(const char *run_dir, const char *sock_name)
@@ -174,14 +211,20 @@ static int run_client_mode(const char *run_dir, const char *sock_name)
     assert(bsurf.dmabuf_frames_presented() == 2);
     assert(bsurf.shm_frames_presented() == 0);
 
-    /* Unsupported modifier must cleanly return false without protocol error */
+    /* Unsupported modifier must cleanly return false on zero-copy import, while
+     * linear mappable fallback presents via wl_shm without dropping the frame */
     int bad_fd = make_filled_memfd(32, 32, 0xFF112233u);
     ck_browser_wayland::DmabufFrame bad_frame = pframe;
     bad_frame.planes[0].fd = bad_fd;
     bad_frame.modifier = 0x0100000000000001ULL;
     assert(!bsurf.present_dmabuf_view(bad_frame));
+    bad_frame.modifier = 0ULL;
+    bad_frame.drm_format = 0x34325258u; /* XRGB8888 ( test shm fallback path ) */
+    assert(bsurf.present_dmabuf_shm_fallback(false, bad_frame));
     close(bad_fd);
     assert(bsurf.dmabuf_frames_presented() == 2);
+    assert(bsurf.shm_frames_presented() == 1);
+    wayland_roundtrip_sync(dpy);
 
     /* 2. Test ck-view CkViewWaylandSurface persistent DMA-BUF slot + reuse */
     uint32_t probe_stride = 0;
@@ -192,10 +235,9 @@ static int run_client_mode(const char *run_dir, const char *sock_name)
     ColorSpec red = { (double)0xEF / 255.0, (double)0x44 / 255.0, (double)0x44 / 255.0 };
     ColorSpec blue = { (double)0x3B / 255.0, (double)0x82 / 255.0, (double)0xF6 / 255.0 };
     assert(ck_view_wayland_present(vsurf, view_canvas, 64, 64, cairo_fill_solid, &red) == True);
-    XSync(dpy, False);
-    usleep(15000);
+    wayland_roundtrip_sync(dpy);
     assert(ck_view_wayland_present(vsurf, view_canvas, 64, 64, cairo_fill_solid, &blue) == True);
-    XSync(dpy, False);
+    wayland_roundtrip_sync(dpy);
 
     if (has_alloc == 1) {
         assert(ck_view_wayland_presenter_kind(vsurf) == CK_VIEW_PRESENTER_WAYLAND_DMABUF);
@@ -211,6 +253,7 @@ static int run_client_mode(const char *run_dir, const char *sock_name)
     CkViewWaylandSurface *shm_surf = ck_view_wayland_surface_create();
     assert(shm_surf != nullptr);
     assert(ck_view_wayland_present(shm_surf, shm_canvas, 48, 48, cairo_fill_solid, &red) == True);
+    wayland_roundtrip_sync(dpy);
     assert(ck_view_wayland_presenter_kind(shm_surf) == CK_VIEW_PRESENTER_WAYLAND_SHM);
     assert(ck_view_wayland_shm_frames(shm_surf) == 1);
     assert(ck_view_wayland_dmabuf_frames(shm_surf) == 0);
@@ -218,6 +261,7 @@ static int run_client_mode(const char *run_dir, const char *sock_name)
     ck_view_wayland_surface_destroy(shm_surf);
     ck_view_wayland_surface_destroy(vsurf);
     bsurf.destroy();
+    wayland_roundtrip_sync(dpy);
     XSync(dpy, False);
     (void)sock_name;
 

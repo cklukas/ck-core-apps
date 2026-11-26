@@ -467,7 +467,9 @@ static void on_pw_state_changed(void *userdata,
     (void)old_st;
     PwCapCtx *pc = (PwCapCtx *)userdata;
     if (st == PW_STREAM_STATE_ERROR || (error && error[0])) {
+        pthread_mutex_lock(&pc->lock);
         pc->failed = 1;
+        pthread_mutex_unlock(&pc->lock);
     }
     pw_thread_loop_signal(pc->loop, false);
 }
@@ -478,48 +480,62 @@ static void on_pw_process(void *userdata)
     struct pw_buffer *b = pw_stream_dequeue_buffer(pc->stream);
     if (!b) return;
     struct spa_buffer *buf = b->buffer;
-    if (buf && buf->n_datas > 0 && buf->datas[0].data && buf->datas[0].chunk) {
+    if (buf && buf->n_datas > 0 && buf->datas[0].data && buf->datas[0].chunk &&
+        buf->datas[0].chunk->size > 0 &&
+        !(buf->datas[0].chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)) {
         int w = (int)pc->format.info.raw.size.width;
         int h = (int)pc->format.info.raw.size.height;
         int stride = (int)buf->datas[0].chunk->stride;
         if (stride <= 0) stride = w * 4;
+        size_t offset = (size_t)buf->datas[0].chunk->offset;
+        size_t maxsize = (size_t)buf->datas[0].maxsize;
         enum spa_video_format vfmt = pc->format.info.raw.format;
         if (w > 0 && h > 0 && stride >= w * 4) {
-            size_t need = (size_t)w * (size_t)h * 4u;
-            pthread_mutex_lock(&pc->lock);
-            if (need > pc->frame_cap) {
-                uint8_t *nb = (uint8_t *)realloc(pc->frame_bgra, need);
-                if (nb) {
-                    pc->frame_bgra = nb;
-                    pc->frame_cap = need;
-                }
-            }
-            if (pc->frame_bgra && pc->frame_cap >= need) {
-                const uint8_t *src = (const uint8_t *)buf->datas[0].data + buf->datas[0].chunk->offset;
-                int swap_rb = (vfmt == SPA_VIDEO_FORMAT_RGBA || vfmt == SPA_VIDEO_FORMAT_RGBx);
-                for (int y = 0; y < h; ++y) {
-                    const uint8_t *sr = src + (size_t)y * (size_t)stride;
-                    uint8_t *dr = pc->frame_bgra + (size_t)y * (size_t)w * 4u;
-                    if (!swap_rb) {
-                        memcpy(dr, sr, (size_t)w * 4u);
-                    } else {
-                        for (int x = 0; x < w; ++x) {
-                            dr[x * 4 + 0] = sr[x * 4 + 2];
-                            dr[x * 4 + 1] = sr[x * 4 + 1];
-                            dr[x * 4 + 2] = sr[x * 4 + 0];
-                            dr[x * 4 + 3] = 0xffu;
-                        }
+            size_t span_bytes = (size_t)(h - 1) * (size_t)stride + (size_t)w * 4u;
+            if (maxsize == 0 || (offset <= maxsize && span_bytes <= maxsize - offset)) {
+                size_t need = (size_t)w * (size_t)h * 4u;
+                pthread_mutex_lock(&pc->lock);
+                if (need > pc->frame_cap) {
+                    uint8_t *nb = (uint8_t *)realloc(pc->frame_bgra, need);
+                    if (nb) {
+                        pc->frame_bgra = nb;
+                        pc->frame_cap = need;
                     }
                 }
-                pc->width = w;
-                pc->height = h;
-                pc->has_frame = 1;
+                if (pc->frame_bgra && pc->frame_cap >= need) {
+                    const uint8_t *src = (const uint8_t *)buf->datas[0].data + offset;
+                    for (int y = 0; y < h; ++y) {
+                        const uint8_t *sr = src + (size_t)y * (size_t)stride;
+                        uint8_t *dr = pc->frame_bgra + (size_t)y * (size_t)w * 4u;
+                        if (vfmt == SPA_VIDEO_FORMAT_BGRA || vfmt == SPA_VIDEO_FORMAT_BGRx) {
+                            memcpy(dr, sr, (size_t)w * 4u);
+                        } else if (vfmt == SPA_VIDEO_FORMAT_RGBA || vfmt == SPA_VIDEO_FORMAT_RGBx) {
+                            for (int x = 0; x < w; ++x) {
+                                dr[x * 4 + 0] = sr[x * 4 + 2];
+                                dr[x * 4 + 1] = sr[x * 4 + 1];
+                                dr[x * 4 + 2] = sr[x * 4 + 0];
+                                dr[x * 4 + 3] = 0xffu;
+                            }
+                        } else if (vfmt == SPA_VIDEO_FORMAT_ARGB || vfmt == SPA_VIDEO_FORMAT_xRGB) {
+                            for (int x = 0; x < w; ++x) {
+                                dr[x * 4 + 0] = sr[x * 4 + 3];
+                                dr[x * 4 + 1] = sr[x * 4 + 2];
+                                dr[x * 4 + 2] = sr[x * 4 + 1];
+                                dr[x * 4 + 3] = 0xffu;
+                            }
+                        } else {
+                            memcpy(dr, sr, (size_t)w * 4u);
+                        }
+                    }
+                    pc->width = w;
+                    pc->height = h;
+                    pc->has_frame = 1;
+                }
+                pthread_mutex_unlock(&pc->lock);
             }
-            pthread_mutex_unlock(&pc->lock);
         }
     }
     pw_stream_queue_buffer(pc->stream, b);
-    pw_thread_loop_signal(pc->loop, false);
 }
 
 static const struct pw_stream_events kPwStreamEvents = {
@@ -537,28 +553,35 @@ static int run_pipewire_recording(const CkGrabRecordOptions *opts)
     pthread_mutex_init(&pc.lock, NULL);
 
     pc.loop = pw_thread_loop_new("ck-grab-pipewire", NULL);
-    if (!pc.loop) return 0;
+    if (!pc.loop) {
+        pthread_mutex_destroy(&pc.lock);
+        return 0;
+    }
 
     pw_thread_loop_lock(pc.loop);
     if (pw_thread_loop_start(pc.loop) < 0) {
         pw_thread_loop_unlock(pc.loop);
         pw_thread_loop_destroy(pc.loop);
+        pthread_mutex_destroy(&pc.lock);
         return 0;
     }
 
+    struct pw_properties *props = pw_properties_new(
+        PW_KEY_MEDIA_TYPE, "Video",
+        PW_KEY_MEDIA_CATEGORY, "Capture",
+        PW_KEY_MEDIA_ROLE, "Screen",
+        NULL);
     pc.stream = pw_stream_new_simple(
         pw_thread_loop_get_loop(pc.loop),
         "ck-grab",
-        pw_properties_new(PW_KEY_MEDIA_TYPE, "Video",
-                          PW_KEY_MEDIA_CATEGORY, "Capture",
-                          PW_KEY_MEDIA_ROLE, "Screen",
-                          NULL),
+        props,
         &kPwStreamEvents,
         &pc);
     if (!pc.stream) {
         pw_thread_loop_unlock(pc.loop);
         pw_thread_loop_stop(pc.loop);
         pw_thread_loop_destroy(pc.loop);
+        pthread_mutex_destroy(&pc.lock);
         return 0;
     }
 
@@ -578,12 +601,14 @@ static int run_pipewire_recording(const CkGrabRecordOptions *opts)
         SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
         SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
         SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(
-            5,
+            7,
             SPA_VIDEO_FORMAT_BGRx,
             SPA_VIDEO_FORMAT_BGRx,
             SPA_VIDEO_FORMAT_BGRA,
             SPA_VIDEO_FORMAT_RGBx,
-            SPA_VIDEO_FORMAT_RGBA),
+            SPA_VIDEO_FORMAT_RGBA,
+            SPA_VIDEO_FORMAT_xRGB,
+            SPA_VIDEO_FORMAT_ARGB),
         SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&def_sz, &min_sz, &max_sz),
         SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&def_fr, &min_fr, &max_fr));
 
@@ -596,22 +621,45 @@ static int run_pipewire_recording(const CkGrabRecordOptions *opts)
         pw_thread_loop_unlock(pc.loop);
         pw_thread_loop_stop(pc.loop);
         pw_thread_loop_destroy(pc.loop);
+        pthread_mutex_destroy(&pc.lock);
         return 0;
     }
     pw_thread_loop_unlock(pc.loop);
 
-    for (int i = 0; i < 60 && !g_rec_stop && !pc.failed && !pc.has_frame; ++i) {
+    int ready = 0, failed = 0;
+    for (int i = 0; i < 60 && !g_rec_stop; ++i) {
+        pthread_mutex_lock(&pc.lock);
+        ready = pc.has_frame;
+        failed = pc.failed;
+        pthread_mutex_unlock(&pc.lock);
+        if (ready || failed) break;
         usleep(50000);
     }
 
     int ok = 0;
-    if (pc.has_frame && !pc.failed) {
+    if (ready && !failed) {
         int fps = opts->fps > 0 ? opts->fps : 25;
         pthread_mutex_lock(&pc.lock);
         int w0 = pc.width, h0 = pc.height;
         pthread_mutex_unlock(&pc.lock);
 
-        CkGrabEncoder *enc = ck_grab_encoder_open(opts->out_path, w0, h0, fps);
+        int init_w = w0, init_h = h0;
+        if (opts->crop_enabled) {
+            int cx = opts->crop_x < 0 ? 0 : opts->crop_x;
+            int cy = opts->crop_y < 0 ? 0 : opts->crop_y;
+            int cw = opts->crop_w;
+            int ch = opts->crop_h;
+            if (cx < w0 && cy < h0) {
+                if (cw <= 0 || cx + cw > w0) cw = w0 - cx;
+                if (ch <= 0 || cy + ch > h0) ch = h0 - cy;
+                if (cw >= 2 && ch >= 2) {
+                    init_w = cw;
+                    init_h = ch;
+                }
+            }
+        }
+
+        CkGrabEncoder *enc = ck_grab_encoder_open(opts->out_path, init_w, init_h, fps);
         if (enc) {
             struct timespec t0, now;
             clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -619,21 +667,38 @@ static int run_pipewire_recording(const CkGrabRecordOptions *opts)
             size_t local_cap = 0;
             long interval_us = 1000000L / fps;
 
-            while (!g_rec_stop && !pc.failed) {
+            while (!g_rec_stop) {
                 pthread_mutex_lock(&pc.lock);
+                failed = pc.failed;
                 int fw = pc.width, fh = pc.height;
                 size_t need = (size_t)fw * (size_t)fh * 4u;
-                if (need > local_cap) {
+                if (!failed && need > local_cap) {
                     uint8_t *nb = (uint8_t *)realloc(local_buf, need);
                     if (nb) { local_buf = nb; local_cap = need; }
                 }
-                if (local_buf && local_cap >= need && pc.frame_bgra) {
+                if (!failed && local_buf && local_cap >= need && pc.frame_bgra) {
                     memcpy(local_buf, pc.frame_bgra, need);
                 }
                 pthread_mutex_unlock(&pc.lock);
+                if (failed) break;
 
                 if (local_buf && fw > 0 && fh > 0) {
-                    if (!ck_grab_encoder_write_bgra(enc, local_buf, fw * 4, fw, fh)) break;
+                    int rx = 0, ry = 0, rw = fw, rh = fh;
+                    if (opts->crop_enabled) {
+                        rx = opts->crop_x < 0 ? 0 : opts->crop_x;
+                        ry = opts->crop_y < 0 ? 0 : opts->crop_y;
+                        if (rx >= fw) rx = 0;
+                        if (ry >= fh) ry = 0;
+                        rw = opts->crop_w;
+                        rh = opts->crop_h;
+                        if (rw <= 0 || rx + rw > fw) rw = fw - rx;
+                        if (rh <= 0 || ry + rh > fh) rh = fh - ry;
+                    }
+                    const uint8_t *slice = local_buf + ((size_t)ry * (size_t)fw + (size_t)rx) * 4u;
+                    if (rw >= 2 && rh >= 2 &&
+                        !ck_grab_encoder_write_bgra(enc, slice, fw * 4, rw, rh)) {
+                        break;
+                    }
                 }
 
                 clock_gettime(CLOCK_MONOTONIC, &now);

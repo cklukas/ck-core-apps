@@ -90,6 +90,7 @@ public:
      */
     bool present_dmabuf_view(const ck_browser_wayland::DmabufFrame &frame);
     bool present_dmabuf_popup(const ck_browser_wayland::DmabufFrame &frame);
+    bool present_dmabuf_shm_fallback(bool is_popup, const ck_browser_wayland::DmabufFrame &frame);
 
 private:
     struct ShmSlot {

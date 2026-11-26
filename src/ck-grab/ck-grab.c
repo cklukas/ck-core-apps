@@ -2665,6 +2665,35 @@ int main(int argc, char *argv[])
     grab_load_settings_from_config();
     init_last_dir();
 
+    if (cli_record_path && cli_record_path[0] &&
+        (cli_pipewire_node != 0 ||
+         (getenv("CK_GRAB_PIPEWIRE_NODE") && strtoul(getenv("CK_GRAB_PIPEWIRE_NODE"), NULL, 10) > 0)) &&
+        (cli_target != (int)TARGET_REGION || G.has_explicit_crop)) {
+        int delay_s = (cli_delay >= 0) ? cli_delay : G.delay_seconds;
+        if (delay_s > 0) {
+            sleep((unsigned int)delay_s);
+        }
+        CkGrabRecordOptions ropts;
+        memset(&ropts, 0, sizeof(ropts));
+        ropts.out_path = cli_record_path;
+        ropts.fps = cli_fps;
+        ropts.duration_sec = cli_duration;
+        ropts.pipewire_node = cli_pipewire_node;
+        ropts.crop_enabled = G.has_explicit_crop;
+        ropts.crop_x = G.crop_x;
+        ropts.crop_y = G.crop_y;
+        ropts.crop_w = G.crop_w;
+        ropts.crop_h = G.crop_h;
+        int rok = ck_grab_run_recording(&ropts, NULL, NULL);
+        session_data_free(G.session_data);
+        free(G.last_dir);
+        if (!rok) {
+            fprintf(stderr, "ck-grab: failed to record video to %s\n", cli_record_path);
+            return 1;
+        }
+        return 0;
+    }
+
     G.toplevel = XtVaAppInitialize(&G.app, "CkGrab", NULL, 0, &argc, argv, NULL, NULL);
     DtInitialize(XtDisplay(G.toplevel), G.toplevel, "CkGrab", "CkGrab");
     XtVaSetValues(G.toplevel,

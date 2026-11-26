@@ -594,10 +594,18 @@ class BrowserClient : public CefClient,
       return;
     }
 
-    if (type == PET_POPUP) {
-      tab_->wayland_surface->present_dmabuf_popup(frame);
-    } else {
-      tab_->wayland_surface->present_dmabuf_view(frame);
+    bool presented = (type == PET_POPUP)
+                         ? tab_->wayland_surface->present_dmabuf_popup(frame)
+                         : tab_->wayland_surface->present_dmabuf_view(frame);
+    if (!presented) {
+      static bool s_logged_reject = false;
+      if (!s_logged_reject) {
+        s_logged_reject = true;
+        fprintf(stderr,
+                "[ck-browser] OnAcceleratedPaint format=0x%08x mod=0x%llx rejected by compositor feedback; awaiting fallback\n",
+                frame.drm_format,
+                static_cast<unsigned long long>(frame.modifier));
+      }
     }
 #else
     (void)type;

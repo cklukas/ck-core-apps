@@ -1,4 +1,5 @@
 #include "ck-view.h"
+#include "ck-view-wayland.h"
 #include "../shared/about_dialog.h"
 #include "../shared/session_utils.h"
 #include "../shared/toolbar_icons.h"
@@ -54,6 +55,7 @@ typedef struct {
     CkViewImage original_img;
     cairo_surface_t *cairo_img;
     unsigned char *cairo_argb_buf;
+    CkViewWaylandSurface *wl_surface;
 
     char current_path[PATH_MAX];
     char last_backdrop_path[PATH_MAX];
@@ -243,26 +245,10 @@ static void view_update_scrollbars(CkViewApp *v)
     XmScrollBarSetValues(v->vbar, v->scroll_y, ch, 24, ch, False);
 }
 
-static void view_redraw(CkViewApp *v)
+static void view_draw_canvas_cairo(cairo_t *cr, int cw, int ch, void *user_data)
 {
-    if (!v || !v->canvas || !XtIsRealized(v->canvas)) return;
-    Display *dpy = XtDisplay(v->canvas);
-    Window win = XtWindow(v->canvas);
-    if (!dpy || !win) return;
-
-    Dimension cw_d = 0, ch_d = 0;
-    XtVaGetValues(v->canvas, XmNwidth, &cw_d, XmNheight, &ch_d, NULL);
-    int cw = (int)cw_d;
-    int ch = (int)ch_d;
-    if (cw < 8 || ch < 8) return;
-
-    view_compute_effective_zoom(v, cw, ch);
-
-    int screen = DefaultScreen(dpy);
-    Pixmap pix = XCreatePixmap(dpy, win, (unsigned int)cw, (unsigned int)ch,
-                               (unsigned int)DefaultDepth(dpy, screen));
-    cairo_surface_t *surf = cairo_xlib_surface_create(dpy, pix, DefaultVisual(dpy, screen), cw, ch);
-    cairo_t *cr = cairo_create(surf);
+    CkViewApp *v = (CkViewApp *)user_data;
+    if (!cr || !v) return;
 
     /* Neutral dark backdrop */
     cairo_set_source_rgb(cr, 0.16, 0.17, 0.19);
@@ -343,6 +329,40 @@ static void view_redraw(CkViewApp *v)
         cairo_move_to(cr, (cw - ext.width) * 0.5, (ch + ext.height) * 0.5);
         cairo_show_text(cr, hint);
     }
+}
+
+static void view_redraw(CkViewApp *v)
+{
+    if (!v || !v->canvas || !XtIsRealized(v->canvas)) return;
+    Display *dpy = XtDisplay(v->canvas);
+    Window win = XtWindow(v->canvas);
+    if (!dpy || !win) return;
+
+    Dimension cw_d = 0, ch_d = 0;
+    XtVaGetValues(v->canvas, XmNwidth, &cw_d, XmNheight, &ch_d, NULL);
+    int cw = (int)cw_d;
+    int ch = (int)ch_d;
+    if (cw < 8 || ch < 8) return;
+
+    view_compute_effective_zoom(v, cw, ch);
+
+    if (v->wl_surface && ck_view_wayland_is_active(dpy)) {
+        CkViewPresenterKind prev = ck_view_wayland_presenter_kind(v->wl_surface);
+        if (ck_view_wayland_present(v->wl_surface, v->canvas, cw, ch, view_draw_canvas_cairo, v)) {
+            if (ck_view_wayland_presenter_kind(v->wl_surface) != prev) {
+                view_publish_state(v);
+            }
+            return;
+        }
+    }
+
+    int screen = DefaultScreen(dpy);
+    Pixmap pix = XCreatePixmap(dpy, win, (unsigned int)cw, (unsigned int)ch,
+                               (unsigned int)DefaultDepth(dpy, screen));
+    cairo_surface_t *surf = cairo_xlib_surface_create(dpy, pix, DefaultVisual(dpy, screen), cw, ch);
+    cairo_t *cr = cairo_create(surf);
+
+    view_draw_canvas_cairo(cr, cw, ch, v);
 
     cairo_destroy(cr);
     cairo_surface_flush(surf);
@@ -410,11 +430,13 @@ static void view_publish_state(CkViewApp *v)
     json_escape(v->last_backdrop_path, esc_bdrop, sizeof(esc_bdrop));
     json_escape(v->status_text, esc_status, sizeof(esc_status));
 
-    char json[PATH_MAX * 2 + 1024];
+    CkViewPresenterKind pkind = ck_view_wayland_presenter_kind(v->wl_surface);
+    char json[PATH_MAX * 2 + 1152];
     snprintf(json, sizeof(json),
              "{\"loaded\":%s,\"path\":\"%s\",\"width\":%d,\"height\":%d,"
              "\"format\":\"%s\",\"zoom\":%.3f,\"fit_mode\":%s,"
              "\"folder_index\":%d,\"folder_count\":%d,\"modified\":%s,"
+             "\"presenter\":\"%s\",\"dmabuf_frames\":%llu,\"shm_frames\":%llu,"
              "\"backdrop_path\":\"%s\",\"status\":\"%s\"}",
              v->current_img.rgba ? "true" : "false",
              esc_path,
@@ -426,6 +448,9 @@ static void view_publish_state(CkViewApp *v)
              v->folder_index,
              v->folder_count,
              v->modified ? "true" : "false",
+             ck_view_presenter_kind_name(pkind),
+             (unsigned long long)ck_view_wayland_dmabuf_frames(v->wl_surface),
+             (unsigned long long)ck_view_wayland_shm_frames(v->wl_surface),
              esc_bdrop,
              esc_status);
 
@@ -1242,6 +1267,7 @@ int main(int argc, char *argv[])
     g_app.toplevel = XtVaAppInitialize(&g_app.app, "CkView", NULL, 0, &argc, argv, NULL, NULL);
     DtInitialize(XtDisplay(g_app.toplevel), g_app.toplevel, "ck-view", "CkView");
     about_set_window_icon_ck_core(g_app.toplevel);
+    g_app.wl_surface = ck_view_wayland_surface_create();
 
     build_ui(&g_app);
 
@@ -1275,6 +1301,8 @@ int main(int argc, char *argv[])
 
     XtAppMainLoop(g_app.app);
 
+    ck_view_wayland_surface_destroy(g_app.wl_surface);
+    g_app.wl_surface = NULL;
     if (g_app.cairo_img) cairo_surface_destroy(g_app.cairo_img);
     free(g_app.cairo_argb_buf);
     free(g_app.clipboard_png);

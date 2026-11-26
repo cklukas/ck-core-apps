@@ -1,5 +1,11 @@
 # Changes
 
+## 2026-11-26
+
+- Wire **`<Xm/Wayland.h>` zero-copy `DMA-BUF` (`zwp_linux_dmabuf_v1` v4 feedback) & `wp_fifo_v1` subsurface presentation** across **`ck-browser`** and **`ck-view`** (`src/ck-browser/wayland_surface.h`, `src/ck-browser/wayland_surface.cpp`, `src/ck-browser/browser_app.cpp`, `src/ck-view/ck-view-wayland.h`, `src/ck-view/ck-view-wayland.c`, `src/ck-view/ck-view.c`, `tests/ck_view_test.c`, `tests/ck_wayland_dmabuf_server.c`, `tests/ck_wayland_dmabuf_test.cpp`, `Makefile`, `docs/companions/ck-browser.md`, `docs/tools/ck-view.md`):
+  - Replaces `ck-browser`'s private `wl_registry` roundtrip with `XmWaylandGetDmabuf`, validates `(drm_format, modifier)` against `libXm`'s parsed v3/v4 `default_feedback` tables via `XmWaylandHasDmabufFormat`, imports 1–4 planes via `XmWaylandImportDmabuf`, enables `wp_fifo_v1` refresh barrier pacing via `XmWaylandSetSurfaceFifo`, and releases per-surface extensions cleanly via `XmWaylandReleaseSurfaceExtensions`.
+  - Adds a native Wayland `wl_subsurface` + `wp_viewporter` presenter (`CkViewWaylandSurface`) to `ck-view` that allocates double-buffered linear `ARGB8888` `DMA-BUF` buffers (`libgbm`, DRM PRIME dumb buffers, or `/dev/udmabuf` with `DMA_BUF_IOCTL_SYNC` under `CK_VIEW_ALLOW_UDMABUF=1`) imported zero-copy via `XmWaylandImportDmabuf` under `--no-xwayland`, with automatic `wl_shm` subsurface fallback on software compositors, `"presenter"` telemetry in `_CK_VIEW_STATE`, and an automated `zwp_linux_dmabuf_v1` v4 + `wp_fifo_v1` Wayland server/client qualification test (`ck-wayland-dmabuf-test`).
+
 ## 2026-11-24
 
 - Wire **Wayland `xdg-activation-v1` startup and single-instance focus tokens** across **`ck-launch`** and **`ck-browser`** (`src/ck-launch/ck-launch.c`, `src/ck-launch/ck-launch-index.h`, `src/ck-launch/ck-launch-index.c`, `src/ck-browser/ipc_server.cpp`, `src/ck-browser/ck-browser.cpp`, `tests/ck_browser_ipc_test.cpp`, `docs/tools/ck-launch.md`):

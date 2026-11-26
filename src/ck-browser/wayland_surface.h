@@ -47,6 +47,10 @@ public:
 
     bool is_attached() const { return attached_; }
     bool has_dmabuf() const { return dmabuf_ != nullptr; }
+    unsigned int dmabuf_version() const { return dmabuf_version_; }
+    bool supports_dmabuf_format(uint32_t drm_format, uint64_t modifier) const;
+    uint64_t dmabuf_frames_presented() const { return dmabuf_frames_presented_; }
+    uint64_t shm_frames_presented() const { return shm_frames_presented_; }
 
     /*
      * Re-query XmWaylandGetWidgetSurface() and update subsurface position,
@@ -130,6 +134,11 @@ private:
     struct wl_shm *wl_shm_ = nullptr;
     struct wp_viewporter *wp_viewporter_ = nullptr;
     struct zwp_linux_dmabuf_v1 *dmabuf_ = nullptr;
+    unsigned int dmabuf_version_ = 0;
+    bool dmabuf_owned_ = false;
+    bool use_fifo_ = true;
+    uint64_t dmabuf_frames_presented_ = 0;
+    uint64_t shm_frames_presented_ = 0;
 
     struct wl_surface *parent_surf_ = nullptr;
     struct wl_surface *wl_surf_ = nullptr;

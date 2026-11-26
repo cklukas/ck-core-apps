@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #ifdef CK_HAVE_WAYLAND_SUBSURFACE
@@ -35,6 +36,18 @@ bool WaylandBrowserSurface::is_display_wayland(Display *display)
     return XmWaylandIsActive(display) == True;
 #else
     (void)display;
+    return false;
+#endif
+}
+
+bool WaylandBrowserSurface::supports_dmabuf_format(uint32_t drm_format, uint64_t modifier) const
+{
+#ifdef CK_HAVE_WAYLAND_SUBSURFACE
+    if (!attached_ || !x_display_ || !dmabuf_ || drm_format == 0) return false;
+    return XmWaylandHasDmabufFormat(x_display_, drm_format, modifier) == True;
+#else
+    (void)drm_format;
+    (void)modifier;
     return false;
 #endif
 }
@@ -104,48 +117,27 @@ void WaylandBrowserSurface::handle_dmabuf_release(void *data, struct wl_buffer *
 
 void WaylandBrowserSurface::probe_dmabuf_locked()
 {
-#ifdef CK_HAVE_WAYLAND_DMABUF
-    if (!wl_dpy_ || dmabuf_) return;
-    struct DmabufProbe {
-        struct zwp_linux_dmabuf_v1 *dmabuf = nullptr;
-        uint32_t version = 0;
-    } probe;
-
-    static const struct wl_registry_listener kRegListener = {
-        /* global */
-        [](void *data, struct wl_registry *reg, uint32_t name,
-           const char *iface, uint32_t version) {
-            auto *p = static_cast<DmabufProbe *>(data);
-            if (!p || p->dmabuf) return;
-            if (std::strcmp(iface, zwp_linux_dmabuf_v1_interface.name) == 0 && version >= 2) {
-                uint32_t bind_ver = std::min<uint32_t>(version, 4u);
-                p->dmabuf = static_cast<struct zwp_linux_dmabuf_v1 *>(
-                    wl_registry_bind(reg, name, &zwp_linux_dmabuf_v1_interface, bind_ver));
-                p->version = bind_ver;
-            }
-        },
-        /* global_remove */
-        [](void *, struct wl_registry *, uint32_t) {}
-    };
-
-    struct wl_event_queue *q = wl_display_create_queue(wl_dpy_);
-    if (!q) return;
-    struct wl_registry *reg = wl_display_get_registry(wl_dpy_);
-    if (!reg) {
-        wl_event_queue_destroy(q);
+    const char *disable_env = std::getenv("CK_BROWSER_DISABLE_DMABUF");
+    if (disable_env && std::strcmp(disable_env, "1") == 0) {
+        dmabuf_ = nullptr;
+        dmabuf_version_ = 0;
+        dmabuf_owned_ = false;
         return;
     }
-    wl_proxy_set_queue(reinterpret_cast<struct wl_proxy *>(reg), q);
-    wl_registry_add_listener(reg, &kRegListener, &probe);
-    wl_display_roundtrip_queue(wl_dpy_, q);
-    if (probe.dmabuf) {
-        /* Reassign bound dmabuf global to default queue before destroying temporary queue. */
-        wl_proxy_set_queue(reinterpret_cast<struct wl_proxy *>(probe.dmabuf), nullptr);
-        dmabuf_ = probe.dmabuf;
+    const char *fifo_env = std::getenv("CK_BROWSER_DISABLE_FIFO");
+    use_fifo_ = !(fifo_env && std::strcmp(fifo_env, "1") == 0);
+
+    if (dmabuf_) return;
+    if (x_display_) {
+        struct zwp_linux_dmabuf_v1 *xm_dmabuf = nullptr;
+        unsigned int xm_ver = 0;
+        if (XmWaylandGetDmabuf(x_display_, &xm_dmabuf, &xm_ver) && xm_dmabuf) {
+            dmabuf_ = xm_dmabuf;
+            dmabuf_version_ = xm_ver;
+            dmabuf_owned_ = false;
+            return;
+        }
     }
-    wl_registry_destroy(reg);
-    wl_event_queue_destroy(q);
-#endif
 }
 
 bool WaylandBrowserSurface::ensure_popup_surface_locked()
@@ -190,6 +182,9 @@ void WaylandBrowserSurface::hide_popup_surface_locked()
 
 void WaylandBrowserSurface::destroy_popup_surface_locked()
 {
+    if (x_display_ && popup_wl_surf_) {
+        XmWaylandReleaseSurfaceExtensions(x_display_, popup_wl_surf_);
+    }
 #ifdef CK_HAVE_WAYLAND_VIEWPORTER
     if (popup_wp_viewport_) {
         wp_viewport_destroy(popup_wp_viewport_);
@@ -285,6 +280,7 @@ bool WaylandBrowserSurface::attach(Widget widget)
         vp = wp_viewporter_get_viewport(wp_vp, child_surf);
     }
 #endif
+    x_display_ = dpy;
     wl_dpy_ = wl_dpy;
     probe_dmabuf_locked();
     wl_display_flush(wl_dpy);
@@ -298,7 +294,6 @@ bool WaylandBrowserSurface::attach(Widget widget)
     double w2d = (surf_scale > 1.05) ? 1.0 : ui_scale;
 
     widget_ = widget;
-    x_display_ = dpy;
     wl_compositor_ = wl_comp;
     wl_subcompositor_ = wl_subcomp;
     wl_shm_ = wl_shm;
@@ -319,8 +314,8 @@ bool WaylandBrowserSurface::attach(Widget widget)
     attached_ = true;
 
     fprintf(stderr,
-            "[ck-browser] attached native Wayland subsurface pos=(%d,%d) surf=%dx%d dip=%dx%d scale=%.2f viewporter=%d dmabuf=%d\n",
-            pos_x_, pos_y_, surf_w_, surf_h_, logical_w_, logical_h_, scale_, wp_viewport_ ? 1 : 0, dmabuf_ ? 1 : 0);
+            "[ck-browser] attached native Wayland subsurface pos=(%d,%d) surf=%dx%d dip=%dx%d scale=%.2f viewporter=%d dmabuf=v%u\n",
+            pos_x_, pos_y_, surf_w_, surf_h_, logical_w_, logical_h_, scale_, wp_viewport_ ? 1 : 0, dmabuf_version_);
     return true;
 }
 
@@ -397,11 +392,16 @@ void WaylandBrowserSurface::destroy()
     destroy_slot(slots_[0]);
     destroy_slot(slots_[1]);
 #ifdef CK_HAVE_WAYLAND_DMABUF
-    if (dmabuf_) {
+    if (dmabuf_ && dmabuf_owned_) {
         zwp_linux_dmabuf_v1_destroy(dmabuf_);
-        dmabuf_ = nullptr;
     }
 #endif
+    dmabuf_ = nullptr;
+    dmabuf_version_ = 0;
+    dmabuf_owned_ = false;
+    if (dpy && wl_surf_) {
+        XmWaylandReleaseSurfaceExtensions(dpy, wl_surf_);
+    }
 #ifdef CK_HAVE_WAYLAND_VIEWPORTER
     if (wp_viewport_) {
         wp_viewport_destroy(wp_viewport_);
@@ -636,7 +636,11 @@ void WaylandBrowserSurface::commit_current_frame()
         int int_scale = std::max(1, static_cast<int>(std::lround(surf_scale_)));
         wl_surface_set_buffer_scale(wl_surf_, int_scale);
     }
+    if (use_fifo_) {
+        (void)XmWaylandSetSurfaceFifo(x_display_, wl_surf_, True, True);
+    }
     wl_surface_commit(wl_surf_);
+    ++shm_frames_presented_;
     if (wl_dpy_) {
         wl_display_flush(wl_dpy_);
     }
@@ -650,32 +654,32 @@ bool WaylandBrowserSurface::present_dmabuf_on_surface(
     int dst_h,
     const ck_browser_wayland::DmabufFrame &frame)
 {
-#ifdef CK_HAVE_WAYLAND_DMABUF
-    if (!dmabuf_ || !surf || !wl_dpy_ || !ck_browser_wayland::validate_dmabuf_frame(frame)) {
+    if (!dmabuf_ || !x_display_ || !surf || !wl_dpy_ ||
+        !ck_browser_wayland::validate_dmabuf_frame(frame)) {
         return false;
     }
 
-    struct zwp_linux_buffer_params_v1 *params = zwp_linux_dmabuf_v1_create_params(dmabuf_);
-    if (!params) return false;
-
-    uint32_t mod_hi = 0, mod_lo = 0;
-    ck_browser_wayland::split_drm_modifier(frame.modifier, &mod_hi, &mod_lo);
-
-    for (int i = 0; i < frame.plane_count; ++i) {
-        const auto &pl = frame.planes[i];
-        zwp_linux_buffer_params_v1_add(params,
-                                       pl.fd,
-                                       static_cast<uint32_t>(i),
-                                       static_cast<uint32_t>(pl.offset),
-                                       pl.stride,
-                                       mod_hi,
-                                       mod_lo);
+    if (!XmWaylandHasDmabufFormat(x_display_, frame.drm_format, frame.modifier)) {
+        return false;
     }
 
-    struct wl_buffer *buf = zwp_linux_buffer_params_v1_create_immed(
-        params, frame.width, frame.height, frame.drm_format, 0);
-    zwp_linux_buffer_params_v1_destroy(params);
-    if (!buf) {
+    XmWaylandDmabufPlane xm_planes[ck_browser_wayland::kMaxDmabufPlanes];
+    for (int i = 0; i < frame.plane_count; ++i) {
+        xm_planes[i].fd = frame.planes[i].fd;
+        xm_planes[i].offset = static_cast<uint32_t>(frame.planes[i].offset);
+        xm_planes[i].stride = frame.planes[i].stride;
+        xm_planes[i].modifier = frame.modifier;
+    }
+
+    struct wl_buffer *buf = nullptr;
+    if (!XmWaylandImportDmabuf(x_display_,
+                               xm_planes,
+                               frame.plane_count,
+                               frame.width,
+                               frame.height,
+                               frame.drm_format,
+                               0,
+                               &buf) || !buf) {
         return false;
     }
 
@@ -714,13 +718,13 @@ bool WaylandBrowserSurface::present_dmabuf_on_surface(
         int int_scale = std::max(1, static_cast<int>(std::lround(surf_scale_)));
         wl_surface_set_buffer_scale(surf, int_scale);
     }
+    if (use_fifo_ && surf == wl_surf_) {
+        (void)XmWaylandSetSurfaceFifo(x_display_, surf, True, True);
+    }
     wl_surface_commit(surf);
+    ++dmabuf_frames_presented_;
     wl_display_flush(wl_dpy_);
     return true;
-#else
-    (void)surf; (void)vp; (void)dst_w; (void)dst_h; (void)frame;
-    return false;
-#endif
 }
 
 bool WaylandBrowserSurface::present_dmabuf_view(const ck_browser_wayland::DmabufFrame &frame)

@@ -1,4 +1,5 @@
 #include "../src/ck-view/ck-view.h"
+#include "../src/ck-view/ck-view-wayland.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -134,6 +135,31 @@ int main(void)
     unlink(p_svg);
     rmdir(dir);
 
-    printf("ck_view_test: all checks passed!\n");
+    /* Wayland presenter & DMA-BUF allocator boundary checks */
+    assert(strcmp(ck_view_presenter_kind_name(CK_VIEW_PRESENTER_X11), "x11") == 0);
+    assert(strcmp(ck_view_presenter_kind_name(CK_VIEW_PRESENTER_WAYLAND_SHM), "wayland-shm") == 0);
+    assert(strcmp(ck_view_presenter_kind_name(CK_VIEW_PRESENTER_WAYLAND_DMABUF), "wayland-dmabuf") == 0);
+    assert(ck_view_wayland_is_active(NULL) == False);
+
+    CkViewWaylandSurface *ws = ck_view_wayland_surface_create();
+    assert(ws != NULL);
+    assert(ck_view_wayland_presenter_kind(ws) == CK_VIEW_PRESENTER_X11);
+    assert(ck_view_wayland_dmabuf_frames(ws) == 0);
+    assert(ck_view_wayland_shm_frames(ws) == 0);
+    assert(ck_view_wayland_present(ws, NULL, 64, 64, NULL, NULL) == False);
+    ck_view_wayland_surface_destroy(ws);
+    ck_view_wayland_surface_destroy(NULL);
+
+    uint32_t probe_stride = 0;
+    assert(ck_view_wayland_probe_dmabuf_allocator(0, 64, &probe_stride) == -1);
+    assert(ck_view_wayland_probe_dmabuf_allocator(64, -4, &probe_stride) == -1);
+    int probe_rc = ck_view_wayland_probe_dmabuf_allocator(64, 64, &probe_stride);
+    assert(probe_rc == 0 || probe_rc == 1);
+    if (probe_rc == 1) {
+        assert(probe_stride >= 64u * 4u);
+    }
+
+    printf("ck_view_test: all checks passed (dmabuf_alloc=%d, stride=%u)!\n",
+           probe_rc, probe_stride);
     return 0;
 }

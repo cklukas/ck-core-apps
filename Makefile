@@ -143,7 +143,23 @@ CK_CALC_LOGIC := src/ck-calc/logic/ddnum.c src/ck-calc/logic/formula_eval.c \
 
 VIDEO_TEST_TARGET := $(if $(VIDEO_LIBS),$(BUILD_DIR)/ck-video-test,)
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET)
+WL_TEST_SCANNER := $(shell command -v wayland-scanner 2>/dev/null)
+WL_TEST_PROTO_DIR := $(shell pkg-config --variable=pkgdatadir wayland-protocols 2>/dev/null)
+WL_TEST_SERVER_CFLAGS := $(shell pkg-config --cflags wayland-server 2>/dev/null)
+WL_TEST_SERVER_LIBS := $(shell pkg-config --libs wayland-server 2>/dev/null)
+WL_TEST_CLIENT_LIBS := $(shell pkg-config --libs wayland-client 2>/dev/null)
+WL_TEST_XDG_XML := $(if $(WL_TEST_PROTO_DIR),$(wildcard $(WL_TEST_PROTO_DIR)/stable/xdg-shell/xdg-shell.xml),)
+WL_TEST_DMABUF_XML := $(if $(WL_TEST_PROTO_DIR),$(wildcard $(WL_TEST_PROTO_DIR)/stable/linux-dmabuf/linux-dmabuf-v1.xml),)
+WL_TEST_VP_XML := $(if $(WL_TEST_PROTO_DIR),$(wildcard $(WL_TEST_PROTO_DIR)/stable/viewporter/viewporter.xml),)
+WL_TEST_FIFO_XML := $(if $(WL_TEST_PROTO_DIR),$(wildcard $(WL_TEST_PROTO_DIR)/staging/fifo/fifo-v1.xml),)
+WL_DMABUF_TEST_GEN := $(BUILD_DIR)/ck-wl-dmabuf-test-gen
+ifneq ($(and $(WL_TEST_SCANNER),$(WL_TEST_SERVER_LIBS),$(WL_TEST_CLIENT_LIBS),$(WL_TEST_XDG_XML),$(WL_TEST_DMABUF_XML),$(WL_TEST_VP_XML),$(WL_TEST_FIFO_XML)),)
+WL_DMABUF_TEST_TARGET := $(BUILD_DIR)/ck-wayland-dmabuf-test
+else
+WL_DMABUF_TEST_TARGET :=
+endif
+
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET)
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -174,6 +190,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-browser-blocker-test
 	$(BUILD_DIR)/ck-browser-ipc-test
 	$(BUILD_DIR)/ck-browser-wayland-input-test
+	@if test -n "$(WL_DMABUF_TEST_TARGET)"; then $(WL_DMABUF_TEST_TARGET); fi
 
 $(BUILD_DIR)/ck-browser-wayland-input-test: tests/ck_browser_wayland_input_test.cpp src/ck-browser/wayland_input.cpp src/ck-browser/wayland_input.h
 	@mkdir -p $(dir $@)
@@ -266,10 +283,51 @@ $(BUILD_DIR)/ck-tasks-test: tests/ck_tasks_test.c src/ck-tasks/ck-tasks-model.c 
 	$(CC) $(CFLAGS) $(DBUS_CFLAGS) tests/ck_tasks_test.c \
 		src/ck-tasks/ck-tasks-model.c -o $@ $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) -lm
 
-$(BUILD_DIR)/ck-view-test: tests/ck_view_test.c src/ck-view/ck-view-io.c src/ck-view/ck-view.h
+VIEW_WAYLAND_CLIENT_CFLAGS := $(shell pkg-config --cflags wayland-client 2>/dev/null)
+VIEW_WAYLAND_CLIENT_LIBS   := $(shell pkg-config --libs wayland-client 2>/dev/null)
+VIEW_WAYLAND_SCANNER       := $(shell command -v wayland-scanner 2>/dev/null)
+VIEW_WL_PROTOCOLS_DIR      := $(shell pkg-config --variable=pkgdatadir wayland-protocols 2>/dev/null)
+VIEW_VIEWPORTER_XML        := $(if $(VIEW_WL_PROTOCOLS_DIR),$(wildcard $(VIEW_WL_PROTOCOLS_DIR)/stable/viewporter/viewporter.xml),)
+VIEW_GBM_CFLAGS            := $(shell pkg-config --cflags gbm 2>/dev/null)
+VIEW_GBM_LIBS              := $(shell pkg-config --libs gbm 2>/dev/null)
+VIEW_GEN_DIR               := $(BUILD_DIR)/ck-view-gen
+
+ifneq ($(VIEW_WAYLAND_CLIENT_LIBS),)
+  VIEW_WL_FLAGS := -DCK_HAVE_WAYLAND_SUBSURFACE $(VIEW_WAYLAND_CLIENT_CFLAGS)
+  VIEW_WL_LIBS  := $(VIEW_WAYLAND_CLIENT_LIBS)
+  VIEW_WL_HDRS  :=
+  VIEW_WL_SRCS  :=
+  ifneq ($(VIEW_GBM_LIBS),)
+    VIEW_WL_FLAGS += -DCK_HAVE_GBM $(VIEW_GBM_CFLAGS)
+    VIEW_WL_LIBS  += $(VIEW_GBM_LIBS)
+  endif
+  ifneq ($(and $(VIEW_WAYLAND_SCANNER),$(VIEW_VIEWPORTER_XML)),)
+    VIEW_WL_FLAGS += -DCK_HAVE_WAYLAND_VIEWPORTER -I$(VIEW_GEN_DIR)
+    VIEW_WL_HDRS  += $(VIEW_GEN_DIR)/viewporter-client-protocol.h
+    VIEW_WL_SRCS  += $(VIEW_GEN_DIR)/viewporter-protocol.c
+  endif
+else
+  VIEW_WL_FLAGS :=
+  VIEW_WL_LIBS  :=
+  VIEW_WL_HDRS  :=
+  VIEW_WL_SRCS  :=
+endif
+
+ifneq ($(VIEW_VIEWPORTER_XML),)
+$(VIEW_GEN_DIR)/viewporter-client-protocol.h: $(VIEW_VIEWPORTER_XML)
+	@mkdir -p $(VIEW_GEN_DIR)
+	$(VIEW_WAYLAND_SCANNER) client-header $< $@
+
+$(VIEW_GEN_DIR)/viewporter-protocol.c: $(VIEW_VIEWPORTER_XML)
+	@mkdir -p $(VIEW_GEN_DIR)
+	$(VIEW_WAYLAND_SCANNER) private-code $< $@
+endif
+
+$(BUILD_DIR)/ck-view-test: tests/ck_view_test.c src/ck-view/ck-view-io.c src/ck-view/ck-view-wayland.c src/ck-view/ck-view-wayland.h src/ck-view/ck-view.h $(VIEW_WL_HDRS) $(VIEW_WL_SRCS)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(VIEW_CFLAGS) tests/ck_view_test.c \
-		src/ck-view/ck-view-io.c -o $@ $(VIEW_LIBS) -lm
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(VIEW_CFLAGS) $(VIEW_WL_FLAGS) tests/ck_view_test.c \
+		src/ck-view/ck-view-io.c src/ck-view/ck-view-wayland.c $(VIEW_WL_SRCS) \
+		-o $@ $(CDE_LDFLAGS) -lXm -lXt -lX11 $(VIEW_LIBS) $(VIEW_WL_LIBS) -lm
 
 $(BUILD_DIR)/ck-pdf-test: tests/ck_pdf_test.c src/ck-pdf/ck-pdf-doc.c src/ck-pdf/ck-pdf.h
 	@mkdir -p $(dir $@)
@@ -361,8 +419,8 @@ $(BIN_DIR)/ck-tasks: src/ck-tasks/ck-tasks.c src/ck-tasks/ck-tasks-ctrl.c src/ck
 TOOLBAR_ICON_CFLAGS := -DCK_TOOLBAR_ICON_BUILD_SRC_DIR=\"$(abspath data/icons/toolbar)\"
 
 # ck-view
-$(BIN_DIR)/ck-view: src/ck-view/ck-view.c src/ck-view/ck-view-io.c src/ck-view/ck-view.h src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/toolbar_icons.c src/shared/toolbar_icons.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(VIEW_CFLAGS) $(TOOLBAR_ICON_CFLAGS) src/ck-view/ck-view.c src/ck-view/ck-view-io.c src/shared/session_utils.c src/shared/about_dialog.c src/shared/toolbar_icons.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(VIEW_LIBS) -lm
+$(BIN_DIR)/ck-view: src/ck-view/ck-view.c src/ck-view/ck-view-io.c src/ck-view/ck-view-wayland.c src/ck-view/ck-view-wayland.h src/ck-view/ck-view.h $(VIEW_WL_HDRS) $(VIEW_WL_SRCS) src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/toolbar_icons.c src/shared/toolbar_icons.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(VIEW_CFLAGS) $(VIEW_WL_FLAGS) $(TOOLBAR_ICON_CFLAGS) src/ck-view/ck-view.c src/ck-view/ck-view-io.c src/ck-view/ck-view-wayland.c $(VIEW_WL_SRCS) src/shared/session_utils.c src/shared/about_dialog.c src/shared/toolbar_icons.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(VIEW_LIBS) $(VIEW_WL_LIBS) -lm
 
 # ck-pdf
 $(BIN_DIR)/ck-pdf: src/ck-pdf/ck-pdf.c src/ck-pdf/ck-pdf-doc.c src/ck-pdf/ck-pdf.h src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/toolbar_icons.c src/shared/toolbar_icons.h | $(BIN_DIR)
@@ -624,6 +682,70 @@ $(BROWSER_GEN_DIR)/linux-dmabuf-v1-protocol.c: $(DMABUF_XML)
 $(BUILD_DIR)/ck-browser-linux-dmabuf-protocol.o: $(BROWSER_GEN_DIR)/linux-dmabuf-v1-protocol.c $(BROWSER_GEN_DIR)/linux-dmabuf-v1-client-protocol.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(WAYLAND_CLIENT_CFLAGS) -I$(BROWSER_GEN_DIR) -c $< -o $@
+endif
+
+ifneq ($(WL_DMABUF_TEST_TARGET),)
+WL_DMABUF_SRV_HDRS := \
+	$(WL_DMABUF_TEST_GEN)/xdg-shell-server-protocol.h \
+	$(WL_DMABUF_TEST_GEN)/linux-dmabuf-v1-server-protocol.h \
+	$(WL_DMABUF_TEST_GEN)/viewporter-server-protocol.h \
+	$(WL_DMABUF_TEST_GEN)/fifo-v1-server-protocol.h
+WL_DMABUF_PROTO_SRCS := \
+	$(WL_DMABUF_TEST_GEN)/xdg-shell-protocol.c \
+	$(WL_DMABUF_TEST_GEN)/linux-dmabuf-v1-protocol.c \
+	$(WL_DMABUF_TEST_GEN)/viewporter-protocol.c \
+	$(WL_DMABUF_TEST_GEN)/fifo-v1-protocol.c
+
+$(WL_DMABUF_TEST_GEN)/xdg-shell-server-protocol.h: $(WL_TEST_XDG_XML)
+	@mkdir -p $(WL_DMABUF_TEST_GEN)
+	$(WL_TEST_SCANNER) server-header $< $@
+$(WL_DMABUF_TEST_GEN)/xdg-shell-protocol.c: $(WL_TEST_XDG_XML)
+	@mkdir -p $(WL_DMABUF_TEST_GEN)
+	$(WL_TEST_SCANNER) private-code $< $@
+$(WL_DMABUF_TEST_GEN)/linux-dmabuf-v1-server-protocol.h: $(WL_TEST_DMABUF_XML)
+	@mkdir -p $(WL_DMABUF_TEST_GEN)
+	$(WL_TEST_SCANNER) server-header $< $@
+$(WL_DMABUF_TEST_GEN)/linux-dmabuf-v1-protocol.c: $(WL_TEST_DMABUF_XML)
+	@mkdir -p $(WL_DMABUF_TEST_GEN)
+	$(WL_TEST_SCANNER) private-code $< $@
+$(WL_DMABUF_TEST_GEN)/viewporter-server-protocol.h: $(WL_TEST_VP_XML)
+	@mkdir -p $(WL_DMABUF_TEST_GEN)
+	$(WL_TEST_SCANNER) server-header $< $@
+$(WL_DMABUF_TEST_GEN)/viewporter-protocol.c: $(WL_TEST_VP_XML)
+	@mkdir -p $(WL_DMABUF_TEST_GEN)
+	$(WL_TEST_SCANNER) private-code $< $@
+$(WL_DMABUF_TEST_GEN)/fifo-v1-server-protocol.h: $(WL_TEST_FIFO_XML)
+	@mkdir -p $(WL_DMABUF_TEST_GEN)
+	$(WL_TEST_SCANNER) server-header $< $@
+$(WL_DMABUF_TEST_GEN)/fifo-v1-protocol.c: $(WL_TEST_FIFO_XML)
+	@mkdir -p $(WL_DMABUF_TEST_GEN)
+	$(WL_TEST_SCANNER) private-code $< $@
+
+$(WL_DMABUF_TEST_TARGET): tests/ck_wayland_dmabuf_test.cpp tests/ck_wayland_dmabuf_server.c \
+    src/ck-browser/wayland_surface.cpp src/ck-browser/wayland_surface.h \
+    src/ck-browser/wayland_input.cpp src/ck-browser/wayland_input.h \
+    src/ck-view/ck-view-wayland.c src/ck-view/ck-view-wayland.h \
+    $(BROWSER_WL_HDRS) $(VIEW_WL_HDRS) $(WL_DMABUF_SRV_HDRS) $(WL_DMABUF_PROTO_SRCS) | $(MOTIF_ABI_GUARD)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -I$(WL_DMABUF_TEST_GEN) -c tests/ck_wayland_dmabuf_server.c -o $(BUILD_DIR)/ck-wl-dmabuf-srv.o
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $(WL_DMABUF_TEST_GEN)/xdg-shell-protocol.c -o $(BUILD_DIR)/ck-wl-dmabuf-xdg-proto.o
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $(WL_DMABUF_TEST_GEN)/linux-dmabuf-v1-protocol.c -o $(BUILD_DIR)/ck-wl-dmabuf-dmabuf-proto.o
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $(WL_DMABUF_TEST_GEN)/viewporter-protocol.c -o $(BUILD_DIR)/ck-wl-dmabuf-vp-proto.o
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $(WL_DMABUF_TEST_GEN)/fifo-v1-protocol.c -o $(BUILD_DIR)/ck-wl-dmabuf-fifo-proto.o
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(CAIRO_CFLAGS) $(VIEW_WL_FLAGS) -c src/ck-view/ck-view-wayland.c -o $(BUILD_DIR)/ck-wl-dmabuf-view.o
+	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(BROWSER_WL_FLAGS) -c src/ck-browser/wayland_surface.cpp -o $(BUILD_DIR)/ck-wl-dmabuf-bsurf.o
+	$(CXX) $(CXXFLAGS) -c src/ck-browser/wayland_input.cpp -o $(BUILD_DIR)/ck-wl-dmabuf-binput.o
+	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CAIRO_CFLAGS) tests/ck_wayland_dmabuf_test.cpp \
+		$(BUILD_DIR)/ck-wl-dmabuf-srv.o \
+		$(BUILD_DIR)/ck-wl-dmabuf-xdg-proto.o \
+		$(BUILD_DIR)/ck-wl-dmabuf-dmabuf-proto.o \
+		$(BUILD_DIR)/ck-wl-dmabuf-vp-proto.o \
+		$(BUILD_DIR)/ck-wl-dmabuf-fifo-proto.o \
+		$(BUILD_DIR)/ck-wl-dmabuf-view.o \
+		$(BUILD_DIR)/ck-wl-dmabuf-bsurf.o \
+		$(BUILD_DIR)/ck-wl-dmabuf-binput.o \
+		-o $@ $(CDE_LDFLAGS) -lXm -lXt -lX11 $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) \
+		$(VIEW_WL_LIBS) $(WL_TEST_SERVER_LIBS) -Wl,--export-dynamic-symbol=ck_motif_prefer_x11 -lm
 endif
 
 $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \

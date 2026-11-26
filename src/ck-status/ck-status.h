@@ -12,6 +12,7 @@
 #include <time.h>
 
 #define CK_STATUS_MAX_NOTIFICATIONS 64
+#define CK_STATUS_MAX_NOTIF_ACTIONS 4
 #define CK_STATUS_MAX_SNI_ITEMS     24
 #define CK_STATUS_MAX_WIFI_APS      24
 #define CK_STATUS_MAX_VPNS          16
@@ -167,6 +168,10 @@ typedef struct {
     int32_t expire_ms;
     char time_str[16];
     bool unread;
+    bool resident;
+    int action_count;
+    char action_keys[CK_STATUS_MAX_NOTIF_ACTIONS][64];
+    char action_labels[CK_STATUS_MAX_NOTIF_ACTIONS][64];
 } CkNotification;
 
 typedef struct {
@@ -297,6 +302,7 @@ void ck_status_dbus_step(void);
 int  ck_status_dbus_get_fd(void);
 int  ck_status_dbus_get_sys_fd(void);
 void ck_status_dbus_sni_activate(const CkSniItem *item, int x, int y, int button);
+bool ck_status_dbus_invoke_action(CkStatusModel *model, uint32_t id, const char *action_key);
 void ck_status_dbus_raise_existing(const char *tab_name);
 void ck_status_dbus_shutdown(CkStatusModel *model);
 
@@ -310,6 +316,8 @@ uint32_t ck_status_model_add_notification(
     uint8_t urgency,
     int32_t expire_ms
 );
+CkNotification *ck_status_model_find_notification(CkStatusModel *model, uint32_t id);
+bool ck_status_model_remove_notification(CkStatusModel *model, uint32_t id);
 void ck_status_model_mark_all_read(CkStatusModel *model);
 void ck_status_model_clear_notifications(CkStatusModel *model);
 

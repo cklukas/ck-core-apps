@@ -1,12 +1,12 @@
 ---
-title: Screen Capture (ck-grab)
+title: Screen Capture & Recording (ck-grab)
 sidebar_label: Screen Capture
-description: X11 and Wayland full-screen, active-window, and interactive region screenshot utility with PNG/XPM export and direct clipboard copy.
+description: X11 and Wayland full-screen, active-window, and interactive region screenshot and MP4/WebM/PipeWire screen-recording utility with PNG/XPM export and direct clipboard copy.
 ---
 
-# Screen Capture (`ck-grab`)
+# Screen Capture & Recording (`ck-grab`)
 
-`ck-grab` (`CkGrab` X application class, window title **Grab**) is a compact Motif screenshot utility for capturing the full desktop, the currently active window, or an interactively dragged rectangular region, with optional capture delay, window manager frame inclusion, pointer cursor compositing, PNG/XPM file export, and direct `image/png` clipboard copy across both **CDE (Wayland)** (`dtwm-wayland`) and **CDE (X11 / XLibre)** (`dtwm`).
+`ck-grab` (`CkGrab` X application class, window title **Grab**) is a compact Motif screenshot and screen-recording utility for capturing or recording the full desktop, the currently active window, or an interactively dragged rectangular region, with optional capture delay, window manager frame inclusion, pointer cursor compositing, built-in **MP4 (H.264) / WebM (VP9/VP8)** video recording (via `zwlr_screencopy_manager_v1`, `libpipewire-0.3`, or X11), PNG/XPM file export, and direct `image/png` clipboard copy across both **CDE (Wayland)** (`dtwm-wayland`) and **CDE (X11 / XLibre)** (`dtwm`).
 
 ## Capture options
 
@@ -21,6 +21,7 @@ description: X11 and Wayland full-screen, active-window, and interactive region 
 ## Saving or copying screenshots
 
 - **Create Screenshot (`Return`):** Captures the selected target and opens **Save Screenshot As...** (`XmFileSelectionDialog`) supporting **PNG** (8-bit RGBA via `libpng`) and **XPM** (`XpmWriteFileFromImage`) with automatic extension completion and modal **Overwrite File?** confirmation.
+- **Record Video... / Stop (`MM:SS`):** Opens **Record Desktop Video (`.mp4` / `.webm`)** and starts a background in-process `libavformat`/`libavcodec` recording (`libx264` `yuv420p` + `+faststart` for `.mp4`; `libvpx-vp9` / `libvpx` `yuv420p` for `.webm`, with automatic even-dimension alignment for arbitrary window/region sizes). While active, the button displays the live elapsed timer (`Stop (MM:SS)`) and clicking it sends `SIGINT` so the container trailer (`moov` / WebM cues) flushes cleanly.
 - **Copy to Clipboard:** Encodes the captured image as `image/png` in memory and publishes it directly to the desktop clipboard:
   - **Wayland (`WAYLAND_DISPLAY`):** Spawns a background `zwlr_data_control_manager_v1` (with `wl_data_device_manager` fallback) selection owner serving `image/png` and `image/x-png` to both native Wayland and XWayland clients after `ck-grab` closes.
   - **X11 (`CLIPBOARD`):** Spawns a background X11 `CLIPBOARD` owner serving `TARGETS`, `TIMESTAMP`, `image/png`, and `image/x-png` (including ICCCM `INCR` chunked transfers for large screenshots) until superseded by `SelectionClear`.
@@ -46,12 +47,15 @@ Selecting **Region (Drag Rectangle)** (or passing `--region` / `-r`, bound by de
 
 ```sh
 ck-grab [--capture <file> | -o <file>] [--clipboard | -c] [--paste-png <file>]
+        [--record <out.mp4|out.webm>] [--duration <sec>] [--fps <1..60>]
+        [--pipewire <node-id>] [--stop-recording]
         [--window | --full-screen | --region | -r] [--crop X,Y,WxH]
         [--include-frame | --no-frame] [--include-cursor | --no-cursor]
         [--delay <0..10>] [--format png|xpm] [-session <session_id>] [Xt options...]
 ```
 
 - `--capture <file>` / `-o <file>` and `--clipboard` / `-c` can be used independently or together to save to disk, copy `image/png` to the clipboard, or both without opening the main window.
+- `--record <out.mp4|out.webm>`: Records full-screen, `--window`, `--region`, `--crop`, or `--pipewire <node-id>` (`$CK_GRAB_PIPEWIRE_NODE`) video at `--fps <1..60>` (default `25`) for `--duration <sec>` or until stopped via `SIGINT` / `ck-grab --stop-recording` (`$XDG_RUNTIME_DIR/ck-grab.rec.pid`).
 - `--crop X,Y,WxH`: Non-interactive rectangular crop applied directly to the captured image.
 - `--paste-png <file>`: Reads `image/png` from the active Wayland or X11 clipboard and writes it to `<file>`.
 - **User configuration:** `~/.config/ck-core/ck-grab.view` (`target`, `delay`, `include_frame`, `include_cursor`, `hide_window`, `format`) and `~/.config/ck-core/ck-grab.paths` (`last_dir`), plus CDE session geometry restore.

@@ -106,6 +106,10 @@ typedef struct {
     Widget notif_count_lbl;
     Widget notif_dnd_toggle;
     Widget notif_list;
+    int selected_notif_idx;
+    uint32_t notif_action_id;
+    Widget notif_action_btns[CK_STATUS_MAX_NOTIF_ACTIONS];
+    char notif_action_keys[CK_STATUS_MAX_NOTIF_ACTIONS][64];
     Widget sni_strip_rc;
     Widget sni_empty_lbl;
     int sni_btn_count;
@@ -203,7 +207,23 @@ typedef struct {
     Widget toast_app_lbl;
     Widget toast_sum_lbl;
     Widget toast_body_lbl;
+    Widget toast_actions_rc;
+    Widget toast_action_btns[CK_STATUS_MAX_NOTIF_ACTIONS];
+    char toast_action_keys[CK_STATUS_MAX_NOTIF_ACTIONS][64];
+    char toast_default_key[64];
+    uint32_t toast_notif_id;
     XtIntervalId toast_timer;
+
+    /* Inline MPRIS2 Media Transport Popup */
+    Widget media_popup_shell;
+    bool   media_popup_open;
+    Widget media_popup_hdr_lbl;
+    Widget media_popup_title_lbl;
+    Widget media_popup_artist_lbl;
+    Widget media_popup_prev_btn;
+    Widget media_popup_play_btn;
+    Widget media_popup_stop_btn;
+    Widget media_popup_next_btn;
 
     /* Gauge mode widgets */
     Widget gauge_canvas;
@@ -1308,9 +1328,31 @@ static void dismiss_toast_timeout_cb(XtPointer client_data, XtIntervalId *id) {
     (void)client_data;
     (void)id;
     g_app.toast_timer = 0;
+    g_app.toast_notif_id = 0;
     if (g_app.toast_shell && XtIsRealized(g_app.toast_shell)) {
         XtPopdown(g_app.toast_shell);
     }
+    publish_status_state();
+}
+
+static void toast_action_btn_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w;
+    (void)call_data;
+    int idx = (int)(intptr_t)client_data;
+    if (idx < 0 || idx >= CK_STATUS_MAX_NOTIF_ACTIONS) return;
+    uint32_t nid = g_app.toast_notif_id;
+    char key[64];
+    snprintf(key, sizeof(key), "%s", g_app.toast_action_keys[idx]);
+    if (g_app.toast_timer) {
+        XtRemoveTimeOut(g_app.toast_timer);
+        g_app.toast_timer = 0;
+    }
+    g_app.toast_notif_id = 0;
+    if (g_app.toast_shell) XtPopdown(g_app.toast_shell);
+    if (nid > 0 && key[0]) {
+        ck_status_dbus_invoke_action(&g_app.model, nid, key);
+    }
+    refresh_all_ui();
 }
 
 static void toast_click_eh(Widget w, XtPointer client_data, XEvent *ev, Boolean *cont) {
@@ -1320,12 +1362,24 @@ static void toast_click_eh(Widget w, XtPointer client_data, XEvent *ev, Boolean 
         XtRemoveTimeOut(g_app.toast_timer);
         g_app.toast_timer = 0;
     }
+    uint32_t nid = g_app.toast_notif_id;
+    char def_key[64];
+    snprintf(def_key, sizeof(def_key), "%s", g_app.toast_default_key);
+    g_app.toast_notif_id = 0;
     if (g_app.toast_shell) XtPopdown(g_app.toast_shell);
-    if (ev->xbutton.button == Button1 && g_app.toplevel && !g_app.gauge_mode) {
-        XtMapWidget(g_app.toplevel);
-        XRaiseWindow(g_app.dpy, XtWindow(g_app.toplevel));
-        switch_to_tab(CK_TAB_NOTIFICATIONS);
+    if (ev->xbutton.button == Button1) {
+        if (nid > 0 && def_key[0]) {
+            ck_status_dbus_invoke_action(&g_app.model, nid, def_key);
+            refresh_all_ui();
+            return;
+        }
+        if (g_app.toplevel && !g_app.gauge_mode) {
+            XtMapWidget(g_app.toplevel);
+            XRaiseWindow(g_app.dpy, XtWindow(g_app.toplevel));
+            switch_to_tab(CK_TAB_NOTIFICATIONS);
+        }
     }
+    publish_status_state();
 }
 
 static void ensure_toast_banner(void) {
@@ -1342,7 +1396,7 @@ static void ensure_toast_banner(void) {
         "toastFrame", xmFrameWidgetClass, g_app.toast_shell,
         XmNshadowType, XmSHADOW_OUT,
         XmNshadowThickness, 3,
-        XmNwidth, 344,
+        XmNwidth, 356,
         NULL
     );
     Widget rc = XtVaCreateManagedWidget(
@@ -1360,6 +1414,26 @@ static void ensure_toast_banner(void) {
                                                   XmNalignment, XmALIGNMENT_BEGINNING, NULL);
     g_app.toast_body_lbl = XtVaCreateManagedWidget("toastBody", xmLabelWidgetClass, rc,
                                                    XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+    g_app.toast_actions_rc = XtVaCreateWidget(
+        "toastActionsRC", xmRowColumnWidgetClass, rc,
+        XmNorientation, XmHORIZONTAL,
+        XmNpacking, XmPACK_TIGHT,
+        XmNspacing, 6,
+        XmNmarginHeight, 2,
+        NULL
+    );
+    for (int i = 0; i < CK_STATUS_MAX_NOTIF_ACTIONS; ++i) {
+        char bname[32];
+        snprintf(bname, sizeof(bname), "toastActBtn%d", i);
+        g_app.toast_action_btns[i] = XtVaCreateWidget(
+            bname, xmPushButtonWidgetClass, g_app.toast_actions_rc,
+            XmNmarginWidth, 8,
+            XmNmarginHeight, 3,
+            NULL
+        );
+        XtAddCallback(g_app.toast_action_btns[i], XmNactivateCallback,
+                      toast_action_btn_cb, (XtPointer)(intptr_t)i);
+    }
     XtAddEventHandler(outer, ButtonPressMask, False, toast_click_eh, NULL);
     XtAddEventHandler(rc, ButtonPressMask, False, toast_click_eh, NULL);
     XtAddEventHandler(g_app.toast_sum_lbl, ButtonPressMask, False, toast_click_eh, NULL);
@@ -1413,6 +1487,31 @@ static void on_dbus_toast(const CkNotification *notif, void *userdata) {
     ensure_toast_banner();
     if (!g_app.toast_shell) return;
 
+    g_app.toast_notif_id = notif->id;
+    g_app.toast_default_key[0] = '\0';
+    int visible_btns = 0;
+    for (int i = 0; i < CK_STATUS_MAX_NOTIF_ACTIONS; ++i) {
+        g_app.toast_action_keys[i][0] = '\0';
+        if (g_app.toast_action_btns[i]) XtUnmanageChild(g_app.toast_action_btns[i]);
+    }
+    for (int i = 0; i < notif->action_count && i < CK_STATUS_MAX_NOTIF_ACTIONS; ++i) {
+        const char *akey = notif->action_keys[i];
+        const char *albl = notif->action_labels[i];
+        if (!akey || !akey[0]) continue;
+        if (strcmp(akey, "default") == 0) {
+            snprintf(g_app.toast_default_key, sizeof(g_app.toast_default_key), "%s", akey);
+            if (!albl || !albl[0] || strcmp(albl, "default") == 0) continue;
+        }
+        snprintf(g_app.toast_action_keys[visible_btns], sizeof(g_app.toast_action_keys[0]), "%s", akey);
+        set_label_text(g_app.toast_action_btns[visible_btns], (albl && albl[0]) ? albl : akey);
+        XtManageChild(g_app.toast_action_btns[visible_btns]);
+        visible_btns++;
+    }
+    if (g_app.toast_actions_rc) {
+        if (visible_btns > 0) XtManageChild(g_app.toast_actions_rc);
+        else XtUnmanageChild(g_app.toast_actions_rc);
+    }
+
     char hdr[128], wrapped_body[512];
     const char *urg = (notif->urgency == 2) ? " [CRITICAL]" : "";
     snprintf(hdr, sizeof(hdr), "%s  |  %s%s", notif->app_name, notif->time_str, urg);
@@ -1426,8 +1525,8 @@ static void on_dbus_toast(const CkNotification *notif, void *userdata) {
     XtPopup(g_app.toast_shell, XtGrabNone);
     Dimension tw = 0, th = 0;
     XtVaGetValues(g_app.toast_shell, XmNwidth, &tw, XmNheight, &th, NULL);
-    int bw = (tw > 40) ? (int)tw : 352;
-    int bh = (th > 24) ? (int)th : 96;
+    int bw = (tw > 40) ? (int)tw : 364;
+    int bh = (th > 24) ? (int)th : (visible_btns > 0 ? 132 : 96);
     int tx = sw - bw - 16;
     int ty = sh - bh - 96;
     if (tx < 8) tx = 8;
@@ -1438,9 +1537,192 @@ static void on_dbus_toast(const CkNotification *notif, void *userdata) {
     }
 
     if (g_app.toast_timer) XtRemoveTimeOut(g_app.toast_timer);
-    unsigned long ms = (notif->expire_ms > 0) ? (unsigned long)notif->expire_ms : 4500UL;
+    unsigned long ms = (notif->expire_ms > 0) ? (unsigned long)notif->expire_ms
+                                               : (visible_btns > 0 ? 8000UL : 4500UL);
     if (ms > 15000UL) ms = 15000UL;
     g_app.toast_timer = XtAppAddTimeOut(g_app.app_ctx, ms, dismiss_toast_timeout_cb, NULL);
+}
+
+/* -------------------------------------------------------------------------
+ * Inline MPRIS2 Media Transport Popup
+ * ------------------------------------------------------------------------- */
+static void mpris_popup_action_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w;
+    (void)call_data;
+    const char *method = (const char *)client_data;
+    if (!method) return;
+    ck_status_mpris_action(&g_app.model.mpris, method);
+    usleep(50000);
+    ck_status_hw_poll(&g_app.model);
+    refresh_all_ui();
+}
+
+static void hide_media_popup(void) {
+    g_app.media_popup_open = false;
+    if (g_app.media_popup_shell && XtIsRealized(g_app.media_popup_shell)) {
+        XtPopdown(g_app.media_popup_shell);
+    }
+    publish_status_state();
+}
+
+static void close_media_popup_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    hide_media_popup();
+}
+
+static void ensure_media_popup(void) {
+    if (g_app.media_popup_shell || !g_app.toplevel) return;
+    g_app.media_popup_shell = XtVaAppCreateShell(
+        "ckMediaTransportPopup", "CkStatus",
+        topLevelShellWidgetClass, g_app.dpy,
+        XmNoverrideRedirect, True,
+        XmNsaveUnder, True,
+        XmNallowShellResize, True,
+        NULL
+    );
+    Widget outer = XtVaCreateManagedWidget(
+        "mediaPopupFrame", xmFrameWidgetClass, g_app.media_popup_shell,
+        XmNshadowType, XmSHADOW_OUT,
+        XmNshadowThickness, 3,
+        XmNwidth, 356,
+        NULL
+    );
+    Widget rc = XtVaCreateManagedWidget(
+        "mediaPopupRC", xmRowColumnWidgetClass, outer,
+        XmNorientation, XmVERTICAL,
+        XmNmarginWidth, 10,
+        XmNmarginHeight, 8,
+        XmNspacing, 5,
+        NULL
+    );
+    g_app.media_popup_hdr_lbl = XtVaCreateManagedWidget(
+        "mediaPopupHdr", xmLabelWidgetClass, rc,
+        XmNalignment, XmALIGNMENT_BEGINNING, NULL
+    );
+    XtVaCreateManagedWidget("mediaPopupSep1", xmSeparatorGadgetClass, rc, NULL);
+    g_app.media_popup_title_lbl = XtVaCreateManagedWidget(
+        "mediaPopupTitle", xmLabelWidgetClass, rc,
+        XmNalignment, XmALIGNMENT_BEGINNING, NULL
+    );
+    g_app.media_popup_artist_lbl = XtVaCreateManagedWidget(
+        "mediaPopupArtist", xmLabelWidgetClass, rc,
+        XmNalignment, XmALIGNMENT_BEGINNING, NULL
+    );
+    XtVaCreateManagedWidget("mediaPopupSep2", xmSeparatorGadgetClass, rc, NULL);
+
+    Widget btn_rc = XtVaCreateManagedWidget(
+        "mediaPopupBtns", xmRowColumnWidgetClass, rc,
+        XmNorientation, XmHORIZONTAL,
+        XmNpacking, XmPACK_TIGHT,
+        XmNspacing, 6,
+        NULL
+    );
+    XmString xs_prev = XmStringCreateLocalized("|<< Prev");
+    g_app.media_popup_prev_btn = XtVaCreateManagedWidget(
+        "mpPrev", xmPushButtonWidgetClass, btn_rc, XmNlabelString, xs_prev, NULL);
+    XmStringFree(xs_prev);
+    XtAddCallback(g_app.media_popup_prev_btn, XmNactivateCallback, mpris_popup_action_cb, (XtPointer)"Previous");
+
+    XmString xs_play = XmStringCreateLocalized("Play / Pause");
+    g_app.media_popup_play_btn = XtVaCreateManagedWidget(
+        "mpPlay", xmPushButtonWidgetClass, btn_rc, XmNlabelString, xs_play, NULL);
+    XmStringFree(xs_play);
+    XtAddCallback(g_app.media_popup_play_btn, XmNactivateCallback, mpris_popup_action_cb, (XtPointer)"PlayPause");
+
+    XmString xs_stop = XmStringCreateLocalized("Stop");
+    g_app.media_popup_stop_btn = XtVaCreateManagedWidget(
+        "mpStop", xmPushButtonWidgetClass, btn_rc, XmNlabelString, xs_stop, NULL);
+    XmStringFree(xs_stop);
+    XtAddCallback(g_app.media_popup_stop_btn, XmNactivateCallback, mpris_popup_action_cb, (XtPointer)"Stop");
+
+    XmString xs_next = XmStringCreateLocalized("Next >>|");
+    g_app.media_popup_next_btn = XtVaCreateManagedWidget(
+        "mpNext", xmPushButtonWidgetClass, btn_rc, XmNlabelString, xs_next, NULL);
+    XmStringFree(xs_next);
+    XtAddCallback(g_app.media_popup_next_btn, XmNactivateCallback, mpris_popup_action_cb, (XtPointer)"Next");
+
+    XmString xs_cls = XmStringCreateLocalized("Close");
+    Widget cls_btn = XtVaCreateManagedWidget(
+        "mpClose", xmPushButtonWidgetClass, btn_rc, XmNlabelString, xs_cls, NULL);
+    XmStringFree(xs_cls);
+    XtAddCallback(cls_btn, XmNactivateCallback, close_media_popup_cb, NULL);
+}
+
+static void refresh_media_popup_ui(void) {
+    if (!g_app.media_popup_shell) return;
+    const CkMprisState *mp = &g_app.model.mpris;
+    char hdr[192], ttl[256], art[256];
+    if (mp->available) {
+        snprintf(hdr, sizeof(hdr), "MPRIS2 Media Transport  |  %s (%s)",
+                 mp->identity[0] ? mp->identity : "Session Player",
+                 mp->playback_status[0] ? mp->playback_status : "Ready");
+        snprintf(ttl, sizeof(ttl), "Track:   %s", mp->title[0] ? mp->title : "(Untitled)");
+        snprintf(art, sizeof(art), "Artist:  %s", mp->artist[0] ? mp->artist : "(Unknown Artist)");
+    } else {
+        snprintf(hdr, sizeof(hdr), "MPRIS2 Media Transport  |  Idle");
+        snprintf(ttl, sizeof(ttl), "Track:   (No active MPRIS2 session player)");
+        snprintf(art, sizeof(art), "Artist:  Launch ck-audio, ck-video, or browser media");
+    }
+    set_label_text(g_app.media_popup_hdr_lbl, hdr);
+    set_label_text(g_app.media_popup_title_lbl, ttl);
+    set_label_text(g_app.media_popup_artist_lbl, art);
+
+    Boolean sens = mp->available ? True : False;
+    if (g_app.media_popup_prev_btn) XtSetSensitive(g_app.media_popup_prev_btn, sens);
+    if (g_app.media_popup_play_btn) {
+        XtSetSensitive(g_app.media_popup_play_btn, sens);
+        set_label_text(g_app.media_popup_play_btn,
+                       (mp->available && strcasecmp(mp->playback_status, "Playing") == 0)
+                           ? "Pause"
+                           : "Play / Pause");
+    }
+    if (g_app.media_popup_stop_btn) XtSetSensitive(g_app.media_popup_stop_btn, sens);
+    if (g_app.media_popup_next_btn) XtSetSensitive(g_app.media_popup_next_btn, sens);
+}
+
+static void show_media_popup(void) {
+    ensure_media_popup();
+    if (!g_app.media_popup_shell) return;
+    ck_status_hw_poll(&g_app.model);
+    refresh_media_popup_ui();
+
+    int sw = DisplayWidth(g_app.dpy, g_app.screen_num);
+    int sh = DisplayHeight(g_app.dpy, g_app.screen_num);
+    XtPopup(g_app.media_popup_shell, XtGrabNone);
+    Dimension pw = 0, ph = 0;
+    XtVaGetValues(g_app.media_popup_shell, XmNwidth, &pw, XmNheight, &ph, NULL);
+    int bw = (pw > 40) ? (int)pw : 364;
+    int bh = (ph > 24) ? (int)ph : 148;
+    int px = (sw - bw) / 2;
+    int py = sh - bh - 96;
+    if (g_app.toplevel && XtIsRealized(g_app.toplevel) && g_app.gauge_mode) {
+        Window child_ret = None;
+        int rx = 0, ry = 0;
+        if (XTranslateCoordinates(g_app.dpy, XtWindow(g_app.toplevel),
+                                  DefaultRootWindow(g_app.dpy), 0, 0, &rx, &ry, &child_ret)) {
+            px = rx - bw / 2 + 36;
+            py = ry - bh - 12;
+        }
+    }
+    if (px + bw > sw - 8) px = sw - bw - 8;
+    if (px < 8) px = 8;
+    if (py < 8) py = 8;
+    XtMoveWidget(g_app.media_popup_shell, (Position)px, (Position)py);
+    if (XtIsRealized(g_app.media_popup_shell)) {
+        XRaiseWindow(g_app.dpy, XtWindow(g_app.media_popup_shell));
+    }
+    g_app.media_popup_open = true;
+    publish_status_state();
+}
+
+static void toggle_media_popup_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    if (g_app.media_popup_open) hide_media_popup();
+    else show_media_popup();
 }
 
 static void on_dbus_state_changed(void *userdata) {
@@ -1782,15 +2064,41 @@ static const char *tab_name_slug(CkStatusTab t) {
     }
 }
 
+static void refresh_notif_action_buttons(void) {
+    const CkStatusModel *m = &g_app.model;
+    g_app.notif_action_id = 0;
+    for (int i = 0; i < CK_STATUS_MAX_NOTIF_ACTIONS; ++i) {
+        g_app.notif_action_keys[i][0] = '\0';
+        if (g_app.notif_action_btns[i]) XtUnmanageChild(g_app.notif_action_btns[i]);
+    }
+    if (m->notif_count <= 0) return;
+    int idx = g_app.selected_notif_idx;
+    if (idx < 0 || idx >= m->notif_count) idx = 0;
+    const CkNotification *n = &m->notifs[idx];
+    g_app.notif_action_id = n->id;
+    int vis = 0;
+    for (int i = 0; i < n->action_count && i < CK_STATUS_MAX_NOTIF_ACTIONS; ++i) {
+        const char *akey = n->action_keys[i];
+        const char *albl = n->action_labels[i];
+        if (!akey || !akey[0]) continue;
+        snprintf(g_app.notif_action_keys[vis], sizeof(g_app.notif_action_keys[0]), "%s", akey);
+        if (g_app.notif_action_btns[vis]) {
+            set_label_text(g_app.notif_action_btns[vis], (albl && albl[0]) ? albl : akey);
+            XtManageChild(g_app.notif_action_btns[vis]);
+        }
+        vis++;
+    }
+}
+
 static void publish_status_state(void) {
-    if (g_app.gauge_mode || !g_app.dpy || !g_app.toplevel || !XtIsRealized(g_app.toplevel)) return;
+    if (!g_app.dpy || !g_app.toplevel || !XtIsRealized(g_app.toplevel)) return;
     Window win = XtWindow(g_app.toplevel);
     if (!win) return;
     if (!g_app.atom_state) g_app.atom_state = XInternAtom(g_app.dpy, "_CK_STATUS_STATE", False);
     if (!g_app.atom_utf8) g_app.atom_utf8 = XInternAtom(g_app.dpy, "UTF8_STRING", False);
 
     const CkStatusModel *m = &g_app.model;
-    char json[12288];
+    char json[16384];
     char ssid_e[128], mp_t[256], mp_a[256], mp_st[64], sec_id[192], bt_lbl[192];
     char pprof_e[64], lid_e[64];
     json_esc(m->net.ssid, ssid_e, sizeof(ssid_e));
@@ -1810,6 +2118,7 @@ static void publish_status_state(void) {
         "\"wifi_dlg_open\":%s,\"secret_dlg_open\":%s,\"secret_conn\":\"%s\","
         "\"bt_powered\":%s,\"bt_discovering\":%s,\"bt_dlg_open\":%s,\"bt_dlg_device\":\"%s\",\"bt_dlg_passkey\":%u,"
         "\"mpris_available\":%s,\"mpris_status\":\"%s\",\"mpris_title\":\"%s\",\"mpris_artist\":\"%s\","
+        "\"media_popup_open\":%s,\"toast_notif_id\":%u,"
         "\"aps\":[",
         tab_name_slug(g_app.current_tab),
         pprof_e,
@@ -1827,7 +2136,9 @@ static void publish_status_state(void) {
         bt_lbl,
         (unsigned int)g_app.active_bt_req.passkey,
         m->mpris.available ? "true" : "false",
-        mp_st, mp_t, mp_a
+        mp_st, mp_t, mp_a,
+        g_app.media_popup_open ? "true" : "false",
+        (unsigned int)g_app.toast_notif_id
     );
 
     for (int i = 0; i < m->net.ap_count && off + 220 < sizeof(json); ++i) {
@@ -1865,6 +2176,26 @@ static void publish_status_state(void) {
             m->bt.devices[i].connected ? "true" : "false"
         );
     }
+    off += (size_t)snprintf(json + off, sizeof(json) - off, "],\"notifs\":[");
+    for (int i = 0; i < m->notif_count && i < 8 && off + 512 < sizeof(json); ++i) {
+        const CkNotification *n = &m->notifs[i];
+        char ns[160];
+        json_esc(n->summary, ns, sizeof(ns));
+        off += (size_t)snprintf(
+            json + off, sizeof(json) - off,
+            "%s{\"id\":%u,\"summary\":\"%s\",\"resident\":%s,\"actions\":[",
+            i > 0 ? "," : "", (unsigned int)n->id, ns, n->resident ? "true" : "false"
+        );
+        for (int ai = 0; ai < n->action_count && ai < CK_STATUS_MAX_NOTIF_ACTIONS && off + 160 < sizeof(json); ++ai) {
+            char ak[80], al[80];
+            json_esc(n->action_keys[ai], ak, sizeof(ak));
+            json_esc(n->action_labels[ai], al, sizeof(al));
+            off += (size_t)snprintf(json + off, sizeof(json) - off,
+                                    "%s{\"key\":\"%s\",\"label\":\"%s\"}",
+                                    ai > 0 ? "," : "", ak, al);
+        }
+        off += (size_t)snprintf(json + off, sizeof(json) - off, "]}");
+    }
     snprintf(json + off, sizeof(json) - off, "]}");
 
     XChangeProperty(g_app.dpy, win, g_app.atom_state, g_app.atom_utf8, 8, PropModeReplace,
@@ -1873,10 +2204,12 @@ static void publish_status_state(void) {
 }
 
 static void refresh_all_ui(void) {
+    refresh_media_popup_ui();
     if (g_app.gauge_mode) {
         if (g_app.gauge_canvas && XtIsRealized(g_app.gauge_canvas)) {
             draw_gauge_cb(g_app.gauge_canvas, NULL, NULL);
         }
+        publish_status_state();
         return;
     }
 
@@ -1959,11 +2292,17 @@ static void refresh_all_ui(void) {
     } else {
         for (int i = 0; i < m->notif_count; ++i) {
             const CkNotification *n = &m->notifs[i];
-            snprintf(nlines[i], sizeof(nlines[i]), "%s[%s] %s: %s -- %s",
-                     n->unread ? "* " : "  ", n->time_str, n->app_name, n->summary, n->body);
+            char act_tag[48] = "";
+            if (n->action_count > 0) {
+                snprintf(act_tag, sizeof(act_tag), " [%d action%s]",
+                         n->action_count, n->action_count == 1 ? "" : "s");
+            }
+            snprintf(nlines[i], sizeof(nlines[i]), "%s[%s] %s: %s -- %s%s",
+                     n->unread ? "* " : "  ", n->time_str, n->app_name, n->summary, n->body, act_tag);
         }
-        populate_xm_list_keep_sel(g_app.notif_list, nlines, m->notif_count, -1);
+        populate_xm_list_keep_sel(g_app.notif_list, nlines, m->notif_count, g_app.selected_notif_idx);
     }
+    refresh_notif_action_buttons();
     rebuild_sni_strip();
 
     /* Power tab */
@@ -2313,12 +2652,47 @@ static void clear_notifs_cb(Widget w, XtPointer client_data, XtPointer call_data
 
 static void send_test_notif_cb(Widget w, XtPointer client_data, XtPointer call_data) {
     (void)w; (void)client_data; (void)call_data;
-    ck_status_model_add_notification(
+    uint32_t nid = ck_status_model_add_notification(
         &g_app.model, 0, "System Status", "Workstation Status Check",
-        "Desktop notifications and central Switch lamp are active.", 1, 4000
+        "Desktop notifications and central Switch lamp are active.", 1, 5000
     );
-    on_dbus_toast(&g_app.model.notifs[0], NULL);
+    CkNotification *n = ck_status_model_find_notification(&g_app.model, nid);
+    if (n) {
+        n->action_count = 2;
+        snprintf(n->action_keys[0], sizeof(n->action_keys[0]), "ack");
+        snprintf(n->action_labels[0], sizeof(n->action_labels[0]), "Acknowledge");
+        snprintf(n->action_keys[1], sizeof(n->action_keys[1]), "open");
+        snprintf(n->action_labels[1], sizeof(n->action_labels[1]), "Open Console");
+        on_dbus_toast(n, NULL);
+    }
     refresh_all_ui();
+}
+
+static void notif_select_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data;
+    XmListCallbackStruct *cbs = (XmListCallbackStruct *)call_data;
+    if (cbs && cbs->item_position >= 1) {
+        g_app.selected_notif_idx = cbs->item_position - 1;
+        refresh_notif_action_buttons();
+    }
+}
+
+static void notif_action_btn_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)call_data;
+    int idx = (int)(intptr_t)client_data;
+    if (idx < 0 || idx >= CK_STATUS_MAX_NOTIF_ACTIONS) return;
+    uint32_t nid = g_app.notif_action_id;
+    char key[64];
+    snprintf(key, sizeof(key), "%s", g_app.notif_action_keys[idx]);
+    if (nid > 0 && key[0]) {
+        if (g_app.toast_notif_id == nid) {
+            if (g_app.toast_timer) { XtRemoveTimeOut(g_app.toast_timer); g_app.toast_timer = 0; }
+            g_app.toast_notif_id = 0;
+            if (g_app.toast_shell) XtPopdown(g_app.toast_shell);
+        }
+        ck_status_dbus_invoke_action(&g_app.model, nid, key);
+        refresh_all_ui();
+    }
 }
 
 static void spawn_cmd_cb(Widget w, XtPointer client_data, XtPointer call_data) {
@@ -3076,6 +3450,30 @@ static void handle_status_ipc(const char *cmd) {
         usleep(50000);
         ck_status_hw_poll(&g_app.model);
         refresh_all_ui();
+    } else if (strcmp(cmd, "toggle-media-popup") == 0) {
+        toggle_media_popup_cb(NULL, NULL, NULL);
+    } else if (strcmp(cmd, "show-media-popup") == 0) {
+        show_media_popup();
+    } else if (strcmp(cmd, "hide-media-popup") == 0) {
+        hide_media_popup();
+    } else if (strncmp(cmd, "invoke-notif-action:", 20) == 0) {
+        char buf[192];
+        snprintf(buf, sizeof(buf), "%.191s", cmd + 20);
+        char *colon = strchr(buf, ':');
+        if (colon && colon[1]) {
+            *colon = '\0';
+            uint32_t nid = (uint32_t)strtoul(buf, NULL, 10);
+            const char *akey = colon + 1;
+            if (nid > 0 && akey[0]) {
+                if (g_app.toast_notif_id == nid) {
+                    if (g_app.toast_timer) { XtRemoveTimeOut(g_app.toast_timer); g_app.toast_timer = 0; }
+                    g_app.toast_notif_id = 0;
+                    if (g_app.toast_shell) XtPopdown(g_app.toast_shell);
+                }
+                ck_status_dbus_invoke_action(&g_app.model, nid, akey);
+                refresh_all_ui();
+            }
+        }
     } else if (strncmp(cmd, "set-power-profile:", 18) == 0) {
         ck_status_power_set_profile(&g_app.model, cmd + 18);
         ck_status_hw_poll(&g_app.model);
@@ -3197,6 +3595,10 @@ static void unpin_self_cb(Widget w, XtPointer client_data, XtPointer call_data) 
 static void gauge_button_eh(Widget w, XtPointer client_data, XEvent *ev, Boolean *cont) {
     (void)client_data; (void)cont;
     if (!ev || ev->type != ButtonPress) return;
+    if (ev->xbutton.button == Button2) {
+        toggle_media_popup_cb(NULL, NULL, NULL);
+        return;
+    }
     if (ev->xbutton.button == Button3) {
         if (g_app.gauge_popup) {
             XmMenuPosition(g_app.gauge_popup, &ev->xbutton);
@@ -3232,6 +3634,12 @@ static void build_gauge_ui(void) {
     XtAddEventHandler(g_app.gauge_canvas, ButtonPressMask, False, gauge_button_eh, NULL);
 
     g_app.gauge_popup = XmCreatePopupMenu(g_app.gauge_canvas, "gaugePopup", NULL, 0);
+    XmString xmp = XmStringCreateLocalized("Media Transport Popup");
+    Widget bmp = XtVaCreateManagedWidget("gpMediaPopup", xmPushButtonGadgetClass, g_app.gauge_popup,
+                                         XmNlabelString, xmp, NULL);
+    XmStringFree(xmp);
+    XtAddCallback(bmp, XmNactivateCallback, toggle_media_popup_cb, NULL);
+    XtVaCreateManagedWidget("gpMediaSep", xmSeparatorGadgetClass, g_app.gauge_popup, NULL);
     struct { const char *lbl; const char *cmd; } items[] = {
         {"Open System Status", "ck-status --tab overview"},
         {"Notifications & Tray", "ck-status --tab notifications"},
@@ -3288,6 +3696,8 @@ static void build_console_ui(void) {
 
     Widget panel_pd = XmCreatePulldownMenu(mbar, "panelPD", NULL, 0);
     XtVaCreateManagedWidget("Panel", xmCascadeButtonWidgetClass, mbar, XmNsubMenuId, panel_pd, NULL);
+    add_menu_item(panel_pd, "Media Transport Popup", toggle_media_popup_cb, NULL);
+    XtVaCreateManagedWidget("panelMediaSep", xmSeparatorGadgetClass, panel_pd, NULL);
     add_menu_item(panel_pd, "Clear Unread Switch Lamp", mark_read_cb, NULL);
     add_menu_item(panel_pd, "Audio Mixer (ck-mixer)", spawn_cmd_cb, (XtPointer)"ck-mixer");
     add_menu_item(panel_pd, "Microphone & Input Level (ck-mixer)", spawn_cmd_cb, (XtPointer)"ck-mixer --tab inputs");
@@ -3514,8 +3924,18 @@ static void build_console_ui(void) {
     XtAddCallback(g_app.notif_dnd_toggle, XmNvalueChangedCallback, toggle_dnd_cb, NULL);
     make_push_btn(nbtn_rc, "bMr", "Mark All Read", mark_read_cb, NULL);
     make_push_btn(nbtn_rc, "bCl", "Clear History", clear_notifs_cb, NULL);
+    for (int i = 0; i < CK_STATUS_MAX_NOTIF_ACTIONS; ++i) {
+        char aname[32];
+        snprintf(aname, sizeof(aname), "nAct%d", i);
+        g_app.notif_action_btns[i] = XtVaCreateWidget(
+            aname, xmPushButtonWidgetClass, nbtn_rc, NULL);
+        XtAddCallback(g_app.notif_action_btns[i], XmNactivateCallback,
+                      notif_action_btn_cb, (XtPointer)(intptr_t)i);
+    }
 
     g_app.notif_list = XmCreateScrolledList(p1, "notifList", NULL, 0);
+    XtAddCallback(g_app.notif_list, XmNbrowseSelectionCallback, notif_select_cb, NULL);
+    XtAddCallback(g_app.notif_list, XmNsingleSelectionCallback, notif_select_cb, NULL);
     XtVaSetValues(XtParent(g_app.notif_list),
                   XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_app.notif_count_lbl, XmNtopOffset, 4,
                   XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, nbtn_rc, XmNbottomOffset, 6,
@@ -3816,10 +4236,13 @@ int main(int argc, char **argv) {
     signal(SIGCHLD, SIG_IGN);
 
     bool check_layout_only = false;
+    bool start_media_popup = false;
     const char *req_tab_str = "overview";
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--gauge") == 0 || strcmp(argv[i], "--panel") == 0) {
             g_app.gauge_mode = true;
+        } else if (strcmp(argv[i], "--media-popup") == 0) {
+            start_media_popup = true;
         } else if (strcmp(argv[i], "--daemon") == 0) {
             g_app.daemon_hidden = true;
         } else if (strcmp(argv[i], "--standalone") == 0) {
@@ -3897,9 +4320,7 @@ int main(int argc, char **argv) {
 
     XtRealizeWidget(g_app.toplevel);
     refresh_theme_colors(g_app.toplevel);
-    if (!g_app.gauge_mode) {
-        XtAddEventHandler(g_app.toplevel, PropertyChangeMask, False, status_prop_eh, NULL);
-    }
+    XtAddEventHandler(g_app.toplevel, PropertyChangeMask, False, status_prop_eh, NULL);
 
     XClassHint ch = {
         .res_name = (char *)app_name,
@@ -3971,6 +4392,9 @@ int main(int argc, char **argv) {
                (unsigned)num_children, (unsigned)p0_w, (unsigned)p0_h, prev_bottom);
         ck_status_dbus_shutdown(&g_app.model);
         return 0;
+    }
+    if (start_media_popup) {
+        show_media_popup();
     }
     XtAppAddTimeOut(g_app.app_ctx, 3000UL, periodic_timer_cb, NULL);
 

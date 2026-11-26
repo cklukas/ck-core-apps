@@ -2184,6 +2184,35 @@ uint32_t ck_status_model_add_notification(
     return id;
 }
 
+CkNotification *ck_status_model_find_notification(CkStatusModel *model, uint32_t id) {
+    if (!model || id == 0) return NULL;
+    for (int i = 0; i < model->notif_count; ++i) {
+        if (model->notifs[i].id == id) {
+            return &model->notifs[i];
+        }
+    }
+    return NULL;
+}
+
+bool ck_status_model_remove_notification(CkStatusModel *model, uint32_t id) {
+    if (!model || id == 0) return false;
+    for (int i = 0; i < model->notif_count; ++i) {
+        if (model->notifs[i].id == id) {
+            if (model->notifs[i].unread && model->unread_count > 0) {
+                model->unread_count--;
+            }
+            if (i + 1 < model->notif_count) {
+                memmove(&model->notifs[i], &model->notifs[i + 1],
+                        (size_t)(model->notif_count - i - 1) * sizeof(CkNotification));
+            }
+            model->notif_count--;
+            ck_status_sync_unread_file(model);
+            return true;
+        }
+    }
+    return false;
+}
+
 void ck_status_model_mark_all_read(CkStatusModel *model) {
     if (!model) return;
     for (int i = 0; i < model->notif_count; ++i) {

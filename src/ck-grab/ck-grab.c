@@ -30,9 +30,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -44,6 +46,7 @@
 #include "../shared/gridlayout/gridlayout.h"
 #include "../shared/session_utils.h"
 #include "ck-grab-camera.pm"
+#include "ck-grab-record.h"
 #include "ck-grab-wayland.h"
 
 typedef enum {
@@ -78,6 +81,9 @@ typedef struct {
     Widget format_item_png;
     Widget format_item_xpm;
     Widget create_button;
+    Widget record_button;
+    Widget record_menu_item;
+    Widget record_save_dialog;
     Widget copy_clip_button;
     Widget close_button;
     Widget status_label;
@@ -101,6 +107,10 @@ typedef struct {
     int crop_x, crop_y, crop_w, crop_h;
     int region_canceled;
     XtIntervalId title_timer_id;
+    pid_t record_pid;
+    time_t record_start_time;
+    XtIntervalId record_timer_id;
+    char record_out_path[PATH_MAX];
 } GrabApp;
 
 static GrabApp G = {0};
@@ -1813,6 +1823,263 @@ static void on_copy_to_clipboard(Widget w, XtPointer client, XtPointer call)
     G.title_timer_id = XtAppAddTimeOut(G.app, 2500, restore_grab_title_cb, NULL);
 }
 
+static int capture_single_video_frame(void *userdata,
+                                      XImage **out_image,
+                                      int *out_x,
+                                      int *out_y,
+                                      int *out_w,
+                                      int *out_h)
+{
+    (void)userdata;
+    if (!out_image || !out_x || !out_y || !out_w || !out_h || !G.toplevel) return 0;
+    Display *dpy = XtDisplay(G.toplevel);
+    if (!dpy) return 0;
+
+    *out_image = NULL;
+    *out_x = 0;
+    *out_y = 0;
+    int w = 0, h = 0;
+    int wl_target = (G.target == TARGET_WINDOW) ? 1 : 0;
+
+    if (!ck_grab_capture_wayland(dpy, wl_target, G.include_frame, G.include_cursor, out_image, &w, &h)) {
+        Window target = None;
+        if (G.target == TARGET_FULL_SCREEN || G.target == TARGET_REGION) {
+            target = DefaultRootWindow(dpy);
+        } else {
+            Window active = get_active_window(dpy);
+            if (active == None || active == PointerRoot) return 0;
+            target = resolve_capture_window(dpy, active, G.include_frame);
+        }
+        if (!capture_window_image(dpy, target, out_image, &w, &h) || !*out_image) {
+            return 0;
+        }
+        overlay_cursor_on_image(dpy, *out_image, target);
+    }
+
+    *out_w = w;
+    *out_h = h;
+    return (*out_image != NULL && w >= 2 && h >= 2) ? 1 : 0;
+}
+
+static int resolve_interactive_record_region(int *out_x, int *out_y, int *out_w, int *out_h)
+{
+    Display *dpy = XtDisplay(G.toplevel);
+    if (!dpy) return 0;
+    XImage *frozen = NULL;
+    int fw = 0, fh = 0;
+    if (!ck_grab_capture_wayland(dpy, 0, 1, 0, &frozen, &fw, &fh)) {
+        if (!capture_window_image(dpy, DefaultRootWindow(dpy), &frozen, &fw, &fh) || !frozen) {
+            return 0;
+        }
+    }
+    int rx = 0, ry = 0, rw = 0, rh = 0;
+    int ref_w = frozen->width, ref_h = frozen->height;
+    int sel_rc = ck_grab_select_region_wayland(dpy, frozen, &rx, &ry, &rw, &rh, &ref_w, &ref_h);
+    if (sel_rc == 0) {
+        ref_w = DisplayWidth(dpy, DefaultScreen(dpy));
+        ref_h = DisplayHeight(dpy, DefaultScreen(dpy));
+        if (!select_region_x11(dpy, frozen, &rx, &ry, &rw, &rh)) {
+            G.region_canceled = 1;
+            XDestroyImage(frozen);
+            return 0;
+        }
+    } else if (sel_rc < 0) {
+        G.region_canceled = 1;
+        XDestroyImage(frozen);
+        return 0;
+    }
+
+    double sx = ref_w > 0 ? (double)frozen->width / (double)ref_w : 1.0;
+    double sy = ref_h > 0 ? (double)frozen->height / (double)ref_h : 1.0;
+    *out_x = (int)(rx * sx);
+    *out_y = (int)(ry * sy);
+    *out_w = (int)(rw * sx);
+    *out_h = (int)(rh * sy);
+    XDestroyImage(frozen);
+    return (*out_w >= 2 && *out_h >= 2) ? 1 : 0;
+}
+
+static void update_record_ui_state(int recording)
+{
+    const char *btn_lbl = recording ? "Stop Recording (00:00)" : "Record Video...";
+    XmString xs = make_string(btn_lbl);
+    if (G.record_button) XtVaSetValues(G.record_button, XmNlabelString, xs, NULL);
+    if (G.record_menu_item) XtVaSetValues(G.record_menu_item, XmNlabelString, xs, NULL);
+    XmStringFree(xs);
+    if (G.create_button) XtSetSensitive(G.create_button, recording ? False : True);
+    if (G.copy_clip_button) XtSetSensitive(G.copy_clip_button, recording ? False : True);
+}
+
+static void stop_gui_recording(void)
+{
+    if (G.record_timer_id) {
+        XtRemoveTimeOut(G.record_timer_id);
+        G.record_timer_id = 0;
+    }
+    if (G.record_pid > 1) {
+        kill(G.record_pid, SIGINT);
+        int st = 0;
+        for (int i = 0; i < 80; ++i) {
+            pid_t r = waitpid(G.record_pid, &st, WNOHANG);
+            if (r == G.record_pid || r < 0) break;
+            usleep(50000);
+        }
+        G.record_pid = 0;
+    }
+    update_record_ui_state(0);
+    if (G.title_timer_id) {
+        XtRemoveTimeOut(G.title_timer_id);
+        G.title_timer_id = 0;
+    }
+    XtVaSetValues(G.toplevel, XmNtitle, "Grab - Video Saved", NULL);
+    G.title_timer_id = XtAppAddTimeOut(G.app, 2500, restore_grab_title_cb, NULL);
+}
+
+static void record_watch_timer_cb(XtPointer client_data, XtIntervalId *id)
+{
+    (void)client_data;
+    (void)id;
+    G.record_timer_id = 0;
+    if (G.record_pid <= 1) {
+        update_record_ui_state(0);
+        return;
+    }
+    int st = 0;
+    pid_t r = waitpid(G.record_pid, &st, WNOHANG);
+    if (r == G.record_pid || (r < 0 && errno == ECHILD)) {
+        G.record_pid = 0;
+        update_record_ui_state(0);
+        XtVaSetValues(G.toplevel, XmNtitle, "Grab - Video Saved", NULL);
+        G.title_timer_id = XtAppAddTimeOut(G.app, 2500, restore_grab_title_cb, NULL);
+        return;
+    }
+    int secs = (int)(time(NULL) - G.record_start_time);
+    if (secs < 0) secs = 0;
+    char lbl[64];
+    snprintf(lbl, sizeof(lbl), "Stop (%02d:%02d)", secs / 60, secs % 60);
+    XmString xs = make_string(lbl);
+    if (G.record_button) XtVaSetValues(G.record_button, XmNlabelString, xs, NULL);
+    XmStringFree(xs);
+    G.record_timer_id = XtAppAddTimeOut(G.app, 500, record_watch_timer_cb, NULL);
+}
+
+static void start_gui_recording_to_path(const char *path)
+{
+    if (!path || !path[0]) return;
+    int rx = 0, ry = 0, rw = 0, rh = 0;
+    int use_crop = 0;
+    if (G.target == TARGET_REGION) {
+        if (!resolve_interactive_record_region(&rx, &ry, &rw, &rh)) return;
+        use_crop = 1;
+    }
+    snprintf(G.record_out_path, sizeof(G.record_out_path), "%s", path);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        show_error_dialog("Recording Error", "Failed to start background screen recorder.");
+        return;
+    }
+    if (pid == 0) {
+        const char *exe = G.exec_path[0] ? G.exec_path : "ck-grab";
+        char crop_arg[64];
+        char delay_arg[16];
+        snprintf(delay_arg, sizeof(delay_arg), "%d", G.delay_seconds);
+        const char *argv_rec[18];
+        int ac = 0;
+        argv_rec[ac++] = exe;
+        argv_rec[ac++] = "--record";
+        argv_rec[ac++] = G.record_out_path;
+        argv_rec[ac++] = "--delay";
+        argv_rec[ac++] = delay_arg;
+        argv_rec[ac++] = G.include_cursor ? "--include-cursor" : "--no-cursor";
+        argv_rec[ac++] = G.include_frame ? "--include-frame" : "--no-frame";
+        if (use_crop) {
+            snprintf(crop_arg, sizeof(crop_arg), "%d,%d,%dx%d", rx, ry, rw, rh);
+            argv_rec[ac++] = "--full-screen";
+            argv_rec[ac++] = "--crop";
+            argv_rec[ac++] = crop_arg;
+        } else if (G.target == TARGET_WINDOW) {
+            argv_rec[ac++] = "--window";
+        } else {
+            argv_rec[ac++] = "--full-screen";
+        }
+        argv_rec[ac] = NULL;
+        execvp(exe, (char *const *)argv_rec);
+        _exit(127);
+    }
+
+    G.record_pid = pid;
+    G.record_start_time = time(NULL);
+    update_record_ui_state(1);
+    XtVaSetValues(G.toplevel, XmNtitle, "Grab - Recording...", NULL);
+    G.record_timer_id = XtAppAddTimeOut(G.app, 500, record_watch_timer_cb, NULL);
+}
+
+static void on_record_save_ok(Widget w, XtPointer client, XtPointer call)
+{
+    (void)client;
+    XmFileSelectionBoxCallbackStruct *cbs = (XmFileSelectionBoxCallbackStruct *)call;
+    char *chosen = NULL;
+    if (cbs && cbs->value && XmStringGetLtoR(cbs->value, XmFONTLIST_DEFAULT_TAG, &chosen) && chosen) {
+        char final_path[PATH_MAX];
+        const char *ext = strrchr(chosen, '.');
+        if (!ext || (strcasecmp(ext, ".mp4") != 0 && strcasecmp(ext, ".webm") != 0)) {
+            snprintf(final_path, sizeof(final_path), "%s.mp4", chosen);
+        } else {
+            snprintf(final_path, sizeof(final_path), "%s", chosen);
+        }
+        XtFree(chosen);
+        XtUnmanageChild(w);
+        start_gui_recording_to_path(final_path);
+        return;
+    }
+    if (chosen) XtFree(chosen);
+    XtUnmanageChild(w);
+}
+
+static void on_record_save_cancel(Widget w, XtPointer client, XtPointer call)
+{
+    (void)client;
+    (void)call;
+    XtUnmanageChild(w);
+}
+
+static void on_record_video(Widget w, XtPointer client, XtPointer call)
+{
+    (void)w;
+    (void)client;
+    (void)call;
+    if (G.record_pid > 1) {
+        stop_gui_recording();
+        return;
+    }
+    if (!ck_grab_record_is_supported()) {
+        show_error_dialog("Recording Unavailable",
+                          "MP4/WebM screen recording support (libavcodec/libavformat) was not enabled in this build.");
+        return;
+    }
+    if (!G.record_save_dialog) {
+        G.record_save_dialog = XmCreateFileSelectionDialog(G.toplevel, "recordSaveDialog", NULL, 0);
+        Widget helpb = XmFileSelectionBoxGetChild(G.record_save_dialog, XmDIALOG_HELP_BUTTON);
+        if (helpb) XtUnmanageChild(helpb);
+        XtVaSetValues(XtParent(G.record_save_dialog), XmNtitle, "Record Desktop Video (.mp4 / .webm)", NULL);
+        XtAddCallback(G.record_save_dialog, XmNokCallback, on_record_save_ok, NULL);
+        XtAddCallback(G.record_save_dialog, XmNcancelCallback, on_record_save_cancel, NULL);
+    }
+    char def_file[PATH_MAX];
+    const char *dir = (G.last_dir && G.last_dir[0]) ? G.last_dir : ".";
+    snprintf(def_file, sizeof(def_file), "%s/screencast.mp4", dir);
+    XmString xs_dir = make_string(dir);
+    XmString xs_spec = make_string(def_file);
+    XtVaSetValues(G.record_save_dialog,
+                  XmNdirectory, xs_dir,
+                  XmNdirSpec, xs_spec,
+                  NULL);
+    XmStringFree(xs_dir);
+    XmStringFree(xs_spec);
+    XtManageChild(G.record_save_dialog);
+}
+
 static void on_target_select(Widget w, XtPointer client, XtPointer call)
 {
     (void)call;
@@ -1840,6 +2107,9 @@ static void wm_delete_cb(Widget w, XtPointer client, XtPointer call)
 {
     (void)w;
     (void)call;
+    if (G.record_pid > 1) {
+        stop_gui_recording();
+    }
     XtAppContext app = (XtAppContext)client;
     XtAppSetExitFlag(app);
 }
@@ -1850,6 +2120,15 @@ static void create_menu(Widget parent)
 
     Widget file_pd = XmCreatePulldownMenu(menubar, "filePD", NULL, 0);
     XtVaCreateManagedWidget("File", xmCascadeButtonWidgetClass, menubar, XmNsubMenuId, file_pd, NULL);
+
+    XmString s_rec_menu = make_string("Record Video...");
+    G.record_menu_item = XtVaCreateManagedWidget("recordVideoMenu",
+                                                 xmPushButtonWidgetClass, file_pd,
+                                                 XmNlabelString, s_rec_menu,
+                                                 NULL);
+    XmStringFree(s_rec_menu);
+    XtAddCallback(G.record_menu_item, XmNactivateCallback, on_record_video, NULL);
+    XtVaCreateManagedWidget("fileSep", xmSeparatorGadgetClass, file_pd, NULL);
 
     XmString s_acc = make_string("Alt+F4");
     Widget mi_exit = XtVaCreateManagedWidget("Exit",
@@ -2046,12 +2325,12 @@ static void build_ui(void)
     Widget create_btn = XmCreatePushButtonGadget(G.work_form, "createButton", NULL, 0);
     XtVaSetValues(create_btn,
                   XmNlabelString, s_create,
-                  XmNmarginWidth, 8,
+                  XmNmarginWidth, 6,
                   XmNmarginHeight, 6,
                   XmNleftAttachment, XmATTACH_POSITION,
                   XmNleftPosition, 1,
                   XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 36,
+                  XmNrightPosition, 27,
                   XmNtopAttachment, XmATTACH_WIDGET,
                   XmNtopWidget, separator,
                   XmNtopOffset, 10,
@@ -2063,16 +2342,37 @@ static void build_ui(void)
     XtManageChild(create_btn);
     G.create_button = create_btn;
 
+    XmString s_record = make_string("Record Video...");
+    Widget record_btn = XmCreatePushButtonGadget(G.work_form, "recordVideoButton", NULL, 0);
+    XtVaSetValues(record_btn,
+                  XmNlabelString, s_record,
+                  XmNmarginWidth, 6,
+                  XmNmarginHeight, 6,
+                  XmNleftAttachment, XmATTACH_POSITION,
+                  XmNleftPosition, 28,
+                  XmNrightAttachment, XmATTACH_POSITION,
+                  XmNrightPosition, 54,
+                  XmNtopAttachment, XmATTACH_WIDGET,
+                  XmNtopWidget, separator,
+                  XmNtopOffset, 10,
+                  XmNbottomAttachment, XmATTACH_FORM,
+                  XmNbottomOffset, 6,
+                  NULL);
+    XmStringFree(s_record);
+    XtAddCallback(record_btn, XmNactivateCallback, on_record_video, NULL);
+    XtManageChild(record_btn);
+    G.record_button = record_btn;
+
     XmString s_copy = make_string("Copy to Clipboard");
     Widget copy_btn = XmCreatePushButtonGadget(G.work_form, "copyClipboardButton", NULL, 0);
     XtVaSetValues(copy_btn,
                   XmNlabelString, s_copy,
-                  XmNmarginWidth, 8,
+                  XmNmarginWidth, 6,
                   XmNmarginHeight, 6,
                   XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 38,
+                  XmNleftPosition, 55,
                   XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 73,
+                  XmNrightPosition, 80,
                   XmNtopAttachment, XmATTACH_WIDGET,
                   XmNtopWidget, separator,
                   XmNtopOffset, 10,
@@ -2088,10 +2388,10 @@ static void build_ui(void)
     Widget close_btn = XmCreatePushButtonGadget(G.work_form, "closeButton", NULL, 0);
     XtVaSetValues(close_btn,
                   XmNlabelString, s_close,
-                  XmNmarginWidth, 8,
+                  XmNmarginWidth, 6,
                   XmNmarginHeight, 6,
                   XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 75,
+                  XmNleftPosition, 81,
                   XmNrightAttachment, XmATTACH_POSITION,
                   XmNrightPosition, 99,
                   XmNtopAttachment, XmATTACH_WIDGET,
@@ -2122,7 +2422,7 @@ static void apply_initial_geometry_from_layout(void)
     if (result == XtGeometryYes || result == XtGeometryAlmost) {
         Dimension w = preferred.width;
         Dimension h = preferred.height;
-        if (w < 460) w = 460;
+        if (w < 580) w = 580;
         if (w > 0 && h > 0) {
             XtVaSetValues(G.toplevel, XmNwidth, w, XmNheight, h, NULL);
         }
@@ -2222,9 +2522,9 @@ static void lock_shell_on_map(Widget w, XtPointer client, XEvent *event, Boolean
                 (unsigned)desired_shell_h);
     }
 
-    if (w_width < 460) {
-        XtVaSetValues(w, XmNwidth, 460, NULL);
-        w_width = 460;
+    if (w_width < 580) {
+        XtVaSetValues(w, XmNwidth, 580, NULL);
+        w_width = 580;
     }
     if (desired_shell_h > 0 && desired_shell_h != shell_h) {
         XtVaSetValues(w, XmNheight, desired_shell_h, NULL);
@@ -2261,7 +2561,12 @@ static int parse_crop_geometry(const char *spec, int *x, int *y, int *w, int *h)
 
 static void strip_cli_capture_args(int *argc_p, char **argv,
                                    const char **cli_out_path,
+                                   const char **cli_record_path,
                                    const char **cli_paste_path,
+                                   int *cli_stop_record,
+                                   int *cli_duration,
+                                   int *cli_fps,
+                                   uint32_t *cli_pipewire_node,
                                    int *cli_clipboard,
                                    int *cli_target,
                                    int *cli_frame,
@@ -2274,6 +2579,16 @@ static void strip_cli_capture_args(int *argc_p, char **argv,
     for (int i = 1; i < argc; ++i) {
         if ((strcmp(argv[i], "--capture") == 0 || strcmp(argv[i], "-o") == 0) && i + 1 < argc) {
             *cli_out_path = argv[++i];
+        } else if (strcmp(argv[i], "--record") == 0 && i + 1 < argc) {
+            *cli_record_path = argv[++i];
+        } else if (strcmp(argv[i], "--stop-recording") == 0) {
+            *cli_stop_record = 1;
+        } else if (strcmp(argv[i], "--duration") == 0 && i + 1 < argc) {
+            *cli_duration = clamp_int(atoi(argv[++i]), 1, 3600);
+        } else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) {
+            *cli_fps = clamp_int(atoi(argv[++i]), 1, 60);
+        } else if (strcmp(argv[i], "--pipewire") == 0 && i + 1 < argc) {
+            *cli_pipewire_node = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--paste-png") == 0 && i + 1 < argc) {
             *cli_paste_path = argv[++i];
         } else if (strcmp(argv[i], "--clipboard") == 0 || strcmp(argv[i], "-c") == 0) {
@@ -2318,14 +2633,28 @@ int main(int argc, char *argv[])
 {
     int session_loaded = 0;
     const char *cli_out_path = NULL;
+    const char *cli_record_path = NULL;
     const char *cli_paste_path = NULL;
+    int cli_stop_record = 0;
+    int cli_duration = 0;
+    int cli_fps = 25;
+    uint32_t cli_pipewire_node = 0;
     int cli_clipboard = 0;
     int cli_target = -1, cli_frame = -1, cli_cursor = -1, cli_delay = -1, cli_fmt = -1;
 
     XtSetLanguageProc(NULL, NULL, NULL);
 
-    strip_cli_capture_args(&argc, argv, &cli_out_path, &cli_paste_path, &cli_clipboard,
-                           &cli_target, &cli_frame, &cli_cursor, &cli_delay, &cli_fmt);
+    strip_cli_capture_args(&argc, argv, &cli_out_path, &cli_record_path, &cli_paste_path,
+                           &cli_stop_record, &cli_duration, &cli_fps, &cli_pipewire_node,
+                           &cli_clipboard, &cli_target, &cli_frame, &cli_cursor, &cli_delay, &cli_fmt);
+
+    if (cli_stop_record) {
+        if (!ck_grab_stop_active_recording()) {
+            fprintf(stderr, "ck-grab: no active screen recording found\n");
+            return 1;
+        }
+        return 0;
+    }
 
     char *session_id = session_parse_argument(&argc, argv);
     G.session_data = session_data_create(session_id);
@@ -2364,6 +2693,41 @@ int main(int argc, char *argv[])
     if (cli_cursor >= 0) G.include_cursor = cli_cursor;
     if (cli_delay >= 0) G.delay_seconds = cli_delay;
     if (cli_fmt >= 0) G.format = (GrabFormat)cli_fmt;
+
+    if (cli_record_path && cli_record_path[0]) {
+        int rx = G.crop_x, ry = G.crop_y, rw = G.crop_w, rh = G.crop_h;
+        int crop_on = G.has_explicit_crop;
+        if (G.target == TARGET_REGION && !crop_on && cli_pipewire_node == 0) {
+            if (!resolve_interactive_record_region(&rx, &ry, &rw, &rh)) {
+                session_data_free(G.session_data);
+                free(G.last_dir);
+                return G.region_canceled ? 2 : 1;
+            }
+            crop_on = 1;
+        }
+        if (G.delay_seconds > 0) {
+            sleep((unsigned int)G.delay_seconds);
+        }
+        CkGrabRecordOptions ropts;
+        memset(&ropts, 0, sizeof(ropts));
+        ropts.out_path = cli_record_path;
+        ropts.fps = cli_fps;
+        ropts.duration_sec = cli_duration;
+        ropts.pipewire_node = cli_pipewire_node;
+        ropts.crop_enabled = crop_on;
+        ropts.crop_x = rx;
+        ropts.crop_y = ry;
+        ropts.crop_w = rw;
+        ropts.crop_h = rh;
+        int rok = ck_grab_run_recording(&ropts, capture_single_video_frame, NULL);
+        session_data_free(G.session_data);
+        free(G.last_dir);
+        if (!rok) {
+            fprintf(stderr, "ck-grab: failed to record video to %s\n", cli_record_path);
+            return 1;
+        }
+        return 0;
+    }
 
     if ((cli_out_path && cli_out_path[0]) || cli_clipboard) {
         if (cli_out_path && cli_out_path[0] && cli_fmt < 0) {

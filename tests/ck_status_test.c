@@ -196,8 +196,11 @@ int main(void) {
             DBusConnection *c = dbus_bus_get_private(DBUS_BUS_SESSION, &err);
             assert(c != NULL);
             dbus_bus_request_name(c, "org.ckcore.TestSniApp", DBUS_NAME_FLAG_REPLACE_EXISTING, &err);
+            dbus_bus_request_name(c, "org.mpris.MediaPlayer2.cktest", DBUS_NAME_FLAG_REPLACE_EXISTING, &err);
+            dbus_bus_add_match(c, "type='signal',interface='org.freedesktop.Notifications'", &err);
+            dbus_connection_flush(c);
 
-            /* 1) Send org.freedesktop.Notifications.Notify */
+            /* 1) Send org.freedesktop.Notifications.Notify with clickable actions */
             DBusMessage *m = dbus_message_new_method_call(
                 "org.freedesktop.Notifications",
                 "/org/freedesktop/Notifications",
@@ -207,6 +210,8 @@ int main(void) {
             DBusMessageIter it, acts, hints;
             dbus_message_iter_init_append(m, &it);
             const char *app = "TestSender", *icon = "", *sum = "Hello Sun/IBM", *body = "Live D-Bus toast";
+            const char *act0_k = "reply", *act0_l = "Quick Reply";
+            const char *act1_k = "archive", *act1_l = "Archive";
             dbus_uint32_t rep_id = 0;
             dbus_int32_t exp = 2500;
             dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &app);
@@ -215,12 +220,19 @@ int main(void) {
             dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &sum);
             dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &body);
             dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &acts);
+            dbus_message_iter_append_basic(&acts, DBUS_TYPE_STRING, &act0_k);
+            dbus_message_iter_append_basic(&acts, DBUS_TYPE_STRING, &act0_l);
+            dbus_message_iter_append_basic(&acts, DBUS_TYPE_STRING, &act1_k);
+            dbus_message_iter_append_basic(&acts, DBUS_TYPE_STRING, &act1_l);
             dbus_message_iter_close_container(&it, &acts);
             dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &hints);
             dbus_message_iter_close_container(&it, &hints);
             dbus_message_iter_append_basic(&it, DBUS_TYPE_INT32, &exp);
             DBusMessage *r = dbus_connection_send_with_reply_and_block(c, m, 1000, &err);
             assert(r != NULL);
+            dbus_uint32_t assigned_nid = 0;
+            assert(dbus_message_get_args(r, &err, DBUS_TYPE_UINT32, &assigned_nid, DBUS_TYPE_INVALID));
+            assert(assigned_nid > 0);
             dbus_message_unref(r);
             dbus_message_unref(m);
 
@@ -306,11 +318,106 @@ int main(void) {
             dbus_message_unref(reg);
 
             bool activated = false;
-            for (int tick = 0; tick < 60 && !activated; ++tick) {
+            bool action_invoked_ok = false;
+            bool notif_closed_ok = false;
+            bool mpris_playpause_ok = false;
+            for (int tick = 0; tick < 120 && !(activated && action_invoked_ok && notif_closed_ok && mpris_playpause_ok); ++tick) {
                 dbus_connection_read_write(c, 25);
                 DBusMessage *in;
                 while ((in = dbus_connection_pop_message(c)) != NULL) {
-                    if (dbus_message_is_method_call(in, "org.freedesktop.DBus.Properties", "GetAll")) {
+                    const char *in_path = dbus_message_get_path(in);
+                    if (dbus_message_is_signal(in, "org.freedesktop.Notifications", "ActionInvoked")) {
+                        dbus_uint32_t sid = 0;
+                        const char *skey = NULL;
+                        if (dbus_message_get_args(in, NULL,
+                                                  DBUS_TYPE_UINT32, &sid,
+                                                  DBUS_TYPE_STRING, &skey,
+                                                  DBUS_TYPE_INVALID) &&
+                            sid == assigned_nid && skey && strcmp(skey, "reply") == 0) {
+                            action_invoked_ok = true;
+                        }
+                    } else if (dbus_message_is_signal(in, "org.freedesktop.Notifications", "NotificationClosed")) {
+                        dbus_uint32_t sid = 0, sreason = 0;
+                        if (dbus_message_get_args(in, NULL,
+                                                  DBUS_TYPE_UINT32, &sid,
+                                                  DBUS_TYPE_UINT32, &sreason,
+                                                  DBUS_TYPE_INVALID) &&
+                            sid == assigned_nid && sreason == 2U) {
+                            notif_closed_ok = true;
+                        }
+                    } else if (in_path && strcmp(in_path, "/org/mpris/MediaPlayer2") == 0 &&
+                               dbus_message_is_method_call(in, "org.freedesktop.DBus.Properties", "Get")) {
+                        const char *p_iface = NULL, *p_name = NULL;
+                        dbus_message_get_args(in, NULL, DBUS_TYPE_STRING, &p_iface, DBUS_TYPE_STRING, &p_name, DBUS_TYPE_INVALID);
+                        DBusMessage *rp = dbus_message_new_method_return(in);
+                        DBusMessageIter rit, var;
+                        dbus_message_iter_init_append(rp, &rit);
+                        if (p_name && strcmp(p_name, "Metadata") == 0) {
+                            DBusMessageIter mdict, ment, mvar;
+                            dbus_message_iter_open_container(&rit, DBUS_TYPE_VARIANT, "a{sv}", &var);
+                            dbus_message_iter_open_container(&var, DBUS_TYPE_ARRAY, "{sv}", &mdict);
+                            const char *mk = "xesam:title", *mv = "Solaris Theme";
+                            dbus_message_iter_open_container(&mdict, DBUS_TYPE_DICT_ENTRY, NULL, &ment);
+                            dbus_message_iter_append_basic(&ment, DBUS_TYPE_STRING, &mk);
+                            dbus_message_iter_open_container(&ment, DBUS_TYPE_VARIANT, "s", &mvar);
+                            dbus_message_iter_append_basic(&mvar, DBUS_TYPE_STRING, &mv);
+                            dbus_message_iter_close_container(&ment, &mvar);
+                            dbus_message_iter_close_container(&mdict, &ment);
+                            dbus_message_iter_close_container(&var, &mdict);
+                            dbus_message_iter_close_container(&rit, &var);
+                        } else {
+                            const char *sval = (p_name && strcmp(p_name, "PlaybackStatus") == 0)
+                                                   ? "Playing"
+                                                   : "CK Test Player";
+                            dbus_message_iter_open_container(&rit, DBUS_TYPE_VARIANT, "s", &var);
+                            dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &sval);
+                            dbus_message_iter_close_container(&rit, &var);
+                        }
+                        dbus_connection_send(c, rp, NULL);
+                        dbus_connection_flush(c);
+                        dbus_message_unref(rp);
+                    } else if (in_path && strcmp(in_path, "/org/mpris/MediaPlayer2") == 0 &&
+                               dbus_message_is_method_call(in, "org.freedesktop.DBus.Properties", "GetAll")) {
+                        DBusMessage *rp = dbus_message_new_method_return(in);
+                        DBusMessageIter rit, dict, ent, var, mdict, ment, mvar;
+                        dbus_message_iter_init_append(rp, &rit);
+                        dbus_message_iter_open_container(&rit, DBUS_TYPE_ARRAY, "{sv}", &dict);
+
+                        const char *kp = "PlaybackStatus", *vp = "Playing";
+                        dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
+                        dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &kp);
+                        dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "s", &var);
+                        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &vp);
+                        dbus_message_iter_close_container(&ent, &var);
+                        dbus_message_iter_close_container(&dict, &ent);
+
+                        const char *km = "Metadata", *mk = "xesam:title", *mv = "Solaris Theme";
+                        dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
+                        dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &km);
+                        dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "a{sv}", &var);
+                        dbus_message_iter_open_container(&var, DBUS_TYPE_ARRAY, "{sv}", &mdict);
+                        dbus_message_iter_open_container(&mdict, DBUS_TYPE_DICT_ENTRY, NULL, &ment);
+                        dbus_message_iter_append_basic(&ment, DBUS_TYPE_STRING, &mk);
+                        dbus_message_iter_open_container(&ment, DBUS_TYPE_VARIANT, "s", &mvar);
+                        dbus_message_iter_append_basic(&mvar, DBUS_TYPE_STRING, &mv);
+                        dbus_message_iter_close_container(&ment, &mvar);
+                        dbus_message_iter_close_container(&mdict, &ment);
+                        dbus_message_iter_close_container(&var, &mdict);
+                        dbus_message_iter_close_container(&ent, &var);
+                        dbus_message_iter_close_container(&dict, &ent);
+
+                        dbus_message_iter_close_container(&rit, &dict);
+                        dbus_connection_send(c, rp, NULL);
+                        dbus_connection_flush(c);
+                        dbus_message_unref(rp);
+                    } else if (in_path && strcmp(in_path, "/org/mpris/MediaPlayer2") == 0 &&
+                               dbus_message_is_method_call(in, "org.mpris.MediaPlayer2.Player", "PlayPause")) {
+                        DBusMessage *rp = dbus_message_new_method_return(in);
+                        dbus_connection_send(c, rp, NULL);
+                        dbus_connection_flush(c);
+                        dbus_message_unref(rp);
+                        mpris_playpause_ok = true;
+                    } else if (dbus_message_is_method_call(in, "org.freedesktop.DBus.Properties", "GetAll")) {
                         DBusMessage *rp = dbus_message_new_method_return(in);
                         DBusMessageIter rit, dict, ent, var, parr, pst, pbytes;
                         dbus_message_iter_init_append(rp, &rit);
@@ -373,7 +480,7 @@ int main(void) {
             }
             dbus_connection_close(c);
             dbus_connection_unref(c);
-            _exit(activated ? 0 : 2);
+            _exit((activated && action_invoked_ok && notif_closed_ok && mpris_playpause_ok) ? 0 : 2);
         }
 
         for (int i = 0; i < 60 && model.sni_count == 0; ++i) {
@@ -381,6 +488,37 @@ int main(void) {
             usleep(20000);
         }
         assert(g_toasts >= 1);
+        assert(model.notif_count >= 1);
+        assert(model.notifs[0].action_count == 2);
+        assert(strcmp(model.notifs[0].action_keys[0], "reply") == 0);
+        assert(strcmp(model.notifs[0].action_labels[0], "Quick Reply") == 0);
+        assert(strcmp(model.notifs[0].action_keys[1], "archive") == 0);
+        assert(strcmp(model.notifs[0].action_labels[1], "Archive") == 0);
+
+        /* Invoke notification action -> emits ActionInvoked + NotificationClosed(2) and removes non-resident */
+        uint32_t target_nid = model.notifs[0].id;
+        assert(ck_status_dbus_invoke_action(&model, target_nid, "reply") == true);
+        assert(ck_status_model_find_notification(&model, target_nid) == NULL);
+
+        /* Resident notification must stay in history after action invocation */
+        uint32_t res_nid = ck_status_model_add_notification(&model, 0, "Player", "Now Playing", "Track 1", 1, 0);
+        CkNotification *rn = ck_status_model_find_notification(&model, res_nid);
+        assert(rn != NULL);
+        rn->resident = true;
+        rn->action_count = 1;
+        snprintf(rn->action_keys[0], sizeof(rn->action_keys[0]), "pause");
+        snprintf(rn->action_labels[0], sizeof(rn->action_labels[0]), "Pause");
+        assert(ck_status_dbus_invoke_action(&model, res_nid, "pause") == true);
+        assert(ck_status_model_find_notification(&model, res_nid) != NULL);
+
+        /* Poll MPRIS2 player in child and invoke PlayPause */
+        ck_status_hw_poll(&model);
+        assert(model.mpris.available == true);
+        assert(strcmp(model.mpris.identity, "CK Test Player") == 0);
+        assert(strcmp(model.mpris.playback_status, "Playing") == 0);
+        assert(strcmp(model.mpris.title, "Solaris Theme") == 0);
+        assert(ck_status_mpris_action(&model.mpris, "PlayPause") == true);
+
         assert(g_secret_prompts == 1);
         assert(strcmp(g_last_secret_req.conn_id, "CorpVPN") == 0);
         assert(g_last_secret_req.is_vpn == true);

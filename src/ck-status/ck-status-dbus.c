@@ -808,6 +808,10 @@ static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *
             const char *body = "";
             dbus_int32_t expire_ms = 5000;
             uint8_t urgency = 1;
+            bool resident = false;
+            int action_count = 0;
+            char action_keys[CK_STATUS_MAX_NOTIF_ACTIONS][64] = {{0}};
+            char action_labels[CK_STATUS_MAX_NOTIF_ACTIONS][64] = {{0}};
 
             if (dbus_message_iter_init(msg, &it)) {
                 if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING) {
@@ -832,6 +836,26 @@ static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *
                     dbus_message_iter_next(&it);
                 }
                 if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
+                    DBusMessageIter aarr;
+                    dbus_message_iter_recurse(&it, &aarr);
+                    while (dbus_message_iter_get_arg_type(&aarr) == DBUS_TYPE_STRING &&
+                           action_count < CK_STATUS_MAX_NOTIF_ACTIONS) {
+                        const char *akey = NULL;
+                        const char *albl = NULL;
+                        dbus_message_iter_get_basic(&aarr, &akey);
+                        if (!dbus_message_iter_next(&aarr) ||
+                            dbus_message_iter_get_arg_type(&aarr) != DBUS_TYPE_STRING) {
+                            break;
+                        }
+                        dbus_message_iter_get_basic(&aarr, &albl);
+                        if (akey && akey[0]) {
+                            safe_str(action_keys[action_count], sizeof(action_keys[0]), akey);
+                            safe_str(action_labels[action_count], sizeof(action_labels[0]),
+                                     (albl && albl[0]) ? albl : akey);
+                            action_count++;
+                        }
+                        dbus_message_iter_next(&aarr);
+                    }
                     dbus_message_iter_next(&it);
                 }
                 if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
@@ -849,6 +873,11 @@ static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *
                             unsigned char u = 1;
                             dbus_message_iter_get_basic(&hvar, &u);
                             urgency = u;
+                        } else if (hk && strcmp(hk, "resident") == 0 &&
+                                   dbus_message_iter_get_arg_type(&hvar) == DBUS_TYPE_BOOLEAN) {
+                            dbus_bool_t r = FALSE;
+                            dbus_message_iter_get_basic(&hvar, &r);
+                            resident = (r != FALSE);
                         }
                         dbus_message_iter_next(&hdict);
                     }
@@ -862,8 +891,17 @@ static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *
             uint32_t assigned = ck_status_model_add_notification(
                 g_model, replaces_id, app_name, summary, body, urgency, expire_ms
             );
-            if (g_on_toast && g_model && (!g_model->dnd_enabled || urgency >= 2) && g_model->notif_count > 0) {
-                g_on_toast(&g_model->notifs[0], g_userdata);
+            CkNotification *nobj = ck_status_model_find_notification(g_model, assigned);
+            if (nobj) {
+                nobj->resident = resident;
+                nobj->action_count = action_count;
+                for (int ai = 0; ai < action_count; ++ai) {
+                    safe_str(nobj->action_keys[ai], sizeof(nobj->action_keys[ai]), action_keys[ai]);
+                    safe_str(nobj->action_labels[ai], sizeof(nobj->action_labels[ai]), action_labels[ai]);
+                }
+            }
+            if (g_on_toast && g_model && (!g_model->dnd_enabled || urgency >= 2) && nobj) {
+                g_on_toast(nobj, g_userdata);
             }
             if (g_on_changed) g_on_changed(g_userdata);
 
@@ -877,6 +915,10 @@ static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *
         if (strcmp(member, "CloseNotification") == 0) {
             dbus_uint32_t nid = 0;
             dbus_message_get_args(msg, NULL, DBUS_TYPE_UINT32, &nid, DBUS_TYPE_INVALID);
+            if (g_model && nid > 0) {
+                ck_status_model_remove_notification(g_model, nid);
+                if (g_on_changed) g_on_changed(g_userdata);
+            }
             DBusMessage *rep = dbus_message_new_method_return(msg);
             dbus_connection_send(conn, rep, NULL);
             dbus_message_unref(rep);
@@ -1107,6 +1149,66 @@ void ck_status_dbus_sni_activate(const CkSniItem *item, int x, int y, int button
         }
         dbus_error_free(&err);
     }
+}
+
+bool ck_status_dbus_invoke_action(CkStatusModel *model, uint32_t id, const char *action_key) {
+    if (!model || id == 0 || !action_key || !action_key[0]) return false;
+    CkNotification *n = ck_status_model_find_notification(model, id);
+    if (!n) return false;
+
+    bool resident = n->resident;
+    char key_copy[64];
+    safe_str(key_copy, sizeof(key_copy), action_key);
+
+    if (n->unread) {
+        n->unread = false;
+        if (model->unread_count > 0) model->unread_count--;
+        ck_status_sync_unread_file(model);
+    }
+
+    bool emitted = false;
+    if (g_bus) {
+        DBusMessage *sig = dbus_message_new_signal(
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "ActionInvoked"
+        );
+        if (sig) {
+            dbus_uint32_t did = id;
+            const char *kptr = key_copy;
+            dbus_message_append_args(sig,
+                                     DBUS_TYPE_UINT32, &did,
+                                     DBUS_TYPE_STRING, &kptr,
+                                     DBUS_TYPE_INVALID);
+            dbus_connection_send(g_bus, sig, NULL);
+            dbus_message_unref(sig);
+            emitted = true;
+        }
+        if (!resident) {
+            DBusMessage *csig = dbus_message_new_signal(
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "NotificationClosed"
+            );
+            if (csig) {
+                dbus_uint32_t did = id;
+                dbus_uint32_t reason = 2; /* dismissed by user */
+                dbus_message_append_args(csig,
+                                         DBUS_TYPE_UINT32, &did,
+                                         DBUS_TYPE_UINT32, &reason,
+                                         DBUS_TYPE_INVALID);
+                dbus_connection_send(g_bus, csig, NULL);
+                dbus_message_unref(csig);
+            }
+        }
+        dbus_connection_flush(g_bus);
+    }
+
+    if (!resident) {
+        ck_status_model_remove_notification(model, id);
+    }
+    if (g_on_changed) g_on_changed(g_userdata);
+    return emitted || !g_bus;
 }
 
 void ck_status_dbus_raise_existing(const char *tab_name) {

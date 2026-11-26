@@ -159,7 +159,14 @@ else
 WL_DMABUF_TEST_TARGET :=
 endif
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET)
+GRAB_AV_CFLAGS := $(shell pkg-config --cflags libavformat libavcodec libswscale libavutil 2>/dev/null)
+GRAB_AV_LIBS := $(shell pkg-config --libs libavformat libavcodec libswscale libavutil 2>/dev/null)
+GRAB_PW_CFLAGS := $(shell pkg-config --cflags libpipewire-0.3 2>/dev/null)
+GRAB_PW_LIBS := $(shell pkg-config --libs libpipewire-0.3 2>/dev/null)
+GRAB_REC_FLAGS := $(if $(GRAB_AV_LIBS),-DCK_HAVE_AVCODEC $(GRAB_AV_CFLAGS),) $(if $(GRAB_PW_LIBS),-DCK_HAVE_PIPEWIRE $(GRAB_PW_CFLAGS),)
+GRAB_REC_LIBS := $(GRAB_AV_LIBS) $(GRAB_PW_LIBS) -lpthread
+
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET)
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -177,6 +184,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-calc-dd-test
 	$(BUILD_DIR)/ck-polkit-agent-test
 	$(BUILD_DIR)/ck-view-test
+	$(BUILD_DIR)/ck-grab-test
 	$(BUILD_DIR)/ck-pdf-test
 	$(BUILD_DIR)/ck-midi-test
 	$(BUILD_DIR)/ck-audio-test
@@ -567,8 +575,13 @@ regen-grab-icon:
 src/ck-grab/ck-grab-camera.pm: | src/ck-grab/camera.png src/ck-grab/generate_xpm.py
 	python3 src/ck-grab/generate_xpm.py src/ck-grab/camera.png src/ck-grab/ck-grab-camera.pm
 
-$(BIN_DIR)/ck-grab: src/ck-grab/ck-grab.c src/ck-grab/ck-grab-wayland.c src/ck-grab/ck-grab-wayland.h src/ck-grab/ck-grab-camera.pm $(GRAB_WL_HDRS) $(GRAB_WL_SRCS) src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/config_utils.c src/shared/config_utils.h src/shared/gridlayout/gridlayout.c src/shared/gridlayout/gridlayout.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(GRAB_WL_FLAGS) src/ck-grab/ck-grab.c src/ck-grab/ck-grab-wayland.c $(GRAB_WL_SRCS) src/shared/session_utils.c src/shared/about_dialog.c src/shared/config_utils.c src/shared/gridlayout/gridlayout.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) -lXfixes -lpng $(GRAB_WL_LIBS)
+$(BUILD_DIR)/ck-grab-test: tests/ck_grab_test.c src/ck-grab/ck-grab-record.c src/ck-grab/ck-grab-record.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(GRAB_REC_FLAGS) tests/ck_grab_test.c \
+		src/ck-grab/ck-grab-record.c -o $@ $(CDE_LDFLAGS) -lX11 $(GRAB_REC_LIBS) -lm
+
+$(BIN_DIR)/ck-grab: src/ck-grab/ck-grab.c src/ck-grab/ck-grab-wayland.c src/ck-grab/ck-grab-wayland.h src/ck-grab/ck-grab-record.c src/ck-grab/ck-grab-record.h src/ck-grab/ck-grab-camera.pm $(GRAB_WL_HDRS) $(GRAB_WL_SRCS) src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/config_utils.c src/shared/config_utils.h src/shared/gridlayout/gridlayout.c src/shared/gridlayout/gridlayout.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(GRAB_WL_FLAGS) $(GRAB_REC_FLAGS) src/ck-grab/ck-grab.c src/ck-grab/ck-grab-wayland.c src/ck-grab/ck-grab-record.c $(GRAB_WL_SRCS) src/shared/session_utils.c src/shared/about_dialog.c src/shared/config_utils.c src/shared/gridlayout/gridlayout.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) -lXfixes -lpng $(GRAB_WL_LIBS) $(GRAB_REC_LIBS)
 
 # ck-status
 $(BIN_DIR)/ck-status: src/ck-status/ck-status.c src/ck-status/ck-status-hw.c src/ck-status/ck-status-dbus.c src/ck-status/ck-status.h src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR)

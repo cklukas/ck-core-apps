@@ -1,4 +1,5 @@
 #include "ck-pdf.h"
+#include "ck-pdf-wayland.h"
 #include "../shared/about_dialog.h"
 #include "../shared/session_utils.h"
 #include "../shared/toolbar_icons.h"
@@ -83,6 +84,7 @@ typedef struct {
     cairo_surface_t *rendered_page;
     int rendered_page_index;
     double rendered_scale;
+    CkPdfWaylandSurface *wl_surf;
 
     CkPdfOutlineItem *outline_items;
     int outline_count;
@@ -161,6 +163,9 @@ static void pdf_invalidate_render(CkPdfApp *p)
     }
     p->rendered_page_index = -1;
     p->rendered_scale = 0.0;
+    if (p->wl_surf) {
+        ck_pdf_wayland_invalidate_tiles(p->wl_surf);
+    }
 }
 
 static void pdf_compute_zoom(CkPdfApp *p, int cw, int ch)
@@ -339,6 +344,29 @@ static void pdf_redraw(CkPdfApp *p)
 
     pdf_compute_zoom(p, cw, ch);
 
+    if (p->wl_surf && ck_pdf_wayland_is_active(dpy)) {
+        CkPdfWaylandScene sc;
+        memset(&sc, 0, sizeof(sc));
+        sc.doc = (p->doc && p->page_count > 0) ? p->doc : NULL;
+        sc.page_index = p->page_index;
+        sc.page_pt_w = p->page_pt_w;
+        sc.page_pt_h = p->page_pt_h;
+        sc.zoom = p->zoom;
+        sc.scroll_x = p->scroll_x;
+        sc.scroll_y = p->scroll_y;
+        sc.matches = p->matches;
+        sc.match_count = p->match_count;
+        sc.active_match = p->active_match;
+        sc.show_selection = (p->has_sel_rect || p->selecting_text) ? True : False;
+        sc.sel_x1 = p->sel_x1;
+        sc.sel_y1 = p->sel_y1;
+        sc.sel_x2 = p->sel_x2;
+        sc.sel_y2 = p->sel_y2;
+        if (ck_pdf_wayland_present(p->wl_surf, p->canvas, cw, ch, &sc)) {
+            return;
+        }
+    }
+
     int screen = DefaultScreen(dpy);
     Pixmap pix = XCreatePixmap(dpy, win, (unsigned int)cw, (unsigned int)ch,
                                (unsigned int)DefaultDepth(dpy, screen));
@@ -453,12 +481,16 @@ static void pdf_publish_state(CkPdfApp *p)
         if (cur_ow >= 110) p->outline_width = (int)cur_ow;
     }
 
-    char json[PATH_MAX + 2048];
+    CkPdfPresenterKind pk = ck_pdf_wayland_presenter_kind(p->wl_surf);
+    char json[PATH_MAX + 2304];
     snprintf(json, sizeof(json),
              "{\"loaded\":%s,\"path\":\"%s\",\"page\":%d,\"page_count\":%d,"
              "\"zoom\":%.3f,\"fit_mode\":\"%s\",\"outline_count\":%d,\"outline_visible\":%s,"
              "\"outline_width\":%d,\"search_query\":\"%s\",\"match_count\":%d,\"match_index\":%d,"
-             "\"selected_text\":\"%s\",\"status\":\"%s\"}",
+             "\"selected_text\":\"%s\",\"status\":\"%s\","
+             "\"presenter\":\"%s\",\"device_scale\":%.2f,"
+             "\"tile_hits\":%llu,\"tile_misses\":%llu,"
+             "\"dmabuf_frames\":%llu,\"shm_frames\":%llu}",
              p->doc ? "true" : "false",
              esc_path,
              p->doc ? (p->page_index + 1) : 0,
@@ -472,7 +504,13 @@ static void pdf_publish_state(CkPdfApp *p)
              p->match_count,
              p->active_match,
              esc_sel,
-             esc_st);
+             esc_st,
+             ck_pdf_wayland_presenter_name(pk),
+             ck_pdf_wayland_scale(p->wl_surf),
+             (unsigned long long)ck_pdf_wayland_tile_hits(p->wl_surf),
+             (unsigned long long)ck_pdf_wayland_tile_misses(p->wl_surf),
+             (unsigned long long)ck_pdf_wayland_dmabuf_frames(p->wl_surf),
+             (unsigned long long)ck_pdf_wayland_shm_frames(p->wl_surf));
 
     XChangeProperty(dpy, win, p->state_atom, p->utf8_atom, 8, PropModeReplace,
                     (const unsigned char *)json, (int)strlen(json));
@@ -739,6 +777,7 @@ static void on_scroll(Widget w, XtPointer client, XtPointer call)
     if (w == p->hbar) p->scroll_x = cbs->value;
     else if (w == p->vbar) p->scroll_y = cbs->value;
     pdf_redraw(p);
+    pdf_publish_state(p);
 }
 
 static void on_canvas_input(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
@@ -1242,6 +1281,11 @@ static void on_property_notify(Widget w, XtPointer c, XEvent *ev, Boolean *cont)
         on_cmd_fit_width(NULL, p, NULL);
     } else if (strcmp(cmd, "FIT_PAGE") == 0) {
         on_cmd_fit_page(NULL, p, NULL);
+    } else if (strncmp(cmd, "SCROLL_Y ", 9) == 0) {
+        p->scroll_y = atoi(cmd + 9);
+        pdf_update_scrollbars(p);
+        pdf_redraw(p);
+        pdf_publish_state(p);
     } else if (strcmp(cmd, "TOGGLE_OUTLINE") == 0) {
         on_cmd_toggle_outline(NULL, p, NULL);
     } else if (strncmp(cmd, "SET_OUTLINE_WIDTH ", 18) == 0) {
@@ -1585,6 +1629,7 @@ int main(int argc, char *argv[])
     g_pdf.toplevel = XtVaAppInitialize(&g_pdf.app, "CkPdf", NULL, 0, &argc, argv, NULL, NULL);
     DtInitialize(XtDisplay(g_pdf.toplevel), g_pdf.toplevel, "ck-pdf", "CkPdf");
     about_set_window_icon_ck_core(g_pdf.toplevel);
+    g_pdf.wl_surf = ck_pdf_wayland_surface_create();
 
     const char *initial_file = (argc > 1 && argv[1] && argv[1][0] != '-') ? argv[1] : NULL;
     Boolean loaded_session = False;
@@ -1635,6 +1680,8 @@ int main(int argc, char *argv[])
     XtAppMainLoop(g_pdf.app);
 
     pdf_invalidate_render(&g_pdf);
+    ck_pdf_wayland_surface_destroy(g_pdf.wl_surf);
+    g_pdf.wl_surf = NULL;
     ck_pdf_free_outline(g_pdf.outline_items);
     ck_pdf_free_matches(g_pdf.matches);
     ck_pdf_free_printers(g_pdf.printer_names, g_pdf.printer_count);

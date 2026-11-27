@@ -7,15 +7,24 @@
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/time.h>
+#if defined(__has_include)
+#if __has_include(<libavutil/hwcontext_drm.h>)
+#include <libavutil/hwcontext_drm.h>
+#define CK_HAVE_FFMPEG_DRM 1
+#endif
+#endif
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 #include <pulse/error.h>
 #include <pulse/simple.h>
 
+#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -50,6 +59,10 @@ struct CkVideoEngine {
     /* Demuxer & Decoders (owned by demux_thread except during open/close) */
     AVFormatContext *fmt;
     AVCodecContext *vdec;
+    AVBufferRef *hw_device_ctx;
+    AVBufferRef *drm_device_ctx;
+    enum AVPixelFormat hw_pix_fmt;
+    bool hw_fallback_attempted;
     AVCodecContext *adec;
     AVCodecContext *sdec;
     int v_stream_idx;
@@ -238,7 +251,40 @@ static void *audio_worker_fn(void *arg)
     return NULL;
 }
 
-/* ---------- Decoder Helpers ---------- */
+/* ---------- Decoder Helpers (Software + DRM_PRIME / VA-API / V4L2-M2M Zero-Copy) ---------- */
+
+/* Standard DRM FourCCs used when coalescing multi-layer VA-API DRM descriptors */
+#define CK_FOURCC(a, b, c, d) \
+    ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
+#define CK_DRM_FMT_R8       CK_FOURCC('R', '8', ' ', ' ')
+#define CK_DRM_FMT_GR88     CK_FOURCC('G', 'R', '8', '8')
+#define CK_DRM_FMT_RG88     CK_FOURCC('R', 'G', '8', '8')
+#define CK_DRM_FMT_R16      CK_FOURCC('R', '1', '6', ' ')
+#define CK_DRM_FMT_GR1616   CK_FOURCC('G', 'R', '3', '2')
+#define CK_DRM_FMT_RG1616   CK_FOURCC('R', 'G', '3', '2')
+#define CK_DRM_FMT_NV12     CK_FOURCC('N', 'V', '1', '2')
+#define CK_DRM_FMT_P010     CK_FOURCC('P', '0', '1', '0')
+
+static enum AVPixelFormat hw_get_format_cb(AVCodecContext *ctx, const enum AVPixelFormat *pix_fmts)
+{
+    CkVideoEngine *eng = (CkVideoEngine *)ctx->opaque;
+    if (eng && eng->hw_pix_fmt != AV_PIX_FMT_NONE) {
+        for (const enum AVPixelFormat *p = pix_fmts; *p != AV_PIX_FMT_NONE; ++p) {
+            if (*p == AV_PIX_FMT_DRM_PRIME) {
+                return AV_PIX_FMT_DRM_PRIME;
+            }
+            if (*p == eng->hw_pix_fmt) {
+                return *p;
+            }
+        }
+    }
+    for (const enum AVPixelFormat *p = pix_fmts; *p != AV_PIX_FMT_NONE; ++p) {
+        if (*p != AV_PIX_FMT_DRM_PRIME && *p != AV_PIX_FMT_VAAPI) {
+            return *p;
+        }
+    }
+    return pix_fmts[0];
+}
 
 static AVCodecContext *open_stream_decoder(AVFormatContext *fmt, int stream_idx, int threads)
 {
@@ -259,6 +305,167 @@ static AVCodecContext *open_stream_decoder(AVFormatContext *fmt, int stream_idx,
         return NULL;
     }
     return ctx;
+}
+
+static const char *v4l2m2m_decoder_name(enum AVCodecID id)
+{
+    switch (id) {
+        case AV_CODEC_ID_H264: return "h264_v4l2m2m";
+        case AV_CODEC_ID_HEVC: return "hevc_v4l2m2m";
+        case AV_CODEC_ID_VP9:  return "vp9_v4l2m2m";
+        case AV_CODEC_ID_VP8:  return "vp8_v4l2m2m";
+        case AV_CODEC_ID_AV1:  return "av1_v4l2m2m";
+        default:               return NULL;
+    }
+}
+
+static AVCodecContext *open_video_decoder(CkVideoEngine *eng, AVFormatContext *fmt, int stream_idx)
+{
+    eng->hw_pix_fmt = AV_PIX_FMT_NONE;
+    eng->info.hw_decode_active = false;
+    snprintf(eng->info.hw_backend, sizeof(eng->info.hw_backend), "software");
+
+    const char *hw_env = getenv("CK_VIDEO_HWDEC");
+    const char *dis_env = getenv("CK_VIDEO_DISABLE_HWDEC");
+    bool allow_hw = !(dis_env && strcmp(dis_env, "1") == 0) &&
+                    !(hw_env && (strcasecmp(hw_env, "0") == 0 ||
+                                 strcasecmp(hw_env, "off") == 0 ||
+                                 strcasecmp(hw_env, "none") == 0));
+
+#ifdef CK_HAVE_FFMPEG_DRM
+    if (allow_hw && !eng->headless_mode && fmt && stream_idx >= 0 && stream_idx < (int)fmt->nb_streams) {
+        AVStream *st = fmt->streams[stream_idx];
+        const char *drm_node = getenv("CK_VIDEO_DRM_DEVICE");
+        if (!drm_node || !drm_node[0]) {
+            drm_node = (access("/dev/dri/renderD128", R_OK) == 0) ? "/dev/dri/renderD128" : NULL;
+        }
+
+        /* 1. Try V4L2-M2M / DRM direct AV_PIX_FMT_DRM_PRIME hardware decoder when available */
+        if (!hw_env || strcasecmp(hw_env, "auto") == 0 || strcasecmp(hw_env, "drm") == 0 ||
+            strcasecmp(hw_env, "v4l2m2m") == 0) {
+            const char *m2m_name = v4l2m2m_decoder_name(st->codecpar->codec_id);
+            const AVCodec *m2m_codec = (m2m_name && access("/dev/video10", R_OK) == 0)
+                                       ? avcodec_find_decoder_by_name(m2m_name) : NULL;
+            if (m2m_codec) {
+                AVBufferRef *drm_dev = NULL;
+                if (av_hwdevice_ctx_create(&drm_dev, AV_HWDEVICE_TYPE_DRM, drm_node, NULL, 0) == 0) {
+                    AVCodecContext *ctx = avcodec_alloc_context3(m2m_codec);
+                    if (ctx && avcodec_parameters_to_context(ctx, st->codecpar) >= 0) {
+                        ctx->pkt_timebase = st->time_base;
+                        ctx->opaque = eng;
+                        ctx->hw_device_ctx = av_buffer_ref(drm_dev);
+                        eng->hw_pix_fmt = AV_PIX_FMT_DRM_PRIME;
+                        ctx->get_format = hw_get_format_cb;
+                        if (avcodec_open2(ctx, m2m_codec, NULL) == 0) {
+                            eng->hw_device_ctx = drm_dev;
+                            eng->info.hw_decode_active = true;
+                            snprintf(eng->info.hw_backend, sizeof(eng->info.hw_backend), "v4l2m2m-drm");
+                            return ctx;
+                        }
+                    }
+                    if (ctx) avcodec_free_context(&ctx);
+                    av_buffer_unref(&drm_dev);
+                    eng->hw_pix_fmt = AV_PIX_FMT_NONE;
+                }
+            }
+        }
+
+        /* 2. Try standard FFmpeg hwaccel (DRM or VA-API -> derived DRM_PRIME) */
+        const AVCodec *codec = avcodec_find_decoder(st->codecpar->codec_id);
+        const enum AVHWDeviceType try_types[2] = { AV_HWDEVICE_TYPE_DRM, AV_HWDEVICE_TYPE_VAAPI };
+        for (int t = 0; codec && t < 2; ++t) {
+            enum AVHWDeviceType hw_type = try_types[t];
+            if (hw_env && strcasecmp(hw_env, "drm") == 0 && hw_type != AV_HWDEVICE_TYPE_DRM) continue;
+            if (hw_env && strcasecmp(hw_env, "vaapi") == 0 && hw_type != AV_HWDEVICE_TYPE_VAAPI) continue;
+            if (hw_type == AV_HWDEVICE_TYPE_VAAPI && !drm_node) continue;
+
+            enum AVPixelFormat found_pix = AV_PIX_FMT_NONE;
+            for (int cfg_i = 0;; ++cfg_i) {
+                const AVCodecHWConfig *cfg = avcodec_get_hw_config(codec, cfg_i);
+                if (!cfg) break;
+                if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) &&
+                    cfg->device_type == hw_type) {
+                    found_pix = cfg->pix_fmt;
+                    break;
+                }
+            }
+            if (found_pix == AV_PIX_FMT_NONE) continue;
+
+            AVBufferRef *hw_dev = NULL;
+            if (av_hwdevice_ctx_create(&hw_dev, hw_type, drm_node, NULL, 0) < 0 || !hw_dev) {
+                continue;
+            }
+            AVCodecContext *ctx = avcodec_alloc_context3(codec);
+            if (ctx && avcodec_parameters_to_context(ctx, st->codecpar) >= 0) {
+                ctx->pkt_timebase = st->time_base;
+                ctx->opaque = eng;
+                ctx->hw_device_ctx = av_buffer_ref(hw_dev);
+                eng->hw_pix_fmt = found_pix;
+                ctx->get_format = hw_get_format_cb;
+                if (avcodec_open2(ctx, codec, NULL) == 0) {
+                    eng->hw_device_ctx = hw_dev;
+                    if (hw_type == AV_HWDEVICE_TYPE_VAAPI) {
+                        (void)av_hwdevice_ctx_create_derived(
+                            &eng->drm_device_ctx, AV_HWDEVICE_TYPE_DRM, hw_dev, 0);
+                        snprintf(eng->info.hw_backend, sizeof(eng->info.hw_backend), "vaapi-drm");
+                    } else {
+                        snprintf(eng->info.hw_backend, sizeof(eng->info.hw_backend), "drm-prime");
+                    }
+                    eng->info.hw_decode_active = true;
+                    return ctx;
+                }
+            }
+            if (ctx) avcodec_free_context(&ctx);
+            av_buffer_unref(&hw_dev);
+            eng->hw_pix_fmt = AV_PIX_FMT_NONE;
+        }
+    }
+#else
+    (void)allow_hw;
+#endif
+    return open_stream_decoder(fmt, stream_idx, 3);
+}
+
+static void normalize_decoded_hw_frame(CkVideoEngine *eng, AVFrame *vframe)
+{
+#ifdef CK_HAVE_FFMPEG_DRM
+    if (vframe && vframe->format == AV_PIX_FMT_VAAPI && eng->drm_device_ctx) {
+        AVFrame *drm_fr = av_frame_alloc();
+        if (drm_fr) {
+            drm_fr->format = AV_PIX_FMT_DRM_PRIME;
+            if (av_hwframe_map(drm_fr, vframe, AV_HWFRAME_MAP_READ | AV_HWFRAME_MAP_DIRECT) == 0) {
+                av_frame_copy_props(drm_fr, vframe);
+                drm_fr->width = vframe->width;
+                drm_fr->height = vframe->height;
+                av_frame_unref(vframe);
+                av_frame_move_ref(vframe, drm_fr);
+            }
+            av_frame_free(&drm_fr);
+        }
+    }
+#else
+    (void)eng;
+    (void)vframe;
+#endif
+}
+
+static void refresh_stream_hdr_summary_locked(CkVideoEngine *eng, const AVFrame *fr)
+{
+    if (!eng || !fr) return;
+    CkVideoHdrMetadata hm;
+    ck_video_extract_hdr_metadata_from_avframe(fr, &hm);
+    eng->info.is_hdr = hm.is_hdr;
+    if (hm.transfer_function == CK_VIDEO_COLOR_TF_ST2084_PQ) {
+        snprintf(eng->info.hdr_summary, sizeof(eng->info.hdr_summary),
+                 "HDR10 (BT.2020 SMPTE ST 2084 PQ)");
+    } else if (hm.transfer_function == CK_VIDEO_COLOR_TF_HLG) {
+        snprintf(eng->info.hdr_summary, sizeof(eng->info.hdr_summary),
+                 "HDR HLG (BT.2020 ARIB STD-B67)");
+    } else if (hm.primaries == CK_VIDEO_COLOR_PRI_DISPLAY_P3) {
+        snprintf(eng->info.hdr_summary, sizeof(eng->info.hdr_summary), "Wide Gamut (Display-P3)");
+    } else {
+        snprintf(eng->info.hdr_summary, sizeof(eng->info.hdr_summary), "SDR (BT.709 / sRGB)");
+    }
 }
 
 static void push_video_frame_blocking(CkVideoEngine *eng, AVFrame *src_frame,
@@ -421,6 +628,7 @@ static void *demux_worker_fn(void *arg)
                     if (pkt->stream_index == eng->v_stream_idx) {
                         if (avcodec_send_packet(eng->vdec, pkt) >= 0) {
                             while (avcodec_receive_frame(eng->vdec, vframe) >= 0) {
+                                normalize_decoded_hw_frame(eng, vframe);
                                 int64_t pts = vframe->best_effort_timestamp;
                                 int64_t mus = (pts != AV_NOPTS_VALUE)
                                               ? rescale_pts_to_us(pts, eng->fmt->streams[eng->v_stream_idx]->time_base)
@@ -499,6 +707,7 @@ static void *demux_worker_fn(void *arg)
             if (eng->vdec && eng->v_stream_idx >= 0) {
                 avcodec_send_packet(eng->vdec, NULL);
                 while (avcodec_receive_frame(eng->vdec, vframe) >= 0) {
+                    normalize_decoded_hw_frame(eng, vframe);
                     int64_t pts = vframe->best_effort_timestamp;
                     int64_t mus = (pts != AV_NOPTS_VALUE)
                                   ? rescale_pts_to_us(pts, eng->fmt->streams[eng->v_stream_idx]->time_base)
@@ -549,8 +758,25 @@ static void *demux_worker_fn(void *arg)
         }
 
         if (pkt->stream_index == eng->v_stream_idx && eng->vdec) {
-            if (avcodec_send_packet(eng->vdec, pkt) >= 0) {
+            int send_rc = avcodec_send_packet(eng->vdec, pkt);
+            if (send_rc < 0 && eng->info.hw_decode_active && !eng->hw_fallback_attempted) {
+                eng->hw_fallback_attempted = true;
+                avcodec_free_context(&eng->vdec);
+                if (eng->drm_device_ctx) av_buffer_unref(&eng->drm_device_ctx);
+                if (eng->hw_device_ctx) av_buffer_unref(&eng->hw_device_ctx);
+                eng->hw_pix_fmt = AV_PIX_FMT_NONE;
+                eng->vdec = open_stream_decoder(eng->fmt, eng->v_stream_idx, 3);
+                pthread_mutex_lock(&eng->lock);
+                eng->info.hw_decode_active = false;
+                snprintf(eng->info.hw_backend, sizeof(eng->info.hw_backend), "software");
+                pthread_mutex_unlock(&eng->lock);
+                if (eng->vdec) {
+                    send_rc = avcodec_send_packet(eng->vdec, pkt);
+                }
+            }
+            if (send_rc >= 0) {
                 while (avcodec_receive_frame(eng->vdec, vframe) >= 0) {
+                    normalize_decoded_hw_frame(eng, vframe);
                     int64_t pts = vframe->best_effort_timestamp;
                     int64_t mus = (pts != AV_NOPTS_VALUE)
                                   ? rescale_pts_to_us(pts, eng->fmt->streams[eng->v_stream_idx]->time_base)
@@ -568,6 +794,12 @@ static void *demux_worker_fn(void *arg)
                         }
                     }
                     pthread_mutex_unlock(&eng->render_lock);
+
+                    if (need_initial) {
+                        pthread_mutex_lock(&eng->lock);
+                        refresh_stream_hdr_summary_locked(eng, vframe);
+                        pthread_mutex_unlock(&eng->lock);
+                    }
 
                     push_video_frame_blocking(eng, vframe, mus, cur_epoch + mus, cur_serial);
                 }
@@ -730,6 +962,10 @@ void ck_video_engine_close(CkVideoEngine *eng)
     pthread_mutex_unlock(&eng->render_lock);
 
     if (eng->vdec) avcodec_free_context(&eng->vdec);
+    if (eng->drm_device_ctx) av_buffer_unref(&eng->drm_device_ctx);
+    if (eng->hw_device_ctx) av_buffer_unref(&eng->hw_device_ctx);
+    eng->hw_pix_fmt = AV_PIX_FMT_NONE;
+    eng->hw_fallback_attempted = false;
     if (eng->adec) avcodec_free_context(&eng->adec);
     if (eng->sdec) avcodec_free_context(&eng->sdec);
     if (eng->fmt) avformat_close_input(&eng->fmt);
@@ -820,7 +1056,7 @@ bool ck_video_engine_open(CkVideoEngine *eng, const char *path, bool autoplay,
 
     eng->v_stream_idx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     if (eng->v_stream_idx >= 0) {
-        eng->vdec = open_stream_decoder(fmt, eng->v_stream_idx, 3);
+        eng->vdec = open_video_decoder(eng, fmt, eng->v_stream_idx);
         if (eng->vdec) {
             AVStream *vst = fmt->streams[eng->v_stream_idx];
             inf->has_video = true;
@@ -833,8 +1069,20 @@ bool ck_video_engine_open(CkVideoEngine *eng, const char *path, bool autoplay,
             inf->fps = (fr.num > 0 && fr.den > 0) ? av_q2d(fr) : 30.0;
             snprintf(inf->video_codec, sizeof(inf->video_codec), "%s",
                      avcodec_get_name(eng->vdec->codec_id));
-            const char *pf = av_get_pix_fmt_name(eng->vdec->pix_fmt);
+            const char *pf = av_get_pix_fmt_name((enum AVPixelFormat)vst->codecpar->format);
+            if (!pf) pf = av_get_pix_fmt_name(eng->vdec->pix_fmt);
             snprintf(inf->pix_fmt_name, sizeof(inf->pix_fmt_name), "%s", pf ? pf : "yuv");
+            if (vst->codecpar->color_trc == AVCOL_TRC_SMPTE2084) {
+                inf->is_hdr = true;
+                snprintf(inf->hdr_summary, sizeof(inf->hdr_summary), "HDR10 (BT.2020 SMPTE ST 2084 PQ)");
+            } else if (vst->codecpar->color_trc == AVCOL_TRC_ARIB_STD_B67) {
+                inf->is_hdr = true;
+                snprintf(inf->hdr_summary, sizeof(inf->hdr_summary), "HDR HLG (BT.2020 ARIB STD-B67)");
+            } else if (vst->codecpar->color_primaries == AVCOL_PRI_SMPTE432) {
+                snprintf(inf->hdr_summary, sizeof(inf->hdr_summary), "Wide Gamut (Display-P3)");
+            } else {
+                snprintf(inf->hdr_summary, sizeof(inf->hdr_summary), "SDR (BT.709 / sRGB)");
+            }
             if (inf->duration_us <= 0 && vst->duration > 0) {
                 inf->duration_us = rescale_pts_to_us(vst->duration, vst->time_base);
             }
@@ -1302,6 +1550,25 @@ static bool can_direct_planar_crop(enum AVPixelFormat fmt)
             fmt == AV_PIX_FMT_YUV444P  || fmt == AV_PIX_FMT_YUVJ444P);
 }
 
+static const AVFrame *prepare_cpu_readable_frame(const AVFrame *src, AVFrame **out_temp)
+{
+    *out_temp = NULL;
+    if (!src) return NULL;
+    if (src->format == AV_PIX_FMT_DRM_PRIME || src->format == AV_PIX_FMT_VAAPI) {
+        AVFrame *sw = av_frame_alloc();
+        if (!sw) return NULL;
+        if (av_hwframe_transfer_data(sw, src, 0) < 0) {
+            av_frame_free(&sw);
+            return NULL;
+        }
+        sw->width = src->width;
+        sw->height = src->height;
+        *out_temp = sw;
+        return sw;
+    }
+    return src;
+}
+
 bool ck_video_engine_render_bgra(CkVideoEngine *eng,
                                  uint8_t *dst_bgra, int dst_stride,
                                  int dst_w, int dst_h,
@@ -1316,8 +1583,15 @@ bool ck_video_engine_render_bgra(CkVideoEngine *eng,
     pthread_mutex_unlock(&eng->lock);
 
     pthread_mutex_lock(&eng->render_lock);
-    AVFrame *fr = eng->presented_frame;
-    if (!fr || fr->width <= 0 || fr->height <= 0) {
+    AVFrame *raw_fr = eng->presented_frame;
+    if (!raw_fr || raw_fr->width <= 0 || raw_fr->height <= 0) {
+        pthread_mutex_unlock(&eng->render_lock);
+        return false;
+    }
+
+    AVFrame *sw_tmp = NULL;
+    const AVFrame *fr = prepare_cpu_readable_frame(raw_fr, &sw_tmp);
+    if (!fr) {
         pthread_mutex_unlock(&eng->render_lock);
         return false;
     }
@@ -1344,6 +1618,7 @@ bool ck_video_engine_render_bgra(CkVideoEngine *eng,
             eng->sws_main_dh = dst_h;
         }
         if (!eng->sws_main) {
+            if (sw_tmp) av_frame_free(&sw_tmp);
             pthread_mutex_unlock(&eng->render_lock);
             return false;
         }
@@ -1351,6 +1626,7 @@ bool ck_video_engine_render_bgra(CkVideoEngine *eng,
         int out_strides[4] = { dst_stride, 0, 0, 0 };
         sws_scale(eng->sws_main, (const uint8_t *const *)fr->data, fr->linesize,
                   0, fr->height, out_planes, out_strides);
+        if (sw_tmp) av_frame_free(&sw_tmp);
         pthread_mutex_unlock(&eng->render_lock);
         return true;
     }
@@ -1386,6 +1662,7 @@ bool ck_video_engine_render_bgra(CkVideoEngine *eng,
             eng->sws_icon_dh = dst_h;
         }
         if (!eng->sws_icon) {
+            if (sw_tmp) av_frame_free(&sw_tmp);
             pthread_mutex_unlock(&eng->render_lock);
             return false;
         }
@@ -1393,6 +1670,7 @@ bool ck_video_engine_render_bgra(CkVideoEngine *eng,
         int out_strides[4] = { dst_stride, 0, 0, 0 };
         sws_scale(eng->sws_icon, cropped_data, fr->linesize,
                   0, crop.h, out_planes, out_strides);
+        if (sw_tmp) av_frame_free(&sw_tmp);
         pthread_mutex_unlock(&eng->render_lock);
         return true;
     }
@@ -1406,6 +1684,7 @@ bool ck_video_engine_render_bgra(CkVideoEngine *eng,
 
     uint8_t *tmp_bgra = malloc((size_t)tmp_w * (size_t)tmp_h * 4u);
     if (!tmp_bgra) {
+        if (sw_tmp) av_frame_free(&sw_tmp);
         pthread_mutex_unlock(&eng->render_lock);
         return false;
     }
@@ -1426,6 +1705,7 @@ bool ck_video_engine_render_bgra(CkVideoEngine *eng,
         }
     }
     free(tmp_bgra);
+    if (sw_tmp) av_frame_free(&sw_tmp);
     pthread_mutex_unlock(&eng->render_lock);
     return true;
 }
@@ -1444,8 +1724,15 @@ bool ck_video_engine_capture_rgba(CkVideoEngine *eng,
     pthread_mutex_unlock(&eng->lock);
 
     pthread_mutex_lock(&eng->render_lock);
-    AVFrame *fr = eng->presented_frame;
-    if (!fr || fr->width <= 0 || fr->height <= 0) {
+    AVFrame *raw_fr = eng->presented_frame;
+    if (!raw_fr || raw_fr->width <= 0 || raw_fr->height <= 0) {
+        pthread_mutex_unlock(&eng->render_lock);
+        return false;
+    }
+
+    AVFrame *sw_tmp = NULL;
+    const AVFrame *fr = prepare_cpu_readable_frame(raw_fr, &sw_tmp);
+    if (!fr) {
         pthread_mutex_unlock(&eng->render_lock);
         return false;
     }
@@ -1457,6 +1744,7 @@ bool ck_video_engine_capture_rgba(CkVideoEngine *eng,
 
     uint8_t *buf = malloc((size_t)disp_w * (size_t)disp_h * 4u);
     if (!buf) {
+        if (sw_tmp) av_frame_free(&sw_tmp);
         pthread_mutex_unlock(&eng->render_lock);
         return false;
     }
@@ -1466,6 +1754,7 @@ bool ck_video_engine_capture_rgba(CkVideoEngine *eng,
                                             SWS_BICUBIC, NULL, NULL, NULL);
     if (!sws) {
         free(buf);
+        if (sw_tmp) av_frame_free(&sw_tmp);
         pthread_mutex_unlock(&eng->render_lock);
         return false;
     }
@@ -1474,10 +1763,270 @@ bool ck_video_engine_capture_rgba(CkVideoEngine *eng,
     int strides[4] = { disp_w * 4, 0, 0, 0 };
     sws_scale(sws, (const uint8_t *const *)fr->data, fr->linesize, 0, fr->height, planes, strides);
     sws_freeContext(sws);
+    if (sw_tmp) av_frame_free(&sw_tmp);
     pthread_mutex_unlock(&eng->render_lock);
 
     *out_rgba = buf;
     *out_w = disp_w;
     *out_h = disp_h;
     return true;
+}
+
+/* ---------- Zero-Copy DRM_PRIME -> DMA-BUF & HDR10 Colorimetry ---------- */
+
+static int32_t chroma_q_to_1e6(AVRational q)
+{
+    if (q.den <= 0) return 0;
+    double v = av_q2d(q) * 1000000.0;
+    if (!isfinite(v)) return 0;
+    if (v < 0.0) v = 0.0;
+    if (v > 1000000.0) v = 1000000.0;
+    return (int32_t)llround(v);
+}
+
+void ck_video_extract_hdr_metadata_from_avframe(const struct AVFrame *fr_in,
+                                                CkVideoHdrMetadata *out_hdr)
+{
+    if (!out_hdr) return;
+    memset(out_hdr, 0, sizeof(*out_hdr));
+    if (!fr_in) return;
+
+    const AVFrame *fr = (const AVFrame *)fr_in;
+    switch (fr->color_trc) {
+        case AVCOL_TRC_SMPTE2084:
+            out_hdr->transfer_function = CK_VIDEO_COLOR_TF_ST2084_PQ;
+            out_hdr->is_hdr = true;
+            break;
+        case AVCOL_TRC_ARIB_STD_B67:
+            out_hdr->transfer_function = CK_VIDEO_COLOR_TF_HLG;
+            out_hdr->is_hdr = true;
+            break;
+        case AVCOL_TRC_BT709:
+        case AVCOL_TRC_BT2020_10:
+        case AVCOL_TRC_BT2020_12:
+            out_hdr->transfer_function = CK_VIDEO_COLOR_TF_BT1886;
+            break;
+        case AVCOL_TRC_IEC61966_2_1:
+            out_hdr->transfer_function = CK_VIDEO_COLOR_TF_SRGB;
+            break;
+        default:
+            out_hdr->transfer_function = CK_VIDEO_COLOR_TF_DEFAULT;
+            break;
+    }
+
+    switch (fr->color_primaries) {
+        case AVCOL_PRI_BT2020:
+            out_hdr->primaries = CK_VIDEO_COLOR_PRI_BT2020;
+            break;
+        case AVCOL_PRI_SMPTE432:
+        case AVCOL_PRI_SMPTE431:
+            out_hdr->primaries = CK_VIDEO_COLOR_PRI_DISPLAY_P3;
+            break;
+        case AVCOL_PRI_BT709:
+            out_hdr->primaries = CK_VIDEO_COLOR_PRI_SRGB;
+            break;
+        default:
+            out_hdr->primaries = out_hdr->is_hdr ? CK_VIDEO_COLOR_PRI_BT2020
+                                                 : CK_VIDEO_COLOR_PRI_DEFAULT;
+            break;
+    }
+
+    const AVFrameSideData *sd_mdm = av_frame_get_side_data(
+        fr, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+    if (sd_mdm && sd_mdm->data &&
+        sd_mdm->size >= sizeof(AVMasteringDisplayMetadata)) {
+        const AVMasteringDisplayMetadata *mdm =
+            (const AVMasteringDisplayMetadata *)sd_mdm->data;
+        if (mdm->has_primaries) {
+            out_hdr->has_mastering_display_primaries = true;
+            out_hdr->display_primaries_rx = chroma_q_to_1e6(mdm->display_primaries[0][0]);
+            out_hdr->display_primaries_ry = chroma_q_to_1e6(mdm->display_primaries[0][1]);
+            out_hdr->display_primaries_gx = chroma_q_to_1e6(mdm->display_primaries[1][0]);
+            out_hdr->display_primaries_gy = chroma_q_to_1e6(mdm->display_primaries[1][1]);
+            out_hdr->display_primaries_bx = chroma_q_to_1e6(mdm->display_primaries[2][0]);
+            out_hdr->display_primaries_by = chroma_q_to_1e6(mdm->display_primaries[2][1]);
+            out_hdr->white_point_x = chroma_q_to_1e6(mdm->white_point[0]);
+            out_hdr->white_point_y = chroma_q_to_1e6(mdm->white_point[1]);
+        }
+        if (mdm->has_luminance && mdm->max_luminance.den > 0) {
+            double min_l = mdm->min_luminance.den > 0 ? av_q2d(mdm->min_luminance) : 0.0;
+            double max_l = av_q2d(mdm->max_luminance);
+            if (isfinite(max_l) && max_l >= 1.0) {
+                out_hdr->has_mastering_luminance = true;
+                if (!isfinite(min_l) || min_l < 0.0) min_l = 0.0;
+                out_hdr->min_luminance_10000 = (uint32_t)llround(min_l * 10000.0);
+                out_hdr->max_luminance = (uint32_t)llround(max_l);
+            }
+        }
+    }
+
+    const AVFrameSideData *sd_cll = av_frame_get_side_data(
+        fr, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+    if (sd_cll && sd_cll->data &&
+        sd_cll->size >= sizeof(AVContentLightMetadata)) {
+        const AVContentLightMetadata *cll =
+            (const AVContentLightMetadata *)sd_cll->data;
+        out_hdr->max_cll = cll->MaxCLL;
+        out_hdr->max_fall = cll->MaxFALL;
+    }
+}
+
+void ck_video_dmabuf_frame_release(CkVideoDmabufFrame *dmabuf)
+{
+    if (!dmabuf) return;
+    for (int i = 0; i < CK_VIDEO_MAX_DMABUF_PLANES; ++i) {
+        if (dmabuf->planes[i].fd >= 0) {
+            close(dmabuf->planes[i].fd);
+            dmabuf->planes[i].fd = -1;
+        }
+    }
+    dmabuf->plane_count = 0;
+}
+
+bool ck_video_map_drm_descriptor(const struct AVDRMFrameDescriptor *desc_in,
+                                 int width, int height,
+                                 CkVideoDmabufFrame *out_dmabuf)
+{
+    if (!out_dmabuf) return false;
+    memset(out_dmabuf, 0, sizeof(*out_dmabuf));
+    for (int i = 0; i < CK_VIDEO_MAX_DMABUF_PLANES; ++i) {
+        out_dmabuf->planes[i].fd = -1;
+    }
+
+#ifdef CK_HAVE_FFMPEG_DRM
+    if (!desc_in || width <= 0 || height <= 0) return false;
+    const AVDRMFrameDescriptor *desc = (const AVDRMFrameDescriptor *)desc_in;
+    if (desc->nb_objects < 1 || desc->nb_objects > AV_DRM_MAX_PLANES ||
+        desc->nb_layers < 1) {
+        return false;
+    }
+
+    uint32_t drm_format = 0;
+    AVDRMPlaneDescriptor flat_planes[CK_VIDEO_MAX_DMABUF_PLANES];
+    int nb_planes = 0;
+
+    if (desc->nb_layers == 1) {
+        const AVDRMLayerDescriptor *lay = &desc->layers[0];
+        if (lay->nb_planes < 1 || lay->nb_planes > CK_VIDEO_MAX_DMABUF_PLANES) {
+            return false;
+        }
+        drm_format = lay->format;
+        nb_planes = lay->nb_planes;
+        for (int p = 0; p < nb_planes; ++p) {
+            flat_planes[p] = lay->planes[p];
+        }
+    } else if (desc->nb_layers == 2 &&
+               desc->layers[0].nb_planes == 1 &&
+               desc->layers[1].nb_planes == 1) {
+        /* Coalesce 2-layer VA-API DRM_PRIME exports into unified semi-planar Wayland FourCC */
+        uint32_t f0 = desc->layers[0].format;
+        uint32_t f1 = desc->layers[1].format;
+        if (f0 == CK_DRM_FMT_R8 && (f1 == CK_DRM_FMT_GR88 || f1 == CK_DRM_FMT_RG88)) {
+            drm_format = CK_DRM_FMT_NV12;
+        } else if (f0 == CK_DRM_FMT_R16 && (f1 == CK_DRM_FMT_GR1616 || f1 == CK_DRM_FMT_RG1616)) {
+            drm_format = CK_DRM_FMT_P010;
+        } else {
+            return false;
+        }
+        nb_planes = 2;
+        flat_planes[0] = desc->layers[0].planes[0];
+        flat_planes[1] = desc->layers[1].planes[0];
+    } else if (desc->nb_layers == 3 &&
+               desc->layers[0].nb_planes == 1 &&
+               desc->layers[1].nb_planes == 1 &&
+               desc->layers[2].nb_planes == 1 &&
+               desc->layers[0].format == CK_DRM_FMT_R8 &&
+               desc->layers[1].format == CK_DRM_FMT_R8 &&
+               desc->layers[2].format == CK_DRM_FMT_R8) {
+        drm_format = CK_FOURCC('Y', 'U', '1', '2');
+        nb_planes = 3;
+        flat_planes[0] = desc->layers[0].planes[0];
+        flat_planes[1] = desc->layers[1].planes[0];
+        flat_planes[2] = desc->layers[2].planes[0];
+    } else {
+        return false;
+    }
+
+    out_dmabuf->width = width;
+    out_dmabuf->height = height;
+    out_dmabuf->drm_format = drm_format;
+    out_dmabuf->plane_count = nb_planes;
+
+    for (int p = 0; p < nb_planes; ++p) {
+        int obj_idx = flat_planes[p].object_index;
+        if (obj_idx < 0 || obj_idx >= desc->nb_objects) {
+            ck_video_dmabuf_frame_release(out_dmabuf);
+            return false;
+        }
+        int src_fd = desc->objects[obj_idx].fd;
+        if (src_fd < 0 || flat_planes[p].pitch <= 0 || flat_planes[p].offset < 0) {
+            ck_video_dmabuf_frame_release(out_dmabuf);
+            return false;
+        }
+        int dup_fd = fcntl(src_fd, F_DUPFD_CLOEXEC, 0);
+        if (dup_fd < 0) {
+            ck_video_dmabuf_frame_release(out_dmabuf);
+            return false;
+        }
+        out_dmabuf->planes[p].fd = dup_fd;
+        out_dmabuf->planes[p].offset = (uint32_t)flat_planes[p].offset;
+        out_dmabuf->planes[p].stride = (uint32_t)flat_planes[p].pitch;
+        out_dmabuf->planes[p].modifier = desc->objects[obj_idx].format_modifier;
+    }
+    return true;
+#else
+    (void)desc_in;
+    (void)width;
+    (void)height;
+    return false;
+#endif
+}
+
+bool ck_video_engine_get_hdr_metadata(CkVideoEngine *eng,
+                                      CkVideoHdrMetadata *out_hdr)
+{
+    if (!out_hdr) return false;
+    memset(out_hdr, 0, sizeof(*out_hdr));
+    if (!eng) return false;
+
+    pthread_mutex_lock(&eng->render_lock);
+    const AVFrame *fr = eng->presented_frame;
+    if (!fr) {
+        pthread_mutex_unlock(&eng->render_lock);
+        return false;
+    }
+    ck_video_extract_hdr_metadata_from_avframe(fr, out_hdr);
+    pthread_mutex_unlock(&eng->render_lock);
+    return true;
+}
+
+bool ck_video_engine_export_dmabuf(CkVideoEngine *eng,
+                                   CkVideoDmabufFrame *out_dmabuf)
+{
+    if (!out_dmabuf) return false;
+    memset(out_dmabuf, 0, sizeof(*out_dmabuf));
+    for (int i = 0; i < CK_VIDEO_MAX_DMABUF_PLANES; ++i) {
+        out_dmabuf->planes[i].fd = -1;
+    }
+    if (!eng) return false;
+
+#ifdef CK_HAVE_FFMPEG_DRM
+    pthread_mutex_lock(&eng->render_lock);
+    const AVFrame *fr = eng->presented_frame;
+    if (!fr || fr->format != AV_PIX_FMT_DRM_PRIME || !fr->data[0] ||
+        fr->width <= 0 || fr->height <= 0) {
+        pthread_mutex_unlock(&eng->render_lock);
+        return false;
+    }
+    const AVDRMFrameDescriptor *desc = (const AVDRMFrameDescriptor *)fr->data[0];
+    bool ok = ck_video_map_drm_descriptor(desc, fr->width, fr->height, out_dmabuf);
+    if (ok) {
+        ck_video_extract_hdr_metadata_from_avframe(fr, &out_dmabuf->hdr);
+        out_dmabuf->frame_seq = eng->frame_seq;
+    }
+    pthread_mutex_unlock(&eng->render_lock);
+    return ok;
+#else
+    return false;
+#endif
 }

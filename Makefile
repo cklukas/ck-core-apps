@@ -152,11 +152,18 @@ WL_TEST_XDG_XML := $(if $(WL_TEST_PROTO_DIR),$(wildcard $(WL_TEST_PROTO_DIR)/sta
 WL_TEST_DMABUF_XML := $(if $(WL_TEST_PROTO_DIR),$(wildcard $(WL_TEST_PROTO_DIR)/stable/linux-dmabuf/linux-dmabuf-v1.xml),)
 WL_TEST_VP_XML := $(if $(WL_TEST_PROTO_DIR),$(wildcard $(WL_TEST_PROTO_DIR)/stable/viewporter/viewporter.xml),)
 WL_TEST_FIFO_XML := $(if $(WL_TEST_PROTO_DIR),$(wildcard $(WL_TEST_PROTO_DIR)/staging/fifo/fifo-v1.xml),)
+WL_TEST_CM_XML := $(if $(WL_TEST_PROTO_DIR),$(wildcard $(WL_TEST_PROTO_DIR)/staging/color-management/color-management-v1.xml),)
 WL_DMABUF_TEST_GEN := $(BUILD_DIR)/ck-wl-dmabuf-test-gen
 ifneq ($(and $(WL_TEST_SCANNER),$(WL_TEST_SERVER_LIBS),$(WL_TEST_CLIENT_LIBS),$(WL_TEST_XDG_XML),$(WL_TEST_DMABUF_XML),$(WL_TEST_VP_XML),$(WL_TEST_FIFO_XML)),)
 WL_DMABUF_TEST_TARGET := $(BUILD_DIR)/ck-wayland-dmabuf-test
+ifneq ($(and $(VIDEO_LIBS),$(PDF_LIBS)),)
+WL_VIDEO_PDF_TEST_TARGET := $(BUILD_DIR)/ck-video-pdf-wayland-test
+else
+WL_VIDEO_PDF_TEST_TARGET :=
+endif
 else
 WL_DMABUF_TEST_TARGET :=
+WL_VIDEO_PDF_TEST_TARGET :=
 endif
 
 GRAB_AV_CFLAGS := $(shell pkg-config --cflags libavformat libavcodec libswscale libavutil 2>/dev/null)
@@ -166,7 +173,7 @@ GRAB_PW_LIBS := $(shell pkg-config --libs libpipewire-0.3 2>/dev/null)
 GRAB_REC_FLAGS := $(if $(GRAB_AV_LIBS),-DCK_HAVE_AVCODEC $(GRAB_AV_CFLAGS),) $(if $(GRAB_PW_LIBS),-DCK_HAVE_PIPEWIRE $(GRAB_PW_CFLAGS),)
 GRAB_REC_LIBS := $(GRAB_AV_LIBS) $(GRAB_PW_LIBS) -lpthread
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET)
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET) $(WL_VIDEO_PDF_TEST_TARGET)
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -199,6 +206,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-browser-ipc-test
 	$(BUILD_DIR)/ck-browser-wayland-input-test
 	@if test -n "$(WL_DMABUF_TEST_TARGET)"; then $(WL_DMABUF_TEST_TARGET); fi
+	@if test -n "$(WL_VIDEO_PDF_TEST_TARGET)"; then $(WL_VIDEO_PDF_TEST_TARGET); fi
 
 $(BUILD_DIR)/ck-browser-wayland-input-test: tests/ck_browser_wayland_input_test.cpp src/ck-browser/wayland_input.cpp src/ck-browser/wayland_input.h
 	@mkdir -p $(dir $@)
@@ -431,8 +439,8 @@ $(BIN_DIR)/ck-view: src/ck-view/ck-view.c src/ck-view/ck-view-io.c src/ck-view/c
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(VIEW_CFLAGS) $(VIEW_WL_FLAGS) $(TOOLBAR_ICON_CFLAGS) src/ck-view/ck-view.c src/ck-view/ck-view-io.c src/ck-view/ck-view-wayland.c $(VIEW_WL_SRCS) src/shared/session_utils.c src/shared/about_dialog.c src/shared/toolbar_icons.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(VIEW_LIBS) $(VIEW_WL_LIBS) -lm
 
 # ck-pdf
-$(BIN_DIR)/ck-pdf: src/ck-pdf/ck-pdf.c src/ck-pdf/ck-pdf-doc.c src/ck-pdf/ck-pdf.h src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/toolbar_icons.c src/shared/toolbar_icons.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(PDF_CFLAGS) $(TOOLBAR_ICON_CFLAGS) src/ck-pdf/ck-pdf.c src/ck-pdf/ck-pdf-doc.c src/shared/session_utils.c src/shared/about_dialog.c src/shared/toolbar_icons.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(PDF_LIBS) -lm
+$(BIN_DIR)/ck-pdf: src/ck-pdf/ck-pdf.c src/ck-pdf/ck-pdf-doc.c src/ck-pdf/ck-pdf-wayland.c src/ck-pdf/ck-pdf-wayland.h src/ck-pdf/ck-pdf.h $(VIEW_WL_HDRS) $(VIEW_WL_SRCS) src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/toolbar_icons.c src/shared/toolbar_icons.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(PDF_CFLAGS) $(VIEW_WL_FLAGS) $(TOOLBAR_ICON_CFLAGS) src/ck-pdf/ck-pdf.c src/ck-pdf/ck-pdf-doc.c src/ck-pdf/ck-pdf-wayland.c $(VIEW_WL_SRCS) src/shared/session_utils.c src/shared/about_dialog.c src/shared/toolbar_icons.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(PDF_LIBS) $(VIEW_WL_LIBS) -lm
 
 # ck-mixer
 $(BIN_DIR)/ck-mixer: src/ck-mixer/ck-mixer.c src/ck-mixer/ck-mixer-pulse.c src/ck-mixer/ck-mixer-pulse.h src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
@@ -469,8 +477,8 @@ $(BIN_DIR)/ck-audio: src/ck-audio/ck-audio.c src/ck-audio/icons/ck-audio.l.pm sr
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(FLUIDSYNTH_CFLAGS) $(AUDIO_FFMPEG_CFLAGS) $(PULSE_SIMPLE_CFLAGS) $(DBUS_CFLAGS) src/ck-audio/ck-audio.c $(CK_AUDIO_CORE_SRCS) $(CK_MIDI_SHARED_SRCS) src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(FLUIDSYNTH_LIBS) $(AUDIO_FFMPEG_LIBS) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) -lasound -lpthread -lm
 
 # ck-video
-$(BIN_DIR)/ck-video: src/ck-video/ck-video.c src/ck-video/icons/ck-video.l.pm src/ck-video/icons/ck-video.m.pm $(CK_VIDEO_CORE_SRCS) $(CK_VIDEO_CORE_HDRS) src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(VIDEO_CFLAGS) $(PULSE_SIMPLE_CFLAGS) src/ck-video/ck-video.c $(CK_VIDEO_CORE_SRCS) src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(VIDEO_LIBS),$(VIDEO_LIBS),-lavformat -lavcodec -lswscale -lswresample -lavutil) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) -lXext -lpng -lasound -lpthread -lm
+$(BIN_DIR)/ck-video: src/ck-video/ck-video.c src/ck-video/ck-video-wayland.c src/ck-video/ck-video-wayland.h src/ck-video/icons/ck-video.l.pm src/ck-video/icons/ck-video.m.pm $(CK_VIDEO_CORE_SRCS) $(CK_VIDEO_CORE_HDRS) $(VIEW_WL_HDRS) $(VIEW_WL_SRCS) src/shared/session_utils.c src/shared/session_utils.h src/shared/config_utils.c src/shared/config_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(VIDEO_CFLAGS) $(CAIRO_CFLAGS) $(VIEW_WL_FLAGS) $(PULSE_SIMPLE_CFLAGS) src/ck-video/ck-video.c src/ck-video/ck-video-wayland.c $(CK_VIDEO_CORE_SRCS) $(VIEW_WL_SRCS) src/shared/session_utils.c src/shared/config_utils.c src/shared/about_dialog.c src/shared/cde_palette.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(VIDEO_LIBS),$(VIDEO_LIBS),-lavformat -lavcodec -lswscale -lswresample -lavutil) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) $(VIEW_WL_LIBS) $(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) -lXext -lpng -lasound -lpthread -lm
 
 # ck-clock (does not depend on CDE, only Motif/X11 + cairo)
 $(BIN_DIR)/ck-clock: src/ck-clock/ck-clock.c src/ck-clock/ck-clock-time.c src/ck-clock/ck-clock-calendar.c | $(BIN_DIR)
@@ -698,16 +706,20 @@ $(BUILD_DIR)/ck-browser-linux-dmabuf-protocol.o: $(BROWSER_GEN_DIR)/linux-dmabuf
 endif
 
 ifneq ($(WL_DMABUF_TEST_TARGET),)
+WL_DMABUF_CM_FLAGS := $(if $(WL_TEST_CM_XML),-DCK_HAVE_TEST_COLOR_MGMT,)
 WL_DMABUF_SRV_HDRS := \
 	$(WL_DMABUF_TEST_GEN)/xdg-shell-server-protocol.h \
 	$(WL_DMABUF_TEST_GEN)/linux-dmabuf-v1-server-protocol.h \
 	$(WL_DMABUF_TEST_GEN)/viewporter-server-protocol.h \
-	$(WL_DMABUF_TEST_GEN)/fifo-v1-server-protocol.h
+	$(WL_DMABUF_TEST_GEN)/fifo-v1-server-protocol.h \
+	$(if $(WL_TEST_CM_XML),$(WL_DMABUF_TEST_GEN)/color-management-v1-server-protocol.h,)
 WL_DMABUF_PROTO_SRCS := \
 	$(WL_DMABUF_TEST_GEN)/xdg-shell-protocol.c \
 	$(WL_DMABUF_TEST_GEN)/linux-dmabuf-v1-protocol.c \
 	$(WL_DMABUF_TEST_GEN)/viewporter-protocol.c \
-	$(WL_DMABUF_TEST_GEN)/fifo-v1-protocol.c
+	$(WL_DMABUF_TEST_GEN)/fifo-v1-protocol.c \
+	$(if $(WL_TEST_CM_XML),$(WL_DMABUF_TEST_GEN)/color-management-v1-protocol.c,)
+WL_DMABUF_CM_PROTO_OBJ := $(if $(WL_TEST_CM_XML),$(BUILD_DIR)/ck-wl-dmabuf-cm-proto.o,)
 
 $(WL_DMABUF_TEST_GEN)/xdg-shell-server-protocol.h: $(WL_TEST_XDG_XML)
 	@mkdir -p $(WL_DMABUF_TEST_GEN)
@@ -733,14 +745,25 @@ $(WL_DMABUF_TEST_GEN)/fifo-v1-server-protocol.h: $(WL_TEST_FIFO_XML)
 $(WL_DMABUF_TEST_GEN)/fifo-v1-protocol.c: $(WL_TEST_FIFO_XML)
 	@mkdir -p $(WL_DMABUF_TEST_GEN)
 	$(WL_TEST_SCANNER) private-code $< $@
+ifneq ($(WL_TEST_CM_XML),)
+$(WL_DMABUF_TEST_GEN)/color-management-v1-server-protocol.h: $(WL_TEST_CM_XML)
+	@mkdir -p $(WL_DMABUF_TEST_GEN)
+	$(WL_TEST_SCANNER) server-header $< $@
+$(WL_DMABUF_TEST_GEN)/color-management-v1-protocol.c: $(WL_TEST_CM_XML)
+	@mkdir -p $(WL_DMABUF_TEST_GEN)
+	$(WL_TEST_SCANNER) private-code $< $@
+$(BUILD_DIR)/ck-wl-dmabuf-cm-proto.o: $(WL_DMABUF_TEST_GEN)/color-management-v1-protocol.c $(WL_DMABUF_TEST_GEN)/color-management-v1-server-protocol.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $< -o $@
+endif
 
 $(WL_DMABUF_TEST_TARGET): tests/ck_wayland_dmabuf_test.cpp tests/ck_wayland_dmabuf_server.c \
     src/ck-browser/wayland_surface.cpp src/ck-browser/wayland_surface.h \
     src/ck-browser/wayland_input.cpp src/ck-browser/wayland_input.h \
     src/ck-view/ck-view-wayland.c src/ck-view/ck-view-wayland.h \
-    $(BROWSER_WL_HDRS) $(VIEW_WL_HDRS) $(WL_DMABUF_SRV_HDRS) $(WL_DMABUF_PROTO_SRCS) | $(MOTIF_ABI_GUARD)
+    $(BROWSER_WL_HDRS) $(VIEW_WL_HDRS) $(WL_DMABUF_SRV_HDRS) $(WL_DMABUF_PROTO_SRCS) $(WL_DMABUF_CM_PROTO_OBJ) | check-motif
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -I$(WL_DMABUF_TEST_GEN) -c tests/ck_wayland_dmabuf_server.c -o $(BUILD_DIR)/ck-wl-dmabuf-srv.o
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) $(WL_DMABUF_CM_FLAGS) -I$(WL_DMABUF_TEST_GEN) -c tests/ck_wayland_dmabuf_server.c -o $(BUILD_DIR)/ck-wl-dmabuf-srv.o
 	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $(WL_DMABUF_TEST_GEN)/xdg-shell-protocol.c -o $(BUILD_DIR)/ck-wl-dmabuf-xdg-proto.o
 	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $(WL_DMABUF_TEST_GEN)/linux-dmabuf-v1-protocol.c -o $(BUILD_DIR)/ck-wl-dmabuf-dmabuf-proto.o
 	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $(WL_DMABUF_TEST_GEN)/viewporter-protocol.c -o $(BUILD_DIR)/ck-wl-dmabuf-vp-proto.o
@@ -754,11 +777,39 @@ $(WL_DMABUF_TEST_TARGET): tests/ck_wayland_dmabuf_test.cpp tests/ck_wayland_dmab
 		$(BUILD_DIR)/ck-wl-dmabuf-dmabuf-proto.o \
 		$(BUILD_DIR)/ck-wl-dmabuf-vp-proto.o \
 		$(BUILD_DIR)/ck-wl-dmabuf-fifo-proto.o \
+		$(WL_DMABUF_CM_PROTO_OBJ) \
 		$(BUILD_DIR)/ck-wl-dmabuf-view.o \
 		$(BUILD_DIR)/ck-wl-dmabuf-bsurf.o \
 		$(BUILD_DIR)/ck-wl-dmabuf-binput.o \
 		-o $@ $(CDE_LDFLAGS) -lXm -lXt -lX11 $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) \
 		$(VIEW_WL_LIBS) $(WL_TEST_SERVER_LIBS) -Wl,--export-dynamic-symbol=ck_motif_prefer_x11 -lm
+
+ifneq ($(WL_VIDEO_PDF_TEST_TARGET),)
+$(WL_VIDEO_PDF_TEST_TARGET): tests/ck_video_pdf_wayland_test.c tests/ck_wayland_dmabuf_server.c \
+    src/ck-video/ck-video-wayland.c src/ck-video/ck-video-wayland.h \
+    $(CK_VIDEO_CORE_SRCS) $(CK_VIDEO_CORE_HDRS) \
+    src/ck-pdf/ck-pdf-wayland.c src/ck-pdf/ck-pdf-wayland.h src/ck-pdf/ck-pdf-doc.c src/ck-pdf/ck-pdf.h \
+    $(VIEW_WL_HDRS) $(WL_DMABUF_SRV_HDRS) $(WL_DMABUF_PROTO_SRCS) $(WL_DMABUF_CM_PROTO_OBJ) | check-motif
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) $(WL_DMABUF_CM_FLAGS) -I$(WL_DMABUF_TEST_GEN) -c tests/ck_wayland_dmabuf_server.c -o $(BUILD_DIR)/ck-wl-vidpdf-srv.o
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $(WL_DMABUF_TEST_GEN)/xdg-shell-protocol.c -o $(BUILD_DIR)/ck-wl-vidpdf-xdg-proto.o
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $(WL_DMABUF_TEST_GEN)/linux-dmabuf-v1-protocol.c -o $(BUILD_DIR)/ck-wl-vidpdf-dmabuf-proto.o
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $(WL_DMABUF_TEST_GEN)/viewporter-protocol.c -o $(BUILD_DIR)/ck-wl-vidpdf-vp-proto.o
+	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) -c $(WL_DMABUF_TEST_GEN)/fifo-v1-protocol.c -o $(BUILD_DIR)/ck-wl-vidpdf-fifo-proto.o
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(VIDEO_CFLAGS) $(PDF_CFLAGS) $(CAIRO_CFLAGS) $(VIEW_WL_FLAGS) $(PULSE_SIMPLE_CFLAGS) $(WL_DMABUF_CM_FLAGS) \
+		tests/ck_video_pdf_wayland_test.c \
+		src/ck-video/ck-video-wayland.c $(CK_VIDEO_CORE_SRCS) \
+		src/ck-pdf/ck-pdf-wayland.c src/ck-pdf/ck-pdf-doc.c \
+		$(BUILD_DIR)/ck-wl-vidpdf-srv.o \
+		$(BUILD_DIR)/ck-wl-vidpdf-xdg-proto.o \
+		$(BUILD_DIR)/ck-wl-vidpdf-dmabuf-proto.o \
+		$(BUILD_DIR)/ck-wl-vidpdf-vp-proto.o \
+		$(BUILD_DIR)/ck-wl-vidpdf-fifo-proto.o \
+		$(WL_DMABUF_CM_PROTO_OBJ) \
+		-o $@ $(CDE_LDFLAGS) -lXm -lXt -lX11 $(VIDEO_LIBS) $(PDF_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) \
+		$(if $(PULSE_SIMPLE_LIBS),$(PULSE_SIMPLE_LIBS),-lpulse-simple -lpulse) -lasound -lpthread \
+		$(VIEW_WL_LIBS) $(WL_TEST_SERVER_LIBS) -Wl,--export-dynamic-symbol=ck_motif_prefer_x11 -lm
+endif
 endif
 
 $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \

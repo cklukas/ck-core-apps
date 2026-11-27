@@ -65,6 +65,7 @@
 #include "../shared/session_utils.h"
 #include "icons/ck-video.l.pm"
 #include "icons/ck-video.m.pm"
+#include "ck-video-wayland.h"
 #include "plasma_video_gen.h"
 #include "video_engine.h"
 #include "video_icon_layout.h"
@@ -112,7 +113,8 @@ typedef struct {
     Widget audio_tracks_pulldown;
     Widget sub_tracks_pulldown;
 
-    /* MIT-SHM + double-buffered Pixmap viewport */
+    /* MIT-SHM + double-buffered Pixmap viewport + Wayland subsurface presenter */
+    CkVideoWaylandPresenter *wl_presenter;
     Pixmap video_backbuf;
     Dimension vbuf_w;
     Dimension vbuf_h;
@@ -222,6 +224,8 @@ typedef struct {
     Atom atom_open_file;
     Atom atom_open_path;
     Atom atom_wm_state;
+    Atom atom_state;
+    Atom atom_utf8;
 } CkVideoApp;
 
 static CkVideoApp g_app;
@@ -557,6 +561,43 @@ static bool ensure_video_ximage(Display *dpy, int w, int h)
 
 /* ---------- Viewport Rendering (MIT-SHM + Off-Screen Pixmap + Subtitles) ---------- */
 
+static void publish_video_state_property(void)
+{
+    if (!g_app.toplevel || !XtIsRealized(g_app.toplevel)) return;
+    Display *dpy = XtDisplay(g_app.toplevel);
+    Window win = XtWindow(g_app.toplevel);
+    if (!dpy || !win) return;
+    if (g_app.atom_state == None) {
+        g_app.atom_state = XInternAtom(dpy, "_CK_VIDEO_STATE", False);
+        g_app.atom_utf8 = XInternAtom(dpy, "UTF8_STRING", False);
+    }
+    CkVideoPresenterKind pk = ck_video_wayland_presenter_kind(g_app.wl_presenter);
+    char json[1024];
+    snprintf(json, sizeof(json),
+             "{\"has_media\":%s,\"playing\":%s,\"paused\":%s,\"width\":%d,\"height\":%d,"
+             "\"codec\":\"%s\",\"hw_decode\":%s,\"hw_backend\":\"%s\",\"is_hdr\":%s,"
+             "\"presenter\":\"%s\",\"device_scale\":%.2f,"
+             "\"dmabuf_frames\":%llu,\"shm_frames\":%llu,\"hdr_frames\":%llu,"
+             "\"frame_seq\":%llu}",
+             g_app.media_info.has_media ? "true" : "false",
+             g_app.live_state.playing ? "true" : "false",
+             g_app.live_state.paused ? "true" : "false",
+             g_app.media_info.width,
+             g_app.media_info.height,
+             g_app.media_info.video_codec,
+             g_app.media_info.hw_decode_active ? "true" : "false",
+             g_app.media_info.hw_backend[0] ? g_app.media_info.hw_backend : "software",
+             g_app.media_info.is_hdr ? "true" : "false",
+             ck_video_wayland_presenter_name(pk),
+             ck_video_wayland_scale(g_app.wl_presenter),
+             (unsigned long long)ck_video_wayland_dmabuf_frames(g_app.wl_presenter),
+             (unsigned long long)ck_video_wayland_shm_frames(g_app.wl_presenter),
+             (unsigned long long)ck_video_wayland_hdr_frames(g_app.wl_presenter),
+             (unsigned long long)g_app.live_state.frame_seq);
+    XChangeProperty(dpy, win, g_app.atom_state, g_app.atom_utf8, 8, PropModeReplace,
+                    (const unsigned char *)json, (int)strlen(json));
+}
+
 static void draw_video_viewport(bool force)
 {
     if (!g_app.video_canvas || !XtIsRealized(g_app.video_canvas)) return;
@@ -579,6 +620,39 @@ static void draw_video_viewport(bool force)
     if (!g_app.video_gc) {
         g_app.video_gc = XCreateGC(dpy, win, 0, NULL);
     }
+
+    /* Native Wayland subsurface presentation (zero-copy DRM_PRIME -> DMA-BUF + HDR10 + wp_fifo_v1,
+     * with 1:1 physical-DPI wl_shm subsurface fallback when CPU decoding is active). */
+    if (g_app.media_info.has_media && g_app.media_info.has_video && st->frame_seq > 0 &&
+        g_app.wl_presenter && ck_video_wayland_is_active(dpy)) {
+        CkVideoRect dst;
+        ck_video_compute_viewport_rect(g_app.media_info.width, g_app.media_info.height,
+                                       g_app.media_info.sar_num, g_app.media_info.sar_den,
+                                       g_app.aspect_mode, (int)cw, (int)ch, &dst);
+        if (force || cw != g_app.last_canvas_w || ch != g_app.last_canvas_h) {
+            XSetForeground(dpy, g_app.video_gc, BlackPixel(dpy, screen));
+            XFillRectangle(dpy, win, g_app.video_gc, 0, 0, cw, ch);
+        }
+        if (ck_video_wayland_present_engine(g_app.wl_presenter, g_app.video_canvas,
+                                            g_app.engine, &dst, st->subtitle_text)) {
+            if (st->frame_seq <= 3) {
+                ck_video_engine_get_media_info(g_app.engine, &g_app.media_info);
+            }
+            g_app.last_canvas_w = cw;
+            g_app.last_canvas_h = ch;
+            g_app.last_drawn_seq = st->frame_seq;
+            snprintf(g_app.last_drawn_sub, sizeof(g_app.last_drawn_sub), "%s", st->subtitle_text);
+            if (st->frame_seq <= 3 || (st->frame_seq % 30u) == 0u || force) {
+                publish_video_state_property();
+            }
+            return;
+        }
+    }
+
+    if (g_app.wl_presenter) {
+        ck_video_wayland_unmap(g_app.wl_presenter);
+    }
+
     if (g_app.video_backbuf == None || cw != g_app.vbuf_w || ch != g_app.vbuf_h) {
         Pixmap next = XCreatePixmap(dpy, win, cw, ch, (unsigned int)DefaultDepth(dpy, screen));
         if (g_app.video_backbuf != None) XFreePixmap(dpy, g_app.video_backbuf);
@@ -687,6 +761,7 @@ static void draw_video_viewport(bool force)
     g_app.last_canvas_h = ch;
     g_app.last_drawn_seq = st->frame_seq;
     snprintf(g_app.last_drawn_sub, sizeof(g_app.last_drawn_sub), "%s", st->subtitle_text);
+    publish_video_state_property();
 }
 
 /* ---------- Double-Buffered Status Bar ---------- */
@@ -1575,9 +1650,11 @@ static void update_ui_tick(bool force_redraw)
             snprintf(left, sizeof(left), "%s   %s / %s%s", state_lbl, pos_s, dur_s, ab_tag);
         }
         if (g_app.media_info.has_video) {
-            snprintf(right, sizeof(right), "%dx%d  %.2f fps  %s%s%s",
+            snprintf(right, sizeof(right), "%dx%d  %.2f fps  %s%s%s%s%s",
                      g_app.media_info.width, g_app.media_info.height,
                      g_app.media_info.fps, g_app.media_info.video_codec,
+                     g_app.media_info.hw_decode_active ? " [HW]" : "",
+                     g_app.media_info.is_hdr ? " [HDR]" : "",
                      g_app.media_info.has_audio ? " / " : "",
                      g_app.media_info.has_audio ? g_app.media_info.audio_codec : "");
         } else {
@@ -1987,8 +2064,10 @@ static void on_stream_info_cb(Widget w, XtPointer client_data, XtPointer call_da
     if (!g_app.media_info.has_media) {
         snprintf(buf, sizeof(buf), "No video file currently loaded.");
     } else {
+        ck_video_engine_get_media_info(g_app.engine, &g_app.media_info);
         char dur[32];
         format_time_hms(g_app.media_info.duration_us, dur, sizeof(dur));
+        CkVideoPresenterKind pk = ck_video_wayland_presenter_kind(g_app.wl_presenter);
         snprintf(buf, sizeof(buf),
                  "Title: %s\n"
                  "File: %s\n"
@@ -1996,6 +2075,9 @@ static void on_stream_info_cb(Widget w, XtPointer client_data, XtPointer call_da
                  "Duration: %s   |   Bitrate: %.1f kbps\n\n"
                  "Video Stream:\n"
                  "  Codec: %s (%s)\n"
+                 "  Decoder Backend: %s (%s)\n"
+                 "  Presenter: %s (%.2fx scale)\n"
+                 "  Color / Dynamic Range: %s\n"
                  "  Resolution: %d x %d (SAR %d:%d)\n"
                  "  Frame Rate: %.3f fps\n\n"
                  "Audio Stream:\n"
@@ -2007,6 +2089,11 @@ static void on_stream_info_cb(Widget w, XtPointer client_data, XtPointer call_da
                  dur, (double)g_app.media_info.bit_rate / 1000.0,
                  g_app.media_info.has_video ? g_app.media_info.video_codec : "(None)",
                  g_app.media_info.has_video ? g_app.media_info.pix_fmt_name : "-",
+                 g_app.media_info.hw_backend[0] ? g_app.media_info.hw_backend : "software",
+                 g_app.media_info.hw_decode_active ? "zero-copy hardware" : "CPU software",
+                 ck_video_wayland_presenter_name(pk),
+                 ck_video_wayland_scale(g_app.wl_presenter),
+                 g_app.media_info.hdr_summary[0] ? g_app.media_info.hdr_summary : "SDR (BT.709 / sRGB)",
                  g_app.media_info.width, g_app.media_info.height,
                  g_app.media_info.sar_num, g_app.media_info.sar_den,
                  g_app.media_info.fps,
@@ -2303,6 +2390,7 @@ static void toplevel_event_handler(Widget w, XtPointer client_data, XEvent *even
     if (event->type == UnmapNotify && event->xunmap.window == win) {
         g_app.map_unmapped = true;
         g_app.iconified = true;
+        if (g_app.wl_presenter) ck_video_wayland_unmap(g_app.wl_presenter);
     } else if (event->type == MapNotify && event->xmap.window == win) {
         g_app.map_unmapped = false;
         g_app.iconified = false;
@@ -2438,6 +2526,10 @@ static void on_quit_cb(Widget w, XtPointer client_data, XtPointer call_data)
         g_app.ui_timer = 0;
     }
     save_preferences();
+    if (g_app.wl_presenter) {
+        ck_video_wayland_destroy(g_app.wl_presenter);
+        g_app.wl_presenter = NULL;
+    }
     if (g_app.engine) {
         ck_video_engine_destroy(g_app.engine);
         g_app.engine = NULL;
@@ -2551,6 +2643,7 @@ int main(int argc, char **argv)
     free(session_id);
 
     g_app.engine = ck_video_engine_create();
+    g_app.wl_presenter = ck_video_wayland_create();
     load_preferences();
     ck_video_engine_get_state(g_app.engine, &g_app.live_state);
 

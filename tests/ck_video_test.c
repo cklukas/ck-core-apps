@@ -5,6 +5,15 @@
 #include "demos/plasma/plasma_renderer.h"
 
 #include <assert.h>
+#include <fcntl.h>
+#include <libavutil/frame.h>
+#include <libavutil/mastering_display_metadata.h>
+#if defined(__has_include)
+#if __has_include(<libavutil/hwcontext_drm.h>)
+#include <libavutil/hwcontext_drm.h>
+#define CK_TEST_HAVE_DRM_DESC 1
+#endif
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -358,6 +367,147 @@ static void test_encode_and_playback_engine(const char *tmp_dir)
     unlink(srt_path);
 }
 
+static void test_hdr10_metadata_and_drm_prime_mapping(const char *tmp_dir)
+{
+    /* 1. HDR10 PQ + SMPTE ST 2086 Mastering Display + MaxCLL/MaxFALL extraction */
+    AVFrame *fr = av_frame_alloc();
+    assert(fr != NULL);
+    fr->width = 3840;
+    fr->height = 2160;
+    fr->color_trc = AVCOL_TRC_SMPTE2084;
+    fr->color_primaries = AVCOL_PRI_BT2020;
+
+    AVMasteringDisplayMetadata *mdm = av_mastering_display_metadata_create_side_data(fr);
+    assert(mdm != NULL);
+    mdm->has_primaries = 1;
+    mdm->display_primaries[0][0] = (AVRational){ 708, 1000 };
+    mdm->display_primaries[0][1] = (AVRational){ 292, 1000 };
+    mdm->display_primaries[1][0] = (AVRational){ 170, 1000 };
+    mdm->display_primaries[1][1] = (AVRational){ 797, 1000 };
+    mdm->display_primaries[2][0] = (AVRational){ 131, 1000 };
+    mdm->display_primaries[2][1] = (AVRational){ 46, 1000 };
+    mdm->white_point[0] = (AVRational){ 3127, 10000 };
+    mdm->white_point[1] = (AVRational){ 3290, 10000 };
+    mdm->has_luminance = 1;
+    mdm->min_luminance = (AVRational){ 50, 10000 }; /* 0.0050 cd/m^2 */
+    mdm->max_luminance = (AVRational){ 1000, 1 };   /* 1000 cd/m^2 */
+
+    AVContentLightMetadata *cll = av_content_light_metadata_create_side_data(fr);
+    assert(cll != NULL);
+    cll->MaxCLL = 1000;
+    cll->MaxFALL = 400;
+
+    CkVideoHdrMetadata hm;
+    ck_video_extract_hdr_metadata_from_avframe(fr, &hm);
+    assert(hm.is_hdr);
+    assert(hm.transfer_function == CK_VIDEO_COLOR_TF_ST2084_PQ);
+    assert(hm.primaries == CK_VIDEO_COLOR_PRI_BT2020);
+    assert(hm.has_mastering_display_primaries);
+    assert(hm.display_primaries_rx == 708000 && hm.display_primaries_ry == 292000);
+    assert(hm.display_primaries_gx == 170000 && hm.display_primaries_gy == 797000);
+    assert(hm.display_primaries_bx == 131000 && hm.display_primaries_by == 46000);
+    assert(hm.white_point_x == 312700 && hm.white_point_y == 329000);
+    assert(hm.has_mastering_luminance);
+    assert(hm.min_luminance_10000 == 50);
+    assert(hm.max_luminance == 1000);
+    assert(hm.max_cll == 1000 && hm.max_fall == 400);
+
+    /* HLG + Display-P3 + SDR edge cases */
+    fr->color_trc = AVCOL_TRC_ARIB_STD_B67;
+    fr->color_primaries = AVCOL_PRI_UNSPECIFIED;
+    ck_video_extract_hdr_metadata_from_avframe(fr, &hm);
+    assert(hm.is_hdr);
+    assert(hm.transfer_function == CK_VIDEO_COLOR_TF_HLG);
+    assert(hm.primaries == CK_VIDEO_COLOR_PRI_BT2020);
+
+    fr->color_trc = AVCOL_TRC_IEC61966_2_1;
+    fr->color_primaries = AVCOL_PRI_SMPTE432;
+    ck_video_extract_hdr_metadata_from_avframe(fr, &hm);
+    assert(!hm.is_hdr);
+    assert(hm.transfer_function == CK_VIDEO_COLOR_TF_SRGB);
+    assert(hm.primaries == CK_VIDEO_COLOR_PRI_DISPLAY_P3);
+    av_frame_free(&fr);
+
+#ifdef CK_TEST_HAVE_DRM_DESC
+    /* 2. Single-layer & 2-layer VA-API AVDRMFrameDescriptor -> DMA-BUF plane mapping */
+    char p0_path[512], p1_path[512];
+    snprintf(p0_path, sizeof(p0_path), "%s/dmabuf_obj0.bin", tmp_dir);
+    snprintf(p1_path, sizeof(p1_path), "%s/dmabuf_obj1.bin", tmp_dir);
+    int fd0 = open(p0_path, O_CREAT | O_RDWR | O_TRUNC, 0600);
+    int fd1 = open(p1_path, O_CREAT | O_RDWR | O_TRUNC, 0600);
+    assert(fd0 >= 0 && fd1 >= 0);
+
+    /* 2a. Single-layer 2-plane NV12 sharing 1 DRM prime object fd */
+    AVDRMFrameDescriptor desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.nb_objects = 1;
+    desc.objects[0].fd = fd0;
+    desc.objects[0].size = 3840 * 2160 * 3 / 2;
+    desc.objects[0].format_modifier = 0ULL;
+    desc.nb_layers = 1;
+    desc.layers[0].format = 0x3231564eu; /* NV12 */
+    desc.layers[0].nb_planes = 2;
+    desc.layers[0].planes[0].object_index = 0;
+    desc.layers[0].planes[0].offset = 0;
+    desc.layers[0].planes[0].pitch = 3840;
+    desc.layers[0].planes[1].object_index = 0;
+    desc.layers[0].planes[1].offset = 3840 * 2160;
+    desc.layers[0].planes[1].pitch = 3840;
+
+    CkVideoDmabufFrame out;
+    assert(ck_video_map_drm_descriptor(&desc, 3840, 2160, &out));
+    assert(out.drm_format == 0x3231564eu);
+    assert(out.plane_count == 2);
+    assert(out.planes[0].fd >= 0 && out.planes[0].fd != fd0);
+    assert(out.planes[1].fd >= 0 && out.planes[1].fd != fd0 && out.planes[1].fd != out.planes[0].fd);
+    assert(out.planes[0].offset == 0 && out.planes[0].stride == 3840);
+    assert(out.planes[1].offset == 3840u * 2160u && out.planes[1].stride == 3840);
+    ck_video_dmabuf_frame_release(&out);
+    assert(out.plane_count == 0 && out.planes[0].fd == -1 && out.planes[1].fd == -1);
+    /* Source fd0 must still be valid after releasing duplicated fds */
+    assert(fcntl(fd0, F_GETFD) >= 0);
+
+    /* 2b. Two-layer VA-API 10-bit R16 + GR32 -> coalesced P010 across 2 object fds */
+    memset(&desc, 0, sizeof(desc));
+    desc.nb_objects = 2;
+    desc.objects[0].fd = fd0;
+    desc.objects[0].format_modifier = 0x0100000000000002ULL;
+    desc.objects[1].fd = fd1;
+    desc.objects[1].format_modifier = 0x0100000000000002ULL;
+    desc.nb_layers = 2;
+    desc.layers[0].format = 0x20363152u; /* 'R','1','6',' ' */
+    desc.layers[0].nb_planes = 1;
+    desc.layers[0].planes[0].object_index = 0;
+    desc.layers[0].planes[0].offset = 0;
+    desc.layers[0].planes[0].pitch = 7680;
+    desc.layers[1].format = 0x32335247u; /* 'G','R','3','2' */
+    desc.layers[1].nb_planes = 1;
+    desc.layers[1].planes[0].object_index = 1;
+    desc.layers[1].planes[0].offset = 64;
+    desc.layers[1].planes[0].pitch = 7680;
+
+    assert(ck_video_map_drm_descriptor(&desc, 3840, 2160, &out));
+    assert(out.drm_format == 0x30313050u); /* P010 */
+    assert(out.plane_count == 2);
+    assert(out.planes[0].stride == 7680 && out.planes[0].offset == 0);
+    assert(out.planes[1].stride == 7680 && out.planes[1].offset == 64);
+    assert(out.planes[0].modifier == 0x0100000000000002ULL);
+    ck_video_dmabuf_frame_release(&out);
+
+    /* 2c. Reject invalid object_index and negative fd without leaking */
+    desc.layers[1].planes[0].object_index = 2; /* >= nb_objects */
+    assert(!ck_video_map_drm_descriptor(&desc, 3840, 2160, &out));
+    assert(out.planes[0].fd == -1);
+
+    close(fd0);
+    close(fd1);
+    unlink(p0_path);
+    unlink(p1_path);
+#else
+    (void)tmp_dir;
+#endif
+}
+
 int main(void)
 {
     const char *base_tmp = getenv("TMPDIR");
@@ -373,6 +523,7 @@ int main(void)
     test_aspect_fill_icon_crop();
     test_subtitles_and_videos_dir(tmp_dir);
     test_encode_and_playback_engine(tmp_dir);
+    test_hdr10_metadata_and_drm_prime_mapping(tmp_dir);
 
     rmdir(tmp_dir);
     printf("ck-video-test: all checks passed.\n");

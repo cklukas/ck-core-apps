@@ -33,6 +33,18 @@ cairo_surface_t *ck_pdf_doc_render_page(const CkPdfDoc *doc,
                                         int page_index,
                                         double scale);
 
+/* Render a clipped physical-pixel tile [tile_x .. tile_x+tile_w) x [tile_y .. tile_y+tile_h)
+ * of `page_index` rasterized at `phys_scale` (zoom * output_scale) without allocating a
+ * whole-page bitmap. Clamps tile dimensions at the right/bottom page edge; returns NULL
+ * when out of bounds. */
+cairo_surface_t *ck_pdf_doc_render_page_tile(const CkPdfDoc *doc,
+                                             int page_index,
+                                             double phys_scale,
+                                             int tile_x,
+                                             int tile_y,
+                                             int tile_w,
+                                             int tile_h);
+
 int ck_pdf_doc_get_outline(const CkPdfDoc *doc,
                            CkPdfOutlineItem **out_items,
                            int *out_count);

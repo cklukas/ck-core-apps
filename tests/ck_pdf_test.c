@@ -91,6 +91,51 @@ int main(void)
     assert(cairo_image_surface_get_height(surf) == 842);
     cairo_surface_destroy(surf);
 
+    /* Verify crisp native-DPI 512x512 tile rendering matches full-page rasterization
+     * at 2.0x HiDPI scale (including clamped right/bottom edge tiles and OOB bounds). */
+    {
+        const double hi_scale = 2.0;
+        cairo_surface_t *full_hi = ck_pdf_doc_render_page(doc, 0, hi_scale);
+        assert(full_hi != NULL);
+        int fw = cairo_image_surface_get_width(full_hi);
+        int fh = cairo_image_surface_get_height(full_hi);
+        assert(fw == 1190 && fh == 1684);
+        const unsigned char *f_data = cairo_image_surface_get_data(full_hi);
+        int f_stride = cairo_image_surface_get_stride(full_hi);
+
+        for (int ty = 0; ty < fh; ty += 512) {
+            for (int tx = 0; tx < fw; tx += 512) {
+                cairo_surface_t *tile = ck_pdf_doc_render_page_tile(doc, 0, hi_scale, tx, ty, 512, 512);
+                assert(tile != NULL);
+                int exp_w = (tx + 512 <= fw) ? 512 : (fw - tx);
+                int exp_h = (ty + 512 <= fh) ? 512 : (fh - ty);
+                assert(cairo_image_surface_get_width(tile) == exp_w);
+                assert(cairo_image_surface_get_height(tile) == exp_h);
+
+                const unsigned char *t_data = cairo_image_surface_get_data(tile);
+                int t_stride = cairo_image_surface_get_stride(tile);
+                long max_diff = 0;
+                for (int y = 0; y < exp_h; ++y) {
+                    const unsigned char *fr_row = f_data + (ty + y) * f_stride + tx * 4;
+                    const unsigned char *tr_row = t_data + y * t_stride;
+                    for (int b = 0; b < exp_w * 4; ++b) {
+                        long d = labs((long)fr_row[b] - (long)tr_row[b]);
+                        if (d > max_diff) max_diff = d;
+                    }
+                }
+                /* Tile rasterization must align identically with full-page Poppler render */
+                assert(max_diff <= 2);
+                cairo_surface_destroy(tile);
+            }
+        }
+        assert(ck_pdf_doc_render_page_tile(doc, 0, hi_scale, fw, 0, 512, 512) == NULL);
+        assert(ck_pdf_doc_render_page_tile(doc, 0, hi_scale, 0, fh, 512, 512) == NULL);
+        assert(ck_pdf_doc_render_page_tile(doc, 0, hi_scale, -1, 0, 512, 512) == NULL);
+        assert(ck_pdf_doc_render_page_tile(doc, 0, hi_scale, 0, 0, 0, 512) == NULL);
+        assert(ck_pdf_doc_render_page_tile(doc, 99, hi_scale, 0, 0, 512, 512) == NULL);
+        cairo_surface_destroy(full_hi);
+    }
+
     /* Outline check */
     CkPdfOutlineItem *outline = NULL;
     int outline_cnt = 0;

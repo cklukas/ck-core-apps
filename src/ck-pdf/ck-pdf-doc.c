@@ -154,6 +154,56 @@ cairo_surface_t *ck_pdf_doc_render_page(const CkPdfDoc *doc,
     return surf;
 }
 
+cairo_surface_t *ck_pdf_doc_render_page_tile(const CkPdfDoc *doc,
+                                             int page_index,
+                                             double phys_scale,
+                                             int tile_x,
+                                             int tile_y,
+                                             int tile_w,
+                                             int tile_h)
+{
+    if (!doc || !doc->poppler_doc || page_index < 0 || page_index >= doc->page_count) return NULL;
+    if (tile_w < 1 || tile_h < 1 || tile_x < 0 || tile_y < 0) return NULL;
+    if (phys_scale <= 0.05) phys_scale = 0.05;
+    if (phys_scale > 16.0) phys_scale = 16.0;
+
+    PopplerPage *page = poppler_document_get_page(doc->poppler_doc, page_index);
+    if (!page) return NULL;
+
+    double pw = 0.0, ph = 0.0;
+    poppler_page_get_size(page, &pw, &ph);
+    int full_w = (int)ceil(pw * phys_scale);
+    int full_h = (int)ceil(ph * phys_scale);
+    if (full_w < 1) full_w = 1;
+    if (full_h < 1) full_h = 1;
+
+    if (tile_x >= full_w || tile_y >= full_h) {
+        g_object_unref(page);
+        return NULL;
+    }
+
+    int eff_w = tile_w;
+    int eff_h = tile_h;
+    if (tile_x + eff_w > full_w) eff_w = full_w - tile_x;
+    if (tile_y + eff_h > full_h) eff_h = full_h - tile_y;
+
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, eff_w, eff_h);
+    cairo_t *cr = cairo_create(surf);
+
+    /* Crisp white paper sheet */
+    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+    cairo_paint(cr);
+
+    cairo_translate(cr, -(double)tile_x, -(double)tile_y);
+    cairo_scale(cr, phys_scale, phys_scale);
+    poppler_page_render(page, cr);
+
+    cairo_destroy(cr);
+    g_object_unref(page);
+    cairo_surface_flush(surf);
+    return surf;
+}
+
 static void walk_outline_iter(PopplerDocument *pdoc,
                               PopplerIndexIter *iter,
                               int depth,

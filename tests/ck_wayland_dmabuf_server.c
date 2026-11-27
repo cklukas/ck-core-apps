@@ -15,6 +15,9 @@
 #include "linux-dmabuf-v1-server-protocol.h"
 #include "viewporter-server-protocol.h"
 #include "fifo-v1-server-protocol.h"
+#ifdef CK_HAVE_TEST_COLOR_MGMT
+#include "color-management-v1-server-protocol.h"
+#endif
 
 typedef struct DmabufSrv DmabufSrv;
 
@@ -25,6 +28,7 @@ typedef struct {
     int32_t w;
     int32_t h;
     uint32_t fmt;
+    uint32_t plane_count;
 } DmabufBufState;
 
 typedef struct {
@@ -44,13 +48,30 @@ struct DmabufSrv {
     const char *state_file;
     int subsurf_created;
     int dmabuf_imports;
+    int dmabuf_multiplane_imports;
     int dmabuf_commits;
+    int shm_commits;
+    uint32_t last_dmabuf_fmt;
+    uint32_t last_plane_count;
+    uint32_t last_p1_offset;
+    uint32_t last_p1_stride;
     uint32_t import_px0[16];
     uint32_t commit_px0[16];
     int vp_dst_calls;
     int fifo_objs;
     int fifo_set_calls;
     int fifo_wait_calls;
+    int cm_created_descs;
+    int cm_surf_sets;
+    int cm_surf_unsets;
+    uint32_t cm_last_tf;
+    uint32_t cm_last_primaries;
+    uint32_t cm_last_min_lum;
+    uint32_t cm_last_max_lum;
+    uint32_t cm_last_max_cll;
+    uint32_t cm_last_max_fall;
+    int32_t cm_last_rx;
+    uint32_t cm_next_id;
 };
 
 static void noop_destroy(struct wl_client *c, struct wl_resource *r)
@@ -68,11 +89,27 @@ static void write_state(DmabufSrv *srv)
     if (!f) return;
     fprintf(f, "subsurf_created=%d\n", srv->subsurf_created);
     fprintf(f, "dmabuf_imports=%d\n", srv->dmabuf_imports);
+    fprintf(f, "dmabuf_multiplane_imports=%d\n", srv->dmabuf_multiplane_imports);
     fprintf(f, "dmabuf_commits=%d\n", srv->dmabuf_commits);
+    fprintf(f, "shm_commits=%d\n", srv->shm_commits);
+    fprintf(f, "last_dmabuf_fmt=0x%08x\n", srv->last_dmabuf_fmt);
+    fprintf(f, "last_plane_count=%u\n", srv->last_plane_count);
+    fprintf(f, "last_p1_offset=%u\n", srv->last_p1_offset);
+    fprintf(f, "last_p1_stride=%u\n", srv->last_p1_stride);
     fprintf(f, "vp_dst_calls=%d\n", srv->vp_dst_calls);
     fprintf(f, "fifo_objs=%d\n", srv->fifo_objs);
     fprintf(f, "fifo_set_calls=%d\n", srv->fifo_set_calls);
     fprintf(f, "fifo_wait_calls=%d\n", srv->fifo_wait_calls);
+    fprintf(f, "cm_created_descs=%d\n", srv->cm_created_descs);
+    fprintf(f, "cm_surf_sets=%d\n", srv->cm_surf_sets);
+    fprintf(f, "cm_surf_unsets=%d\n", srv->cm_surf_unsets);
+    fprintf(f, "cm_last_tf=%u\n", srv->cm_last_tf);
+    fprintf(f, "cm_last_primaries=%u\n", srv->cm_last_primaries);
+    fprintf(f, "cm_last_min_lum=%u\n", srv->cm_last_min_lum);
+    fprintf(f, "cm_last_max_lum=%u\n", srv->cm_last_max_lum);
+    fprintf(f, "cm_last_max_cll=%u\n", srv->cm_last_max_cll);
+    fprintf(f, "cm_last_max_fall=%u\n", srv->cm_last_max_fall);
+    fprintf(f, "cm_last_rx=%d\n", srv->cm_last_rx);
     int ni = srv->dmabuf_imports < 16 ? srv->dmabuf_imports : 16;
     for (int i = 0; i < ni; ++i) {
         fprintf(f, "import_px0_%d=0x%08x\n", i, srv->import_px0[i]);
@@ -185,6 +222,9 @@ static void surf_commit(struct wl_client *c, struct wl_resource *r)
             }
             srv->dmabuf_commits++;
             write_state(srv);
+        } else {
+            srv->shm_commits++;
+            write_state(srv);
         }
         wl_buffer_send_release(b);
     }
@@ -280,11 +320,13 @@ static const struct wl_output_interface g_out_impl = { .release = noop_destroy }
 static void bind_out(struct wl_client *c, void *d, uint32_t ver, uint32_t id)
 {
     uint32_t v = ver < 4 ? ver : 4;
+    const char *sc_env = getenv("CK_WL_SRV_SCALE");
+    int out_scale = (sc_env && atoi(sc_env) >= 1) ? atoi(sc_env) : 1;
     struct wl_resource *r = wl_resource_create(c, &wl_output_interface, (int)v, id);
     wl_resource_set_implementation(r, &g_out_impl, d, NULL);
     wl_output_send_geometry(r, 0, 0, 508, 285, WL_OUTPUT_SUBPIXEL_UNKNOWN, "CK", "OUT-1", WL_OUTPUT_TRANSFORM_NORMAL);
-    wl_output_send_mode(r, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, 1280, 800, 60000);
-    if (v >= 2) wl_output_send_scale(r, 1);
+    wl_output_send_mode(r, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, 1280 * out_scale, 800 * out_scale, 60000);
+    if (v >= 2) wl_output_send_scale(r, out_scale);
     if (v >= 4) wl_output_send_name(r, "OUT-1");
     if (v >= 2) wl_output_send_done(r);
 }
@@ -425,6 +467,9 @@ typedef struct {
     int fd;
     uint32_t offset;
     uint32_t stride;
+    uint32_t plane_count;
+    uint32_t p1_offset;
+    uint32_t p1_stride;
     bool has_plane0;
 } ParamsState;
 
@@ -442,7 +487,18 @@ static void dbp_add(struct wl_client *c, struct wl_resource *r, int32_t fd,
 {
     (void)c; (void)mod_hi; (void)mod_lo;
     ParamsState *ps = wl_resource_get_user_data(r);
-    if (!ps || plane_idx != 0) {
+    if (!ps) {
+        if (fd >= 0) close(fd);
+        return;
+    }
+    if (plane_idx + 1 > ps->plane_count) {
+        ps->plane_count = plane_idx + 1;
+    }
+    if (plane_idx == 1) {
+        ps->p1_offset = offset;
+        ps->p1_stride = stride;
+    }
+    if (plane_idx != 0) {
         if (fd >= 0) close(fd);
         return;
     }
@@ -472,12 +528,20 @@ static void dbp_create_immed(struct wl_client *c, struct wl_resource *r, uint32_
         bs->w = w;
         bs->h = h;
         bs->fmt = fmt;
+        bs->plane_count = ps->plane_count;
         uint32_t px = read_dmabuf_px0(bs);
         if (ps->srv) {
             if (ps->srv->dmabuf_imports < 16) {
                 ps->srv->import_px0[ps->srv->dmabuf_imports] = px;
             }
             ps->srv->dmabuf_imports++;
+            if (ps->plane_count >= 2) {
+                ps->srv->dmabuf_multiplane_imports++;
+                ps->srv->last_p1_offset = ps->p1_offset;
+                ps->srv->last_p1_stride = ps->p1_stride;
+            }
+            ps->srv->last_dmabuf_fmt = fmt;
+            ps->srv->last_plane_count = ps->plane_count;
             write_state(ps->srv);
         }
     }
@@ -492,23 +556,29 @@ static const struct zwp_linux_dmabuf_feedback_v1_interface g_dbfb_impl = {
 };
 static void send_dmabuf_feedback(struct wl_resource *fbr)
 {
+    const char *vid_env = getenv("CK_WL_SRV_VIDEO_FORMATS");
+    bool want_vid = (vid_env && strcmp(vid_env, "1") == 0);
     struct {
         uint32_t format;
         uint32_t pad;
         uint64_t modifier;
-    } table[2] = {
+    } table[4] = {
         { 0x34325241u /* ARGB8888 */, 0u, 0ULL /* LINEAR */ },
         { 0x34324241u /* ABGR8888 */, 0u, 0ULL /* LINEAR */ },
+        { 0x3231564eu /* NV12 */,     0u, 0ULL /* LINEAR */ },
+        { 0x30313050u /* P010 */,     0u, 0ULL /* LINEAR */ },
     };
+    size_t n_entries = want_vid ? 4u : 2u;
+    size_t tbl_bytes = n_entries * sizeof(table[0]);
     int fd = memfd_create("ck-dmabuf-test-table", MFD_CLOEXEC);
     if (fd < 0) return;
-    if (ftruncate(fd, (off_t)sizeof(table)) == 0) {
-        void *mp = mmap(NULL, sizeof(table), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (ftruncate(fd, (off_t)tbl_bytes) == 0) {
+        void *mp = mmap(NULL, tbl_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         if (mp != MAP_FAILED) {
-            memcpy(mp, table, sizeof(table));
-            munmap(mp, sizeof(table));
+            memcpy(mp, table, tbl_bytes);
+            munmap(mp, tbl_bytes);
         }
-        zwp_linux_dmabuf_feedback_v1_send_format_table(fbr, fd, (uint32_t)sizeof(table));
+        zwp_linux_dmabuf_feedback_v1_send_format_table(fbr, fd, (uint32_t)tbl_bytes);
     }
     close(fd);
     struct wl_array dev_arr;
@@ -521,9 +591,10 @@ static void send_dmabuf_feedback(struct wl_resource *fbr)
 
     struct wl_array idx_arr;
     wl_array_init(&idx_arr);
-    uint16_t *idxs = wl_array_add(&idx_arr, 2 * sizeof(uint16_t));
-    idxs[0] = 0;
-    idxs[1] = 1;
+    uint16_t *idxs = wl_array_add(&idx_arr, n_entries * sizeof(uint16_t));
+    for (size_t i = 0; i < n_entries; ++i) {
+        idxs[i] = (uint16_t)i;
+    }
     zwp_linux_dmabuf_feedback_v1_send_tranche_formats(fbr, &idx_arr);
     wl_array_release(&idx_arr);
 
@@ -566,6 +637,224 @@ static void bind_dmabuf(struct wl_client *c, void *d, uint32_t ver, uint32_t id)
     wl_resource_set_implementation(r, &g_dmabuf_impl, d, NULL);
 }
 
+#ifdef CK_HAVE_TEST_COLOR_MGMT
+typedef struct {
+    DmabufSrv *srv;
+    uint32_t tf;
+    uint32_t primaries;
+    uint32_t min_lum;
+    uint32_t max_lum;
+    uint32_t max_cll;
+    uint32_t max_fall;
+    int32_t rx;
+} CmDescData;
+
+static void free_cm_desc(struct wl_resource *r)
+{
+    free(wl_resource_get_user_data(r));
+}
+
+static void cm_desc_get_info(struct wl_client *c, struct wl_resource *r, uint32_t info_id)
+{
+    (void)c; (void)r; (void)info_id;
+}
+static const struct wp_image_description_v1_interface g_cm_desc_impl = {
+    .destroy = noop_destroy,
+    .get_information = cm_desc_get_info,
+};
+
+static void cm_params_create(struct wl_client *c, struct wl_resource *r, uint32_t desc_id)
+{
+    CmDescData *p = wl_resource_get_user_data(r);
+    CmDescData *copy = calloc(1, sizeof(*copy));
+    if (p && copy) *copy = *p;
+    struct wl_resource *dr = wl_resource_create(
+        c, &wp_image_description_v1_interface, wl_resource_get_version(r), desc_id);
+    wl_resource_set_implementation(dr, &g_cm_desc_impl, copy, free_cm_desc);
+    if (p && p->srv) {
+        p->srv->cm_created_descs++;
+        p->srv->cm_last_tf = p->tf;
+        p->srv->cm_last_primaries = p->primaries;
+        p->srv->cm_last_min_lum = p->min_lum;
+        p->srv->cm_last_max_lum = p->max_lum;
+        p->srv->cm_last_max_cll = p->max_cll;
+        p->srv->cm_last_max_fall = p->max_fall;
+        p->srv->cm_last_rx = p->rx;
+        write_state(p->srv);
+        wp_image_description_v1_send_ready(dr, ++p->srv->cm_next_id);
+    } else {
+        wp_image_description_v1_send_ready(dr, 1);
+    }
+    wl_resource_destroy(r);
+}
+static void cm_params_tf_named(struct wl_client *c, struct wl_resource *r, uint32_t tf)
+{
+    (void)c;
+    CmDescData *p = wl_resource_get_user_data(r);
+    if (p) p->tf = tf;
+}
+static void cm_params_tf_power(struct wl_client *c, struct wl_resource *r, uint32_t eexp)
+{
+    (void)c; (void)r; (void)eexp;
+}
+static void cm_params_prim_named(struct wl_client *c, struct wl_resource *r, uint32_t prim)
+{
+    (void)c;
+    CmDescData *p = wl_resource_get_user_data(r);
+    if (p) p->primaries = prim;
+}
+static void cm_params_prim(struct wl_client *c, struct wl_resource *r,
+                           int32_t rx, int32_t ry, int32_t gx, int32_t gy,
+                           int32_t bx, int32_t by, int32_t wx, int32_t wy)
+{
+    (void)c; (void)r; (void)rx; (void)ry; (void)gx; (void)gy; (void)bx; (void)by; (void)wx; (void)wy;
+}
+static void cm_params_lums(struct wl_client *c, struct wl_resource *r,
+                           uint32_t min_l, uint32_t max_l, uint32_t ref_l)
+{
+    (void)c; (void)r; (void)min_l; (void)max_l; (void)ref_l;
+}
+static void cm_params_mdm_prim(struct wl_client *c, struct wl_resource *r,
+                               int32_t rx, int32_t ry, int32_t gx, int32_t gy,
+                               int32_t bx, int32_t by, int32_t wx, int32_t wy)
+{
+    (void)c; (void)ry; (void)gx; (void)gy; (void)bx; (void)by; (void)wx; (void)wy;
+    CmDescData *p = wl_resource_get_user_data(r);
+    if (p) p->rx = rx;
+}
+static void cm_params_mdm_lum(struct wl_client *c, struct wl_resource *r,
+                              uint32_t min_l, uint32_t max_l)
+{
+    (void)c;
+    CmDescData *p = wl_resource_get_user_data(r);
+    if (p) { p->min_lum = min_l; p->max_lum = max_l; }
+}
+static void cm_params_max_cll(struct wl_client *c, struct wl_resource *r, uint32_t cll)
+{
+    (void)c;
+    CmDescData *p = wl_resource_get_user_data(r);
+    if (p) p->max_cll = cll;
+}
+static void cm_params_max_fall(struct wl_client *c, struct wl_resource *r, uint32_t fall)
+{
+    (void)c;
+    CmDescData *p = wl_resource_get_user_data(r);
+    if (p) p->max_fall = fall;
+}
+static const struct wp_image_description_creator_params_v1_interface g_cm_params_impl = {
+    .create = cm_params_create,
+    .set_tf_named = cm_params_tf_named,
+    .set_tf_power = cm_params_tf_power,
+    .set_primaries_named = cm_params_prim_named,
+    .set_primaries = cm_params_prim,
+    .set_luminances = cm_params_lums,
+    .set_mastering_display_primaries = cm_params_mdm_prim,
+    .set_mastering_luminance = cm_params_mdm_lum,
+    .set_max_cll = cm_params_max_cll,
+    .set_max_fall = cm_params_max_fall,
+};
+
+static void cm_surf_set_desc(struct wl_client *c, struct wl_resource *r,
+                             struct wl_resource *desc_r, uint32_t intent)
+{
+    (void)c; (void)intent;
+    DmabufSrv *srv = wl_resource_get_user_data(r);
+    CmDescData *d = desc_r ? wl_resource_get_user_data(desc_r) : NULL;
+    if (srv) {
+        srv->cm_surf_sets++;
+        if (d) {
+            srv->cm_last_tf = d->tf;
+            srv->cm_last_primaries = d->primaries;
+            srv->cm_last_min_lum = d->min_lum;
+            srv->cm_last_max_lum = d->max_lum;
+            srv->cm_last_max_cll = d->max_cll;
+            srv->cm_last_max_fall = d->max_fall;
+            srv->cm_last_rx = d->rx;
+        }
+        write_state(srv);
+    }
+}
+static void cm_surf_unset_desc(struct wl_client *c, struct wl_resource *r)
+{
+    (void)c;
+    DmabufSrv *srv = wl_resource_get_user_data(r);
+    if (srv) {
+        srv->cm_surf_unsets++;
+        write_state(srv);
+    }
+}
+static const struct wp_color_management_surface_v1_interface g_cm_surf_impl = {
+    .destroy = noop_destroy,
+    .set_image_description = cm_surf_set_desc,
+    .unset_image_description = cm_surf_unset_desc,
+};
+
+static void cm_get_output(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *out)
+{
+    (void)c; (void)r; (void)id; (void)out;
+}
+static void cm_get_surface(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *surf)
+{
+    (void)surf;
+    DmabufSrv *srv = wl_resource_get_user_data(r);
+    struct wl_resource *sr = wl_resource_create(
+        c, &wp_color_management_surface_v1_interface, wl_resource_get_version(r), id);
+    wl_resource_set_implementation(sr, &g_cm_surf_impl, srv, NULL);
+}
+static void cm_get_surf_fb(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *surf)
+{
+    (void)c; (void)r; (void)id; (void)surf;
+}
+static void cm_create_icc(struct wl_client *c, struct wl_resource *r, uint32_t id)
+{
+    (void)c; (void)r; (void)id;
+}
+static void cm_create_param(struct wl_client *c, struct wl_resource *r, uint32_t id)
+{
+    DmabufSrv *srv = wl_resource_get_user_data(r);
+    CmDescData *p = calloc(1, sizeof(*p));
+    if (p) p->srv = srv;
+    struct wl_resource *pr = wl_resource_create(
+        c, &wp_image_description_creator_params_v1_interface, wl_resource_get_version(r), id);
+    wl_resource_set_implementation(pr, &g_cm_params_impl, p, free_cm_desc);
+}
+static void cm_create_scrgb(struct wl_client *c, struct wl_resource *r, uint32_t id)
+{
+    (void)c; (void)r; (void)id;
+}
+static void cm_get_desc(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *ref)
+{
+    (void)c; (void)r; (void)id; (void)ref;
+}
+static const struct wp_color_manager_v1_interface g_cm_mgr_impl = {
+    .destroy = noop_destroy,
+    .get_output = cm_get_output,
+    .get_surface = cm_get_surface,
+    .get_surface_feedback = cm_get_surf_fb,
+    .create_icc_creator = cm_create_icc,
+    .create_parametric_creator = cm_create_param,
+    .create_windows_scrgb = cm_create_scrgb,
+    .get_image_description = cm_get_desc,
+};
+static void bind_cm(struct wl_client *c, void *d, uint32_t ver, uint32_t id)
+{
+    (void)ver;
+    struct wl_resource *r = wl_resource_create(c, &wp_color_manager_v1_interface, 1, id);
+    wl_resource_set_implementation(r, &g_cm_mgr_impl, d, NULL);
+    wp_color_manager_v1_send_supported_intent(r, WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
+    wp_color_manager_v1_send_supported_feature(r, WP_COLOR_MANAGER_V1_FEATURE_PARAMETRIC);
+    wp_color_manager_v1_send_supported_feature(r, WP_COLOR_MANAGER_V1_FEATURE_SET_MASTERING_DISPLAY_PRIMARIES);
+    wp_color_manager_v1_send_supported_tf_named(r, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB);
+    wp_color_manager_v1_send_supported_tf_named(r, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_BT1886);
+    wp_color_manager_v1_send_supported_tf_named(r, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ);
+    wp_color_manager_v1_send_supported_tf_named(r, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG);
+    wp_color_manager_v1_send_supported_primaries_named(r, WP_COLOR_MANAGER_V1_PRIMARIES_SRGB);
+    wp_color_manager_v1_send_supported_primaries_named(r, WP_COLOR_MANAGER_V1_PRIMARIES_DISPLAY_P3);
+    wp_color_manager_v1_send_supported_primaries_named(r, WP_COLOR_MANAGER_V1_PRIMARIES_BT2020);
+    wp_color_manager_v1_send_done(r);
+}
+#endif /* CK_HAVE_TEST_COLOR_MGMT */
+
 int ck_wayland_dmabuf_server_run(const char *sock_name, const char *sync_dir, const char *state_file)
 {
     DmabufSrv srv;
@@ -587,6 +876,9 @@ int ck_wayland_dmabuf_server_run(const char *sock_name, const char *sync_dir, co
     wl_global_create(srv.dpy, &wp_viewporter_interface, 1, &srv, bind_vpm);
     wl_global_create(srv.dpy, &wp_fifo_manager_v1_interface, 1, &srv, bind_fifo);
     wl_global_create(srv.dpy, &zwp_linux_dmabuf_v1_interface, 4, &srv, bind_dmabuf);
+#ifdef CK_HAVE_TEST_COLOR_MGMT
+    wl_global_create(srv.dpy, &wp_color_manager_v1_interface, 1, &srv, bind_cm);
+#endif
 
     char ready_path[512];
     snprintf(ready_path, sizeof(ready_path), "%s/srv.ready", sync_dir);

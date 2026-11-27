@@ -56,8 +56,13 @@ ifeq ($(VIDEO_LIBS),)
   $(warning FFmpeg dev headers not found; skipping default ck-video build. Install: sudo apt-get install libavcodec-dev libavformat-dev libswscale-dev libswresample-dev libavutil-dev)
 endif
 
+CEF_AVAILABLE := $(and $(CEF_WRAPPER_SRCS),$(wildcard third_party/cef/lib/libcef.*))
+ifeq ($(CEF_AVAILABLE),)
+  $(warning CEF SDK wrapper sources / libcef not found under third_party/cef; skipping default ck-browser build)
+else
 $(CEF_WRAPPER_LIB): $(CEF_WRAPPER_OBJS)
 	$(AR) rcs $@ $^
+endif
 
 $(BUILD_DIR)/cef-wrapper/%.o: $(CEF_WRAPPER_SRC_DIR)/%.cc
 	@mkdir -p $(dir $@)
@@ -84,7 +89,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-magnifier \
             $(BIN_DIR)/ck-eyes \
             $(BIN_DIR)/ck-coins \
-            $(BIN_DIR)/ck-browser \
+            $(if $(CEF_AVAILABLE),$(BIN_DIR)/ck-browser,) \
             $(BIN_DIR)/ck-nibbles \
             $(BIN_DIR)/ck-mines \
             $(BIN_DIR)/ck-plasma-1 \

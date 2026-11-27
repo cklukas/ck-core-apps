@@ -347,8 +347,12 @@ int main(int argc, char **argv)
     int cli_status = 0;
     assert(waitpid(cli_pid, &cli_status, 0) == cli_pid);
 
-    /* 3. Also run standalone dual-runtime ck-plasma-1 against the 2x HiDPI Wayland server */
+    /* 3a. Standalone dual-runtime ck-plasma-1 against 2x HiDPI Wayland server with live pool rotation */
     char plasma_bin[1024];
+    char plasma_state_ok[1024];
+    char plasma_state_fb[1024];
+    snprintf(plasma_state_ok, sizeof(plasma_state_ok), "%s/plasma_ok.json", run_dir);
+    snprintf(plasma_state_fb, sizeof(plasma_state_fb), "%s/plasma_fb.json", run_dir);
     {
         const char *slash = strrchr(argv[0], '/');
         if (slash) {
@@ -365,7 +369,9 @@ int main(int argc, char **argv)
         setenv("XDG_RUNTIME_DIR", run_dir, 1);
         setenv("WAYLAND_DISPLAY", sock_name, 1);
         setenv("CK_MOTIF_BACKEND", "wayland", 1);
-        setenv("CK_PLASMA_EXIT_AFTER_FRAMES", "5", 1);
+        setenv("CK_PLASMA_TEST_RESIZE_AT_FRAME", "2", 1);
+        setenv("CK_PLASMA_EXIT_AFTER_FRAMES", "6", 1);
+        setenv("CK_PLASMA_STATE_FILE", plasma_state_ok, 1);
         unsetenv("DISPLAY");
         char *pargv[] = { plasma_bin, NULL };
         execv(plasma_bin, pargv);
@@ -374,6 +380,49 @@ int main(int argc, char **argv)
     int plasma_status = 0;
     assert(waitpid(plasma_pid, &plasma_status, 0) == plasma_pid);
     assert(WIFEXITED(plasma_status) && WEXITSTATUS(plasma_status) == 0);
+    {
+        FILE *pf = fopen(plasma_state_ok, "r");
+        assert(pf != NULL);
+        char pjson[512] = {0};
+        size_t nr = fread(pjson, 1, sizeof(pjson) - 1, pf);
+        fclose(pf);
+        assert(nr > 0);
+        assert(strstr(pjson, "\"presenter\":\"wayland-subsurface-shm\"") != NULL);
+        assert(strstr(pjson, "\"shm_zero_copy\":1") != NULL);
+        assert(strstr(pjson, "\"phys_w\":800,\"phys_h\":600") != NULL);
+    }
+
+    /* 3b. Verify live Wayland-to-X11 Pixmap fallback when resize shm pool allocation fails */
+    pid_t plasma_fb_pid = fork();
+    assert(plasma_fb_pid >= 0);
+    if (plasma_fb_pid == 0) {
+        setenv("XDG_RUNTIME_DIR", run_dir, 1);
+        setenv("WAYLAND_DISPLAY", sock_name, 1);
+        setenv("CK_MOTIF_BACKEND", "wayland", 1);
+        setenv("CK_PLASMA_TEST_RESIZE_AT_FRAME", "2", 1);
+        setenv("CK_PLASMA_FAIL_SHM_AFTER_POOLS", "1", 1);
+        setenv("CK_PLASMA_EXIT_AFTER_FRAMES", "6", 1);
+        setenv("CK_PLASMA_STATE_FILE", plasma_state_fb, 1);
+        unsetenv("DISPLAY");
+        char *pargv[] = { plasma_bin, NULL };
+        execv(plasma_bin, pargv);
+        _exit(127);
+    }
+    int plasma_fb_status = 0;
+    assert(waitpid(plasma_fb_pid, &plasma_fb_status, 0) == plasma_fb_pid);
+    assert(WIFEXITED(plasma_fb_status) && WEXITSTATUS(plasma_fb_status) == 0);
+    {
+        FILE *pf = fopen(plasma_state_fb, "r");
+        assert(pf != NULL);
+        char pjson[512] = {0};
+        size_t nr = fread(pjson, 1, sizeof(pjson) - 1, pf);
+        fclose(pf);
+        assert(nr > 0);
+        assert(strstr(pjson, "\"presenter\":\"x11\"") != NULL);
+        assert(strstr(pjson, "\"wayland_runtime\":1") != NULL);
+        assert(strstr(pjson, "\"shm_zero_copy\":0") != NULL);
+        assert(strstr(pjson, "\"window_frames\":5") != NULL);
+    }
 
     FILE *sf = fopen(stop_file, "w");
     if (sf) { fprintf(sf, "1\n"); fclose(sf); }

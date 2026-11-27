@@ -150,6 +150,7 @@ typedef struct {
     int sent_pool_id;
     XtInputId input_id;
     bool has_input_id;
+    bool busy;
 } CkPlasmaWorker;
 
 struct CkPlasmaApp {
@@ -195,6 +196,8 @@ struct CkPlasmaApp {
     uint64_t presented_shm_frames;
     uint64_t presented_icon_frames;
     int exit_after_frames;
+    int test_resize_at_frame;
+    const char *state_file_path;
     Atom state_atom;
 
 #ifdef CK_PLASMA_ENABLE_WAYLAND
@@ -215,6 +218,7 @@ struct CkPlasmaApp {
     int sub_h;
 
     int next_pool_id;
+    int fail_shm_after_pools;
     CkPlasmaShmPool *shm_pool;
     CkPlasmaShmPool *retired_pools;
 #endif
@@ -506,7 +510,7 @@ static int ck_plasma_create_shm_fd(size_t size)
     return fd;
 }
 
-static CkPlasmaShmPool *ck_plasma_find_pool(CkPlasmaApp *app, int pool_id)
+static CkPlasmaShmPool *ck_plasma_find_pool_locked(CkPlasmaApp *app, int pool_id)
 {
     if (!app || pool_id <= 0) return NULL;
     if (app->shm_pool && app->shm_pool->pool_id == pool_id) {
@@ -518,11 +522,17 @@ static CkPlasmaShmPool *ck_plasma_find_pool(CkPlasmaApp *app, int pool_id)
     return NULL;
 }
 
-static void ck_plasma_shm_pool_unref(CkPlasmaShmPool *pool, bool lock_held)
+static void ck_plasma_shm_pool_unref(CkPlasmaShmPool *pool)
 {
     if (!pool) return;
+    Display *dpy = pool->dpy;
+    if (dpy) XmWaylandLock(dpy);
+
     pool->refs--;
-    if (pool->refs > 0) return;
+    if (pool->refs > 0) {
+        if (dpy) XmWaylandUnlock(dpy);
+        return;
+    }
 
     if (pool->owner) {
         CkPlasmaShmPool **pp = &pool->owner->retired_pools;
@@ -533,9 +543,9 @@ static void ck_plasma_shm_pool_unref(CkPlasmaShmPool *pool, bool lock_held)
             }
             pp = &(*pp)->next_retired;
         }
+        pool->owner = NULL;
     }
 
-    if (pool->dpy && !lock_held) XmWaylandLock(pool->dpy);
     for (int i = 0; i < CK_PLASMA_SHM_SLOTS; ++i) {
         if (pool->slots[i].wl_buf) {
             wl_buffer_destroy(pool->slots[i].wl_buf);
@@ -546,7 +556,7 @@ static void ck_plasma_shm_pool_unref(CkPlasmaShmPool *pool, bool lock_held)
         wl_shm_pool_destroy(pool->wl_pool);
         pool->wl_pool = NULL;
     }
-    if (pool->dpy && !lock_held) XmWaylandUnlock(pool->dpy);
+    if (dpy) XmWaylandUnlock(dpy);
 
     if (pool->map_base) {
         munmap(pool->map_base, pool->pool_bytes);
@@ -564,9 +574,10 @@ static void on_plasma_wl_buffer_release(void *data, struct wl_buffer *wl_buf)
     (void)wl_buf;
     CkPlasmaShmSlot *slot = (CkPlasmaShmSlot *)data;
     if (!slot || !slot->pool) return;
+    /* Invoked on wayland_server_thread with recursive srv->lock held */
     if (slot->busy_compositor) {
         slot->busy_compositor = false;
-        ck_plasma_shm_pool_unref(slot->pool, true);
+        ck_plasma_shm_pool_unref(slot->pool);
     }
 }
 
@@ -729,12 +740,21 @@ static void ck_plasma_wayland_sync_geometry(CkPlasmaApp *app)
 static CkPlasmaShmPool *ck_plasma_ensure_shm_pool(CkPlasmaApp *app, int width, int height)
 {
     if (!app || !app->wayland_subsurface_ok || width <= 0 || height <= 0) return NULL;
+    XmWaylandLock(app->display);
     if (app->shm_pool &&
         app->shm_pool->width == width &&
         app->shm_pool->height == height &&
         !app->shm_pool->retired) {
-        return app->shm_pool;
+        CkPlasmaShmPool *cur = app->shm_pool;
+        XmWaylandUnlock(app->display);
+        return cur;
     }
+    if (app->fail_shm_after_pools >= 0 &&
+        app->next_pool_id >= app->fail_shm_after_pools) {
+        XmWaylandUnlock(app->display);
+        return NULL;
+    }
+    XmWaylandUnlock(app->display);
 
     size_t stride = (size_t)width * 4u;
     size_t slot_bytes = (stride * (size_t)height + 4095u) & ~4095u;
@@ -798,10 +818,9 @@ static CkPlasmaShmPool *ck_plasma_ensure_shm_pool(CkPlasmaApp *app, int width, i
         }
         wl_buffer_add_listener(pool->slots[i].wl_buf, &kPlasmaBufListener, &pool->slots[i]);
     }
-    XmWaylandUnlock(app->display);
-
     if (!ok) {
-        ck_plasma_shm_pool_unref(pool, false);
+        XmWaylandUnlock(app->display);
+        ck_plasma_shm_pool_unref(pool);
         return NULL;
     }
 
@@ -811,23 +830,31 @@ static CkPlasmaShmPool *ck_plasma_ensure_shm_pool(CkPlasmaApp *app, int width, i
         old->next_retired = app->retired_pools;
         app->retired_pools = old;
         app->shm_pool = NULL;
-        ck_plasma_shm_pool_unref(old, false);
+        ck_plasma_shm_pool_unref(old);
     }
     app->shm_pool = pool;
+    XmWaylandUnlock(app->display);
     return pool;
 }
 
 static int ck_plasma_acquire_shm_slot(CkPlasmaShmPool *pool)
 {
-    if (!pool || pool->retired) return -1;
+    if (!pool || !pool->dpy) return -1;
+    XmWaylandLock(pool->dpy);
+    if (pool->retired) {
+        XmWaylandUnlock(pool->dpy);
+        return -1;
+    }
     for (int i = 0; i < CK_PLASMA_SHM_SLOTS; ++i) {
         CkPlasmaShmSlot *s = &pool->slots[i];
         if (!s->busy_worker && !s->busy_queued && !s->busy_compositor) {
             s->busy_worker = true;
             pool->refs++;
+            XmWaylandUnlock(pool->dpy);
             return i;
         }
     }
+    XmWaylandUnlock(pool->dpy);
     return -1;
 }
 
@@ -836,10 +863,12 @@ static void ck_plasma_wayland_present_slot(CkPlasmaApp *app, CkPlasmaShmPool *po
     if (!app || !pool || slot_idx < 0 || slot_idx >= CK_PLASMA_SHM_SLOTS) return;
     CkPlasmaShmSlot *slot = &pool->slots[slot_idx];
     if (!app->wayland_subsurface_ok || !app->wl_surf || !slot->wl_buf) {
+        if (pool->dpy) XmWaylandLock(pool->dpy);
         if (slot->busy_queued) {
             slot->busy_queued = false;
-            ck_plasma_shm_pool_unref(pool, false);
+            ck_plasma_shm_pool_unref(pool);
         }
+        if (pool->dpy) XmWaylandUnlock(pool->dpy);
         return;
     }
 
@@ -856,7 +885,7 @@ static void ck_plasma_wayland_present_slot(CkPlasmaApp *app, CkPlasmaShmPool *po
     if (slot->busy_compositor) {
         if (slot->busy_queued) {
             slot->busy_queued = false;
-            ck_plasma_shm_pool_unref(pool, true);
+            ck_plasma_shm_pool_unref(pool);
         }
     } else {
         slot->busy_compositor = true;
@@ -896,6 +925,10 @@ static void ck_plasma_wayland_hide_subsurface(CkPlasmaApp *app)
     XmWaylandLock(app->display);
     wl_surface_attach(app->wl_surf, NULL, 0, 0);
     wl_surface_commit(app->wl_surf);
+    if (app->parent_surf) {
+        wl_surface_commit(app->parent_surf);
+    }
+    app->parent_needs_commit = true;
     wl_display_flush(app->wl_dpy);
     XmWaylandUnlock(app->display);
 }
@@ -921,8 +954,11 @@ static void ck_plasma_wayland_cleanup(CkPlasmaApp *app)
         wl_surface_destroy(app->wl_surf);
         app->wl_surf = NULL;
     }
+    if (app->parent_surf) {
+        wl_surface_commit(app->parent_surf);
+        app->parent_surf = NULL;
+    }
     wl_display_flush(app->wl_dpy);
-    XmWaylandUnlock(app->display);
 
     if (app->shm_pool) {
         CkPlasmaShmPool *old = app->shm_pool;
@@ -930,13 +966,14 @@ static void ck_plasma_wayland_cleanup(CkPlasmaApp *app)
         old->owner = NULL;
         app->shm_pool = NULL;
         /* Drop active pool ref; any residual busy refs will free on release */
-        ck_plasma_shm_pool_unref(old, false);
+        ck_plasma_shm_pool_unref(old);
     }
     for (CkPlasmaShmPool *p = app->retired_pools; p != NULL; p = p->next_retired) {
         p->owner = NULL;
     }
     app->retired_pools = NULL;
     app->wayland_subsurface_ok = false;
+    XmWaylandUnlock(app->display);
 }
 #endif /* CK_PLASMA_ENABLE_WAYLAND */
 
@@ -974,6 +1011,13 @@ static void ck_plasma_publish_state(CkPlasmaApp *app)
         XChangeProperty(app->display, win, app->state_atom, XA_STRING, 8,
                         PropModeReplace, (const unsigned char *)buf, len);
         XFlush(app->display);
+        if (app->state_file_path && app->state_file_path[0]) {
+            FILE *sf = fopen(app->state_file_path, "w");
+            if (sf) {
+                fprintf(sf, "%s\n", buf);
+                fclose(sf);
+            }
+        }
     }
 }
 
@@ -1083,11 +1127,14 @@ static void ck_plasma_release_frame(CkPlasmaFrame *frame)
     if (!frame) return;
 #ifdef CK_PLASMA_ENABLE_WAYLAND
     if (frame->shm_pool && frame->shm_slot >= 0 && frame->shm_slot < CK_PLASMA_SHM_SLOTS) {
+        Display *dpy = frame->shm_pool->dpy;
+        if (dpy) XmWaylandLock(dpy);
         CkPlasmaShmSlot *s = &frame->shm_pool->slots[frame->shm_slot];
         if (s->busy_queued) {
             s->busy_queued = false;
-            ck_plasma_shm_pool_unref(frame->shm_pool, false);
+            ck_plasma_shm_pool_unref(frame->shm_pool);
         }
+        if (dpy) XmWaylandUnlock(dpy);
     }
 #endif
     free(frame->data);
@@ -1193,6 +1240,14 @@ post_present:
 #endif
     {
         uint64_t total_frames = app->presented_window_frames + app->presented_icon_frames;
+        if (app->test_resize_at_frame > 0 &&
+            total_frames == (uint64_t)app->test_resize_at_frame &&
+            app->drawing_area) {
+            app->test_resize_at_frame = 0;
+            XtVaSetValues(app->toplevel, XmNwidth, 400, XmNheight, 300, NULL);
+            XtVaSetValues(app->drawing_area, XmNwidth, 400, XmNheight, 300, NULL);
+            XSync(app->display, False);
+        }
         if (app->presented_window_frames == 1 || app->presented_icon_frames == 1 ||
             (total_frames % 5) == 0) {
             ck_plasma_publish_state(app);
@@ -1218,30 +1273,42 @@ static void ck_plasma_worker_input(XtPointer client_data, int *source, XtInputId
     int status = read_full(*source, &header, sizeof(header));
     if (status <= 0) return;
 
+    for (int i = 0; i < app->num_workers; ++i) {
+        if (app->workers[i].sock_fd == *source) {
+            app->workers[i].busy = false;
+            break;
+        }
+    }
     if (app->outstanding > 0) {
         app->outstanding--;
     }
 
 #ifdef CK_PLASMA_ENABLE_WAYLAND
     if (header.shm_pool_id > 0 && header.shm_slot >= 0 && header.shm_slot < CK_PLASMA_SHM_SLOTS) {
-        CkPlasmaShmPool *pool = ck_plasma_find_pool(app, header.shm_pool_id);
+        XmWaylandLock(app->display);
+        CkPlasmaShmPool *pool = ck_plasma_find_pool_locked(app, header.shm_pool_id);
         if (!pool) {
+            XmWaylandUnlock(app->display);
             ck_plasma_schedule_tasks(app);
             return;
         }
         CkPlasmaShmSlot *slot = &pool->slots[header.shm_slot];
         slot->busy_worker = false;
         if (header.generation != app->generation || pool->retired) {
-            ck_plasma_shm_pool_unref(pool, false);
+            ck_plasma_shm_pool_unref(pool);
+            XmWaylandUnlock(app->display);
             ck_plasma_schedule_tasks(app);
             return;
         }
         CkPlasmaFrame *frame = (CkPlasmaFrame *)calloc(1, sizeof(CkPlasmaFrame));
         if (!frame) {
-            ck_plasma_shm_pool_unref(pool, false);
+            ck_plasma_shm_pool_unref(pool);
+            XmWaylandUnlock(app->display);
             return;
         }
         slot->busy_queued = true;
+        XmWaylandUnlock(app->display);
+
         frame->generation = header.generation;
         frame->frame_index = header.frame_index;
         frame->width = header.width;
@@ -1308,6 +1375,18 @@ static void ck_plasma_schedule_tasks(CkPlasmaApp *app)
 
     while (app->outstanding < max_outstanding &&
            app->outstanding + app->queued_frames < max_pending) {
+        CkPlasmaWorker *worker = NULL;
+        int chosen_idx = -1;
+        for (int off = 0; off < app->num_workers; ++off) {
+            int idx = (app->next_worker + off) % app->num_workers;
+            if (!app->workers[idx].busy && app->workers[idx].sock_fd >= 0) {
+                worker = &app->workers[idx];
+                chosen_idx = idx;
+                break;
+            }
+        }
+        if (!worker) break;
+
         CkPlasmaTask task;
         memset(&task, 0, sizeof(task));
         task.generation = app->generation;
@@ -1318,7 +1397,6 @@ static void ck_plasma_schedule_tasks(CkPlasmaApp *app)
         task.shm_pool_id = 0;
         task.shm_slot = -1;
 
-        CkPlasmaWorker *worker = &app->workers[app->next_worker];
         int attach_fd = -1;
 
 #ifdef CK_PLASMA_ENABLE_WAYLAND
@@ -1339,6 +1417,25 @@ static void ck_plasma_schedule_tasks(CkPlasmaApp *app)
                 if (worker->sent_pool_id != pool->pool_id) {
                     attach_fd = pool->fd;
                 }
+            } else {
+                /* Pool allocation failed (e.g. /dev/shm or VM quota): unmap the Wayland
+                 * subsurface so it does not occlude drawing_area and fall back cleanly
+                 * to the X11 Pixmap presenter at logical DIP dimensions. */
+                ck_plasma_wayland_cleanup(app);
+                app->render_scale = 1.0;
+                app->render_w = app->target_w;
+                app->render_h = app->target_h;
+                req_w = app->target_w;
+                req_h = app->target_h;
+                if (req_w <= 0 || req_h <= 0) break;
+                app->generation++;
+                app->next_request_frame = 0;
+                app->next_display_frame = 0;
+                ck_plasma_clear_frames(app);
+                task.generation = app->generation;
+                task.frame_index = 0;
+                task.width = req_w;
+                task.height = req_h;
             }
         }
 #endif
@@ -1346,18 +1443,21 @@ static void ck_plasma_schedule_tasks(CkPlasmaApp *app)
         if (send_task_msg(worker->sock_fd, &task, attach_fd) <= 0) {
 #ifdef CK_PLASMA_ENABLE_WAYLAND
             if (pool && slot_idx >= 0) {
+                if (pool->dpy) XmWaylandLock(pool->dpy);
                 pool->slots[slot_idx].busy_worker = false;
-                ck_plasma_shm_pool_unref(pool, false);
+                ck_plasma_shm_pool_unref(pool);
+                if (pool->dpy) XmWaylandUnlock(pool->dpy);
             }
 #endif
             return;
         }
+        worker->busy = true;
         if (attach_fd >= 0) {
             worker->sent_pool_id = task.shm_pool_id;
         }
         app->outstanding++;
         app->next_request_frame++;
-        app->next_worker = (app->next_worker + 1) % app->num_workers;
+        app->next_worker = (chosen_idx + 1) % app->num_workers;
     }
 }
 
@@ -1636,6 +1736,23 @@ int main(int argc, char **argv)
         long v = strtol(exit_env, NULL, 10);
         if (v > 0 && v < INT_MAX) app.exit_after_frames = (int)v;
     }
+    const char *resize_env = getenv("CK_PLASMA_TEST_RESIZE_AT_FRAME");
+    if (resize_env && resize_env[0]) {
+        long v = strtol(resize_env, NULL, 10);
+        if (v > 0 && v < INT_MAX) app.test_resize_at_frame = (int)v;
+    }
+    app.state_file_path = getenv("CK_PLASMA_STATE_FILE");
+#ifdef CK_PLASMA_ENABLE_WAYLAND
+    app.fail_shm_after_pools = -1;
+    const char *fail_shm_env = getenv("CK_PLASMA_FAIL_SHM_AFTER_POOLS");
+    if (fail_shm_env && fail_shm_env[0]) {
+        char *endp = NULL;
+        long v = strtol(fail_shm_env, &endp, 10);
+        if (endp != fail_shm_env && v >= 0 && v < INT_MAX) {
+            app.fail_shm_after_pools = (int)v;
+        }
+    }
+#endif
 
     app.toplevel = XtAppInitialize(&app.app_ctx, "CkPlasma",
                                    NULL, 0, &argc, argv, NULL, NULL, 0);

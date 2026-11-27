@@ -24,6 +24,7 @@
 #include <pulse/error.h>
 #include <pulse/simple.h>
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
@@ -319,6 +320,29 @@ static const char *v4l2m2m_decoder_name(enum AVCodecID id)
     }
 }
 
+#ifdef CK_HAVE_FFMPEG_DRM
+static bool has_readable_v4l2_device(void)
+{
+    DIR *dir = opendir("/dev");
+    if (!dir) return false;
+    bool found = false;
+    struct dirent *de = NULL;
+    while ((de = readdir(dir)) != NULL) {
+        if (strncmp(de->d_name, "video", 5) == 0 &&
+            de->d_name[5] >= '0' && de->d_name[5] <= '9') {
+            char dev_path[64];
+            snprintf(dev_path, sizeof(dev_path), "/dev/%.48s", de->d_name);
+            if (access(dev_path, R_OK) == 0) {
+                found = true;
+                break;
+            }
+        }
+    }
+    closedir(dir);
+    return found;
+}
+#endif
+
 static AVCodecContext *open_video_decoder(CkVideoEngine *eng, AVFormatContext *fmt, int stream_idx)
 {
     eng->hw_pix_fmt = AV_PIX_FMT_NONE;
@@ -344,7 +368,7 @@ static AVCodecContext *open_video_decoder(CkVideoEngine *eng, AVFormatContext *f
         if (!hw_env || strcasecmp(hw_env, "auto") == 0 || strcasecmp(hw_env, "drm") == 0 ||
             strcasecmp(hw_env, "v4l2m2m") == 0) {
             const char *m2m_name = v4l2m2m_decoder_name(st->codecpar->codec_id);
-            const AVCodec *m2m_codec = (m2m_name && access("/dev/video10", R_OK) == 0)
+            const AVCodec *m2m_codec = (m2m_name && has_readable_v4l2_device())
                                        ? avcodec_find_decoder_by_name(m2m_name) : NULL;
             if (m2m_codec) {
                 AVBufferRef *drm_dev = NULL;
@@ -774,8 +798,33 @@ static void *demux_worker_fn(void *arg)
                     send_rc = avcodec_send_packet(eng->vdec, pkt);
                 }
             }
-            if (send_rc >= 0) {
-                while (avcodec_receive_frame(eng->vdec, vframe) >= 0) {
+            if (send_rc >= 0 && eng->vdec) {
+                for (;;) {
+                    int recv_rc = avcodec_receive_frame(eng->vdec, vframe);
+                    if (recv_rc < 0) {
+                        if (recv_rc != AVERROR(EAGAIN) && recv_rc != AVERROR_EOF &&
+                            eng->info.hw_decode_active && !eng->hw_fallback_attempted) {
+                            pthread_mutex_lock(&eng->render_lock);
+                            bool no_frame_yet = (eng->presented_frame == NULL);
+                            pthread_mutex_unlock(&eng->render_lock);
+                            if (no_frame_yet) {
+                                eng->hw_fallback_attempted = true;
+                                avcodec_free_context(&eng->vdec);
+                                if (eng->drm_device_ctx) av_buffer_unref(&eng->drm_device_ctx);
+                                if (eng->hw_device_ctx) av_buffer_unref(&eng->hw_device_ctx);
+                                eng->hw_pix_fmt = AV_PIX_FMT_NONE;
+                                eng->vdec = open_stream_decoder(eng->fmt, eng->v_stream_idx, 3);
+                                pthread_mutex_lock(&eng->lock);
+                                eng->info.hw_decode_active = false;
+                                snprintf(eng->info.hw_backend, sizeof(eng->info.hw_backend), "software");
+                                pthread_mutex_unlock(&eng->lock);
+                                if (eng->vdec && avcodec_send_packet(eng->vdec, pkt) >= 0) {
+                                    continue;
+                                }
+                            }
+                        }
+                        break;
+                    }
                     normalize_decoded_hw_frame(eng, vframe);
                     int64_t pts = vframe->best_effort_timestamp;
                     int64_t mus = (pts != AV_NOPTS_VALUE)

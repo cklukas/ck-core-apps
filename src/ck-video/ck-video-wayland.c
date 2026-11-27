@@ -42,6 +42,7 @@ const char *ck_video_wayland_presenter_name(CkVideoPresenterKind kind)
 #ifdef CK_VIDEO_ENABLE_WAYLAND
 
 #define CK_VIDEO_TRANSIENT_BUFS 16
+#define CK_VIDEO_SHM_SLOTS      3
 #ifndef DRM_FORMAT_MOD_INVALID
 #define DRM_FORMAT_MOD_INVALID 0x00ffffffffffffffULL
 #endif
@@ -97,8 +98,8 @@ struct CkVideoWaylandPresenter {
     CkVideoTransientBuf transient_bufs[CK_VIDEO_TRANSIENT_BUFS];
     int next_transient_idx;
 
-    CkVideoShmSlot vid_slots[2];
-    CkVideoShmSlot sub_slots[2];
+    CkVideoShmSlot vid_slots[CK_VIDEO_SHM_SLOTS];
+    CkVideoShmSlot sub_slots[CK_VIDEO_SHM_SLOTS];
     int sub_rel_x;
     int sub_rel_y;
     char last_sub_text[384];
@@ -391,7 +392,8 @@ static Boolean update_subtitle_subsurface_locked(CkVideoWaylandPresenter *wp,
     if (phys_h < 1) phys_h = 1;
 
     CkVideoShmSlot *slot = !wp->sub_slots[0].busy ? &wp->sub_slots[0]
-                         : (!wp->sub_slots[1].busy ? &wp->sub_slots[1] : &wp->sub_slots[0]);
+                         : (!wp->sub_slots[1].busy ? &wp->sub_slots[1]
+                         : (!wp->sub_slots[2].busy ? &wp->sub_slots[2] : &wp->sub_slots[0]));
     if (!ensure_shm_slot_locked(wp, slot, phys_w, phys_h, WL_SHM_FORMAT_ARGB8888)) {
         return need_parent_commit;
     }
@@ -442,10 +444,10 @@ static void detach_wayland_surfaces(CkVideoWaylandPresenter *wp)
                 wp->transient_bufs[i].in_use = False;
             }
         }
-        destroy_shm_slot(&wp->vid_slots[0]);
-        destroy_shm_slot(&wp->vid_slots[1]);
-        destroy_shm_slot(&wp->sub_slots[0]);
-        destroy_shm_slot(&wp->sub_slots[1]);
+        for (int i = 0; i < CK_VIDEO_SHM_SLOTS; ++i) {
+            destroy_shm_slot(&wp->vid_slots[i]);
+            destroy_shm_slot(&wp->sub_slots[i]);
+        }
 
         if (wp->sub_surf) {
             XmWaylandReleaseSurfaceExtensions(dpy, wp->sub_surf);
@@ -656,14 +658,16 @@ Boolean ck_video_wayland_present_dmabuf(CkVideoWaylandPresenter *wp,
     Display *dpy = wp->dpy;
 
     uint64_t mod0 = dmabuf->planes[0].modifier;
-    if (!XmWaylandHasDmabufFormat(dpy, dmabuf->drm_format, mod0) &&
-        !XmWaylandHasDmabufFormat(dpy, dmabuf->drm_format, DRM_FORMAT_MOD_INVALID)) {
+    Boolean fmt_ok = (mod0 == DRM_FORMAT_MOD_INVALID)
+        ? XmWaylandHasDmabufFormat(dpy, dmabuf->drm_format, DRM_FORMAT_MOD_INVALID)
+        : XmWaylandHasDmabufFormat(dpy, dmabuf->drm_format, mod0);
+    if (!fmt_ok) {
         return False;
     }
 
     XmWaylandDmabufPlane xm_planes[CK_VIDEO_MAX_DMABUF_PLANES];
     for (int i = 0; i < dmabuf->plane_count; ++i) {
-        if (dmabuf->planes[i].fd < 0) return False;
+        if (dmabuf->planes[i].fd < 0 || dmabuf->planes[i].modifier != mod0) return False;
         xm_planes[i].fd = dmabuf->planes[i].fd;
         xm_planes[i].offset = dmabuf->planes[i].offset;
         xm_planes[i].stride = dmabuf->planes[i].stride;
@@ -759,7 +763,8 @@ Boolean ck_video_wayland_present_engine(CkVideoWaylandPresenter *wp,
 
     XmWaylandLock(dpy);
     CkVideoShmSlot *slot = !wp->vid_slots[0].busy ? &wp->vid_slots[0]
-                         : (!wp->vid_slots[1].busy ? &wp->vid_slots[1] : &wp->vid_slots[0]);
+                         : (!wp->vid_slots[1].busy ? &wp->vid_slots[1]
+                         : (!wp->vid_slots[2].busy ? &wp->vid_slots[2] : &wp->vid_slots[0]));
     if (!ensure_shm_slot_locked(wp, slot, phys_w, phys_h, WL_SHM_FORMAT_XRGB8888)) {
         XmWaylandUnlock(dpy);
         return False;

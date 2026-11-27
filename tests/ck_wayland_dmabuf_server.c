@@ -562,13 +562,14 @@ static void send_dmabuf_feedback(struct wl_resource *fbr)
         uint32_t format;
         uint32_t pad;
         uint64_t modifier;
-    } table[4] = {
+    } table[5] = {
         { 0x34325241u /* ARGB8888 */, 0u, 0ULL /* LINEAR */ },
         { 0x34324241u /* ABGR8888 */, 0u, 0ULL /* LINEAR */ },
         { 0x3231564eu /* NV12 */,     0u, 0ULL /* LINEAR */ },
         { 0x30313050u /* P010 */,     0u, 0ULL /* LINEAR */ },
+        { 0x30313050u /* P010 */,     0u, 0x00ffffffffffffffULL /* DRM_FORMAT_MOD_INVALID */ },
     };
-    size_t n_entries = want_vid ? 4u : 2u;
+    size_t n_entries = want_vid ? 5u : 2u;
     size_t tbl_bytes = n_entries * sizeof(table[0]);
     int fd = memfd_create("ck-dmabuf-test-table", MFD_CLOEXEC);
     if (fd < 0) return;

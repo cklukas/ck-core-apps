@@ -31,6 +31,7 @@
 #endif
 
 #define CK_PDF_TILE_CACHE_CAP 24
+#define CK_PDF_SLOTS          3
 
 const char *ck_pdf_wayland_presenter_name(CkPdfPresenterKind kind)
 {
@@ -130,6 +131,7 @@ struct CkPdfWaylandSurface {
     Widget widget;
     Display *dpy;
     Boolean attached;
+    Boolean parent_needs_commit;
 
     struct wl_display *wl_dpy;
     struct wl_compositor *wl_comp;
@@ -155,7 +157,7 @@ struct CkPdfWaylandSurface {
     int surf_h;
     double scale;
 
-    CkPdfSlot slots[2];
+    CkPdfSlot slots[CK_PDF_SLOTS];
     CkPdfTileEntry tiles[CK_PDF_TILE_CACHE_CAP];
     uint64_t tile_clock;
 
@@ -656,8 +658,9 @@ static void detach_pdf_wayland_surface(CkPdfWaylandSurface *ws)
     Display *dpy = ws->dpy;
     if (dpy && (ws->attached || ws->wl_surf)) {
         XmWaylandLock(dpy);
-        destroy_pdf_slot(&ws->slots[0]);
-        destroy_pdf_slot(&ws->slots[1]);
+        for (int i = 0; i < CK_PDF_SLOTS; ++i) {
+            destroy_pdf_slot(&ws->slots[i]);
+        }
         if (ws->wl_surf) {
             XmWaylandReleaseSurfaceExtensions(dpy, ws->wl_surf);
         }
@@ -681,6 +684,7 @@ static void detach_pdf_wayland_surface(CkPdfWaylandSurface *ws)
         XmWaylandUnlock(dpy);
     }
     ws->attached = False;
+    ws->parent_needs_commit = False;
     ws->widget = NULL;
     ws->dpy = NULL;
     ws->parent_surf = NULL;
@@ -710,11 +714,10 @@ static Boolean ensure_pdf_attached(CkPdfWaylandSurface *ws, Widget canvas)
         if (x != ws->pos_x || y != ws->pos_y) {
             XmWaylandLock(dpy);
             wl_subsurface_set_position(ws->wl_subsurf, x, y);
-            wl_surface_commit(top_surf);
-            if (ws->wl_dpy) wl_display_flush(ws->wl_dpy);
             XmWaylandUnlock(dpy);
             ws->pos_x = x;
             ws->pos_y = y;
+            ws->parent_needs_commit = True;
         }
         ws->surf_w = w;
         ws->surf_h = h;
@@ -783,6 +786,7 @@ static Boolean ensure_pdf_attached(CkPdfWaylandSurface *ws, Widget canvas)
     ws->surf_h = h;
     ws->scale = scale;
     ws->attached = True;
+    ws->parent_needs_commit = True;
     return True;
 }
 
@@ -792,10 +796,10 @@ CkPdfWaylandSurface *ck_pdf_wayland_surface_create(void)
     if (!ws) return NULL;
     ws->drm_fd = -1;
     ws->card_fd = -1;
-    ws->slots[0].dmabuf_fd = -1;
-    ws->slots[0].drm_owner_fd = -1;
-    ws->slots[1].dmabuf_fd = -1;
-    ws->slots[1].drm_owner_fd = -1;
+    for (int i = 0; i < CK_PDF_SLOTS; ++i) {
+        ws->slots[i].dmabuf_fd = -1;
+        ws->slots[i].drm_owner_fd = -1;
+    }
     ws->presenter_kind = CK_PDF_PRESENTER_X11;
     ws->scale = 1.0;
     return ws;
@@ -857,7 +861,8 @@ Boolean ck_pdf_wayland_present(CkPdfWaylandSurface *ws,
 
     XmWaylandLock(dpy);
     CkPdfSlot *slot = !ws->slots[0].busy ? &ws->slots[0]
-                    : (!ws->slots[1].busy ? &ws->slots[1] : &ws->slots[0]);
+                    : (!ws->slots[1].busy ? &ws->slots[1]
+                    : (!ws->slots[2].busy ? &ws->slots[2] : &ws->slots[0]));
     Boolean is_dmabuf = ensure_pdf_dmabuf_slot_locked(ws, slot, phys_w, phys_h);
     if (!is_dmabuf && !ensure_pdf_shm_slot_locked(ws, slot, phys_w, phys_h)) {
         XmWaylandUnlock(dpy);
@@ -922,6 +927,10 @@ Boolean ck_pdf_wayland_present(CkPdfWaylandSurface *ws,
         wl_surface_set_buffer_scale(ws->wl_surf, iscale);
     }
     wl_surface_commit(ws->wl_surf);
+    if (ws->parent_needs_commit && ws->parent_surf) {
+        wl_surface_commit(ws->parent_surf);
+        ws->parent_needs_commit = False;
+    }
     wl_display_flush(ws->wl_dpy);
     XmWaylandUnlock(dpy);
 

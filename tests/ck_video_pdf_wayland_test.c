@@ -195,6 +195,19 @@ static int run_client(const char *run_dir)
 
     CkVideoRect dst = { 10, 8, 200, 112 };
     assert(ck_video_wayland_present_dmabuf(vpres, video_canvas, &dst, &dmf, "HDR10 Zero-Copy Subtitle") == True);
+
+    /* Unsupported explicit tiled modifier must be rejected even when DRM_FORMAT_MOD_INVALID is advertised */
+    CkVideoDmabufFrame bad_mod = dmf;
+    bad_mod.planes[0].modifier = 0x0700000000000004ULL;
+    bad_mod.planes[1].modifier = 0x0700000000000004ULL;
+    assert(ck_video_wayland_present_dmabuf(vpres, video_canvas, &dst, &bad_mod, NULL) == False);
+
+    /* Mismatched per-plane modifiers must also be rejected cleanly */
+    CkVideoDmabufFrame mismatch_mod = dmf;
+    mismatch_mod.planes[0].modifier = 0ULL;
+    mismatch_mod.planes[1].modifier = 0x0700000000000004ULL;
+    assert(ck_video_wayland_present_dmabuf(vpres, video_canvas, &dst, &mismatch_mod, NULL) == False);
+
     close(p010_fd);
     wayland_roundtrip_sync(dpy);
     /* Second roundtrip ensures async wp_image_description_v1.ready -> set_image_description completes */
@@ -351,7 +364,7 @@ int main(int argc, char **argv)
     int shm_commits = lookup_kv_int(state_file, "shm_commits");
 
     assert(subsurf_created >= 3); /* video + subtitle + pdf */
-    assert(multiplane_imports >= 1);
+    assert(multiplane_imports == 1);
     assert(p1_stride == 256);
     assert(fifo_set >= 5);
     assert(fifo_wait >= 5);

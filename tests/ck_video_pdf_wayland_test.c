@@ -347,6 +347,34 @@ int main(int argc, char **argv)
     int cli_status = 0;
     assert(waitpid(cli_pid, &cli_status, 0) == cli_pid);
 
+    /* 3. Also run standalone dual-runtime ck-plasma-1 against the 2x HiDPI Wayland server */
+    char plasma_bin[1024];
+    {
+        const char *slash = strrchr(argv[0], '/');
+        if (slash) {
+            int dlen = (int)(slash - argv[0]);
+            snprintf(plasma_bin, sizeof(plasma_bin), "%.*s/bin/ck-plasma-1", dlen, argv[0]);
+        } else {
+            snprintf(plasma_bin, sizeof(plasma_bin), "build/bin/ck-plasma-1");
+        }
+    }
+    assert(access(plasma_bin, X_OK) == 0);
+    pid_t plasma_pid = fork();
+    assert(plasma_pid >= 0);
+    if (plasma_pid == 0) {
+        setenv("XDG_RUNTIME_DIR", run_dir, 1);
+        setenv("WAYLAND_DISPLAY", sock_name, 1);
+        setenv("CK_MOTIF_BACKEND", "wayland", 1);
+        setenv("CK_PLASMA_EXIT_AFTER_FRAMES", "5", 1);
+        unsetenv("DISPLAY");
+        char *pargv[] = { plasma_bin, NULL };
+        execv(plasma_bin, pargv);
+        _exit(127);
+    }
+    int plasma_status = 0;
+    assert(waitpid(plasma_pid, &plasma_status, 0) == plasma_pid);
+    assert(WIFEXITED(plasma_status) && WEXITSTATUS(plasma_status) == 0);
+
     FILE *sf = fopen(stop_file, "w");
     if (sf) { fprintf(sf, "1\n"); fclose(sf); }
     int srv_status = 0;
@@ -363,13 +391,13 @@ int main(int argc, char **argv)
     int vp_dst = lookup_kv_int(state_file, "vp_dst_calls");
     int shm_commits = lookup_kv_int(state_file, "shm_commits");
 
-    assert(subsurf_created >= 3); /* video + subtitle + pdf */
+    assert(subsurf_created >= 4); /* video + subtitle + pdf + ck-plasma-1 */
     assert(multiplane_imports == 1);
     assert(p1_stride == 256);
-    assert(fifo_set >= 5);
-    assert(fifo_wait >= 5);
-    assert(vp_dst >= 5);
-    assert(shm_commits >= 2);
+    assert(fifo_set >= 9);
+    assert(fifo_wait >= 9);
+    assert(vp_dst >= 6);
+    assert(shm_commits >= 6);
 
 #ifdef CK_HAVE_TEST_COLOR_MGMT
     int cm_created = lookup_kv_int(state_file, "cm_created_descs");

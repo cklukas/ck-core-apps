@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <cairo/cairo.h>
 #include <cairo/cairo-pdf.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -193,6 +194,19 @@ int main(void)
     assert(strstr(args_line, "-d OfficeLaser -n 2") != NULL);
 
     ck_pdf_doc_close(doc);
+
+    /* Reject overlong relative and absolute paths cleanly without truncation */
+    {
+        char overlong_rel[PATH_MAX + 32];
+        memset(overlong_rel, 'a', sizeof(overlong_rel) - 1);
+        overlong_rel[sizeof(overlong_rel) - 1] = '\0';
+        CkPdfDoc *bad_doc = NULL;
+        err[0] = '\0';
+        assert(ck_pdf_doc_open(overlong_rel, NULL, &bad_doc, err, sizeof(err)) == -1);
+        assert(bad_doc == NULL);
+        assert(strstr(err, "exceeds maximum length") != NULL);
+    }
+
     unlink(lp_log);
     unlink(lp_script);
     unlink(pdf_path);

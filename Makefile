@@ -789,6 +789,7 @@ $(WL_VIDEO_PDF_TEST_TARGET): tests/ck_video_pdf_wayland_test.c tests/ck_wayland_
     src/ck-video/ck-video-wayland.c src/ck-video/ck-video-wayland.h \
     $(CK_VIDEO_CORE_SRCS) $(CK_VIDEO_CORE_HDRS) \
     src/ck-pdf/ck-pdf-wayland.c src/ck-pdf/ck-pdf-wayland.h src/ck-pdf/ck-pdf-doc.c src/ck-pdf/ck-pdf.h \
+    $(BIN_DIR)/ck-plasma-1 \
     $(VIEW_WL_HDRS) $(WL_DMABUF_SRV_HDRS) $(WL_DMABUF_PROTO_SRCS) $(WL_DMABUF_CM_PROTO_OBJ) | check-motif
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(WL_TEST_SERVER_CFLAGS) $(WL_DMABUF_CM_FLAGS) -I$(WL_DMABUF_TEST_GEN) -c tests/ck_wayland_dmabuf_server.c -o $(BUILD_DIR)/ck-wl-vidpdf-srv.o
@@ -867,9 +868,18 @@ $(BIN_DIR)/ck-nibbles: src/games/ck-nibbles/ck-nibbles.c src/shared/about_dialog
 $(BIN_DIR)/ck-mines: src/games/ck-mines/ck-mines.c src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/games/ck-mines/ck-mines.c src/shared/session_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS)
 
-# ck-plasma-1 (Motif/X11 demo, multi-process animation)
-$(BIN_DIR)/ck-plasma-1: src/demos/plasma/ck-plasma-1.c src/demos/plasma/plasma_renderer.c src/shared/session_utils.c | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/demos/plasma/ck-plasma-1.c src/demos/plasma/plasma_renderer.c src/shared/session_utils.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) -lXm -lXt -lX11 -lm
+# ck-plasma-1 (dual-runtime Wayland zero-copy shm subsurface & X11 Pixmap demo)
+PLASMA_WL_FLAGS := $(if $(VIEW_WAYLAND_CLIENT_LIBS),-DCK_HAVE_WAYLAND_SUBSURFACE $(VIEW_WAYLAND_CLIENT_CFLAGS) $(if $(and $(VIEW_WAYLAND_SCANNER),$(VIEW_VIEWPORTER_XML)),-DCK_HAVE_WAYLAND_VIEWPORTER -I$(VIEW_GEN_DIR),),)
+PLASMA_WL_SRCS  := $(if $(and $(VIEW_WAYLAND_CLIENT_LIBS),$(VIEW_WAYLAND_SCANNER),$(VIEW_VIEWPORTER_XML)),$(VIEW_GEN_DIR)/viewporter-protocol.c,)
+PLASMA_WL_HDRS  := $(if $(and $(VIEW_WAYLAND_CLIENT_LIBS),$(VIEW_WAYLAND_SCANNER),$(VIEW_VIEWPORTER_XML)),$(VIEW_GEN_DIR)/viewporter-client-protocol.h,)
+PLASMA_WL_LIBS  := $(VIEW_WAYLAND_CLIENT_LIBS)
+
+$(BIN_DIR)/ck-plasma-1: src/demos/plasma/ck-plasma-1.c src/demos/plasma/plasma_renderer.c src/shared/session_utils.c $(PLASMA_WL_HDRS) $(PLASMA_WL_SRCS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(PLASMA_WL_FLAGS) src/demos/plasma/ck-plasma-1.c src/demos/plasma/plasma_renderer.c $(PLASMA_WL_SRCS) src/shared/session_utils.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(PLASMA_WL_LIBS) -lXm -lXt -lX11 -lm
+
+.PHONY: test-plasma-x11
+test-plasma-x11: $(BIN_DIR)/ck-plasma-1
+	LD_LIBRARY_PATH="$(MOTIF_LIB):$(CDE_LIB):$${LD_LIBRARY_PATH:-}" python3 tests/check_plasma_x11_runtime.py --binary "$(BIN_DIR)/ck-plasma-1"
 
 clean:
 	rm -rf $(BUILD_DIR)

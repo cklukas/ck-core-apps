@@ -29,15 +29,22 @@ int ck_pdf_doc_open(const char *path, const char *password,
 
     char abs_path[PATH_MAX];
     if (!realpath(path, abs_path)) {
+        int n;
         if (path[0] == '/') {
-            snprintf(abs_path, sizeof(abs_path), "%s", path);
+            n = snprintf(abs_path, sizeof(abs_path), "%s", path);
         } else {
             char cwd[PATH_MAX];
             if (getcwd(cwd, sizeof(cwd))) {
-                snprintf(abs_path, sizeof(abs_path), "%s/%s", cwd, path);
+                n = snprintf(abs_path, sizeof(abs_path), "%s/%s", cwd, path);
             } else {
-                snprintf(abs_path, sizeof(abs_path), "%s", path);
+                n = snprintf(abs_path, sizeof(abs_path), "%s", path);
             }
+        }
+        if (n < 0 || (size_t)n >= sizeof(abs_path)) {
+            if (err_buf && err_len > 0) {
+                snprintf(err_buf, err_len, "File path exceeds maximum length");
+            }
+            return -1;
         }
     }
 
@@ -71,7 +78,7 @@ int ck_pdf_doc_open(const char *path, const char *password,
 
     doc->poppler_doc = pdoc;
     doc->page_count = poppler_document_get_n_pages(pdoc);
-    snprintf(doc->path, sizeof(doc->path), "%s", abs_path);
+    memcpy(doc->path, abs_path, strlen(abs_path) + 1);
 
     gchar *ptitle = poppler_document_get_title(pdoc);
     if (ptitle && ptitle[0]) {

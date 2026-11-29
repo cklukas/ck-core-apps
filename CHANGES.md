@@ -2,6 +2,7 @@
 
 ## 2026-11-29
 
+- Fix POSIX `/bin/sh` syntax error in `Makefile` `check` target when optional `WL_DMABUF_TEST_TARGET` or `WL_VIDEO_PDF_TEST_TARGET` are empty (hosts without `wayland-scanner` or `wayland-client`).
 - Update `tests/ck_midi_test.c` to expect `60.0 BPM` for the upgraded full-length Mutopia `assets/midi/bach-prelude-c.mid` score (matching commit `2cc77f7`).
 
 ## 2026-11-27

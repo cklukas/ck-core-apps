@@ -1,5 +1,9 @@
 # Changes
 
+## 2026-11-29
+
+- Update `tests/ck_midi_test.c` to expect `60.0 BPM` for the upgraded full-length Mutopia `assets/midi/bach-prelude-c.mid` score (matching commit `2cc77f7`).
+
 ## 2026-11-27
 
 - Add **dual-runtime `<Xm/Wayland.h>` zero-copy `memfd` / `wl_shm_pool` subsurface presentation** to **`ck-plasma-1`** while preserving full **X11 / XLibre / XWayland `Pixmap` runtime compatibility**, and harden overlong relative path handling in **`ck-pdf`** (`src/demos/plasma/ck-plasma-1.c`, `src/ck-pdf/ck-pdf-doc.c`, `tests/ck_pdf_test.c`, `tests/ck_video_pdf_wayland_test.c`, `tests/check_plasma_x11_runtime.py`, `Makefile`, `docs/games/ck-plasma.md`):

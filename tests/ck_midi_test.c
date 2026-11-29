@@ -119,7 +119,7 @@ static void test_smf_and_rmid_parser(void)
     CkSmfSong bach;
     assert(ck_smf_parse_file("assets/midi/bach-prelude-c.mid", &bach, err, sizeof(err)));
     assert(bach.format == 1);
-    assert(fabs(bach.initial_bpm - 96.0) < 0.1);
+    assert(fabs(bach.initial_bpm - 60.0) < 0.1);
     assert(bach.duration_us > 10000000ULL);
     ck_smf_free(&bach);
 

@@ -27,7 +27,8 @@ In addition to a C compiler (`gcc-14` / `clang`), C++20 compiler (`g++-14` / `cl
 | --- | --- |
 | `libx11-dev`, `libxt-dev`, `libxpm-dev`, `libxinerama-dev` | All Motif/CDE applications |
 | `libcairo2-dev` | [`ck-clock`](companions/ck-clock.md), [`ck-status`](companions/ck-status.md), [`ck-tasks`](tools/ck-tasks.md), [`ck-view`](tools/ck-view.md), [`ck-pdf`](tools/ck-pdf.md) |
-| `libdbus-1-dev` (`-ldbus-1`) | [`ck-status`](companions/ck-status.md), [`ck-polkit-agent`](tools/ck-polkit-agent.md), [`ck-tasks`](tools/ck-tasks.md) |
+| `libdbus-1-dev` (`-ldbus-1`) | [`ck-status`](companions/ck-status.md), [`ck-polkit-agent`](tools/ck-polkit-agent.md), [`ck-tasks`](tools/ck-tasks.md), [`ck-admin`](tools/ck-admin.md) |
+| `libcrypt-dev` (libxcrypt, `pkg-config libxcrypt`; optional) | [`ck-admin`](tools/ck-admin.md) **Users → Set Password...** (local yescrypt hashing); without it the button is disabled |
 | `libgdk-pixbuf-2.0-dev`, `librsvg2-dev`, `libwebp-dev`, `libtiff-dev` | [`ck-view`](tools/ck-view.md) |
 | `libpoppler-glib-dev` | [`ck-pdf`](tools/ck-pdf.md) |
 | `libpulse-dev` (`-lpulse`), `libasound2-dev` (`-lasound`) | [`ck-mixer`](tools/ck-mixer.md), [`ck-status`](companions/ck-status.md), [`ck-sound`](tools/ck-sound.md), [`ck-midi`](tools/ck-midi.md), [`ck-audio`](tools/ck-audio.md), [`ck-video`](tools/ck-video.md) |

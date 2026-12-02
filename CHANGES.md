@@ -1,5 +1,13 @@
 # Changes
 
+## 2026-12-02
+
+- Add a **Users** tab to **`ck-admin`** backed by `org.freedesktop.Accounts` (accountsservice) (`src/ck-admin/ck-admin.c`, `src/ck-admin/ck-admin-backend.c`, `src/ck-admin/ck-admin.h`, `tests/ck_admin_test.c`, `Makefile`, `docs/tools/ck-admin.md`, `docs/apps.md`, `docs/build.md`):
+  - Lists human user accounts (system accounts hidden) with full name, account type, lock and automatic-login state, home folder, shell and last login. Adds users (Standard or Administrator), deletes users (the home folder is kept unless chosen, and the confirmation defaults to **Cancel**), sets passwords, and edits the full name, **Administrator**, **Account locked** and **Log in automatically** settings in place. `--tab users` opens the tab and `--summary` now includes the accounts.
+  - Every change allows interactive Polkit authorization, so `ck-polkit-agent` prompts when policy requires it. Passwords are hashed locally with libxcrypt's default method, and only the hash is sent over D-Bus. Password fields mask input and clear their buffers on close. Without libxcrypt, **Set Password...** stays disabled.
+  - The logged-in account cannot be deleted, locked or demoted from Administrator, and user and full names are validated before anything reaches the bus.
+- Fix **`ck-admin`** timezone and NTP changes failing while the Polkit password prompt was still open: privileged `timedate1` calls now wait up to two minutes instead of 2.5 seconds.
+
 ## 2026-11-29
 
 - Fix POSIX `/bin/sh` syntax error in `Makefile` `check` target when optional `WL_DMABUF_TEST_TARGET` or `WL_VIDEO_PDF_TEST_TARGET` are empty (hosts without `wayland-scanner` or `wayland-client`).

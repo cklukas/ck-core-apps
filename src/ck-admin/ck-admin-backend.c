@@ -1,7 +1,8 @@
 /*
  * ck-admin-backend.c - XDG mimeapps.list + .desktop handler discovery,
- *                      org.freedesktop.timedate1 D-Bus client, and
- *                      org.freedesktop.fwupd D-Bus client for ck-admin.
+ *                      org.freedesktop.timedate1 D-Bus client,
+ *                      org.freedesktop.fwupd D-Bus client, and
+ *                      org.freedesktop.Accounts D-Bus client for ck-admin.
  */
 
 #define _GNU_SOURCE
@@ -10,6 +11,7 @@
 #include <ctype.h>
 #include <dbus/dbus.h>
 #include <dirent.h>
+#include <stdarg.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -19,6 +21,10 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef CK_HAVE_LIBXCRYPT
+#include <crypt.h>
+#endif
 
 static void safe_copy(char *dst, size_t dst_sz, const char *src) {
     if (!dst || dst_sz == 0) return;
@@ -717,7 +723,7 @@ bool ck_admin_datetime_set_timezone(CkDateTimeState *state, const char *tz,
     dbus_message_append_args(msg, DBUS_TYPE_STRING, &tz, DBUS_TYPE_BOOLEAN, &interactive, DBUS_TYPE_INVALID);
 
     dbus_error_init(&err);
-    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, 2500, &err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, CK_ADMIN_INTERACTIVE_TIMEOUT_MS, &err);
     dbus_message_unref(msg);
     if (!rep) {
         if (err_buf && err_sz > 0) safe_copy(err_buf, err_sz, err.message ? err.message : "SetTimezone failed");
@@ -755,7 +761,7 @@ bool ck_admin_datetime_set_ntp(CkDateTimeState *state, bool enabled,
     dbus_message_append_args(msg, DBUS_TYPE_BOOLEAN, &use_ntp, DBUS_TYPE_BOOLEAN, &interactive, DBUS_TYPE_INVALID);
 
     dbus_error_init(&err);
-    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, 2500, &err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, CK_ADMIN_INTERACTIVE_TIMEOUT_MS, &err);
     dbus_message_unref(msg);
     if (!rep) {
         if (err_buf && err_sz > 0) safe_copy(err_buf, err_sz, err.message ? err.message : "SetNTP failed");
@@ -1006,11 +1012,443 @@ bool ck_admin_firmware_refresh(CkFirmwareState *state, char *err_buf, size_t err
     return ok;
 }
 
+/* -------------------------------------------------------------------------
+ * 4. Users (org.freedesktop.Accounts / accountsservice)
+ * ------------------------------------------------------------------------- */
+#define ACCOUNTS_BUS   "org.freedesktop.Accounts"
+#define ACCOUNTS_PATH  "/org/freedesktop/Accounts"
+#define ACCOUNTS_IFACE "org.freedesktop.Accounts"
+#define ACCOUNT_IFACE  "org.freedesktop.Accounts.User"
+
+static void set_err(char *err_buf, size_t err_sz, const char *msg) {
+    if (err_buf && err_sz > 0) safe_copy(err_buf, err_sz, msg ? msg : "");
+}
+
+bool ck_admin_user_name_valid(const char *user_name) {
+    /* Portable shadow-utils subset: starts with [a-z_], continues with
+     * [a-z0-9_-], at most 32 characters. Rejects anything a shell, path or
+     * D-Bus argument could misread. */
+    if (!user_name || !user_name[0]) return false;
+    size_t len = strlen(user_name);
+    if (len > 32) return false;
+    unsigned char c0 = (unsigned char)user_name[0];
+    if (!((c0 >= 'a' && c0 <= 'z') || c0 == '_')) return false;
+    for (size_t i = 1; i < len; ++i) {
+        unsigned char c = (unsigned char)user_name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+
+static bool real_name_valid(const char *real_name) {
+    if (!real_name) return false;
+    size_t len = strlen(real_name);
+    if (len >= sizeof(((CkUserAccount *)0)->real_name)) return false;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)real_name[i];
+        /* ':' and control characters would corrupt the passwd GECOS field */
+        if (c < 0x20 || c == 0x7f || c == ':') return false;
+    }
+    return true;
+}
+
+/* Sends one method call to accountsservice with interactive Polkit
+ * authorization allowed. Returns the reply (caller unrefs) or NULL with
+ * err_buf filled. */
+static DBusMessage *accounts_call(DBusConnection *conn, const char *path, const char *iface,
+                                  const char *method, int timeout_ms,
+                                  char *err_buf, size_t err_sz, int first_arg_type, ...) {
+    DBusMessage *msg = dbus_message_new_method_call(ACCOUNTS_BUS, path, iface, method);
+    if (!msg) {
+        set_err(err_buf, err_sz, "out of memory");
+        return NULL;
+    }
+    dbus_message_set_allow_interactive_authorization(msg, TRUE);
+    va_list ap;
+    va_start(ap, first_arg_type);
+    dbus_bool_t ok = dbus_message_append_args_valist(msg, first_arg_type, ap);
+    va_end(ap);
+    if (!ok) {
+        dbus_message_unref(msg);
+        set_err(err_buf, err_sz, "failed to encode D-Bus arguments");
+        return NULL;
+    }
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, msg, timeout_ms, &err);
+    dbus_message_unref(msg);
+    if (!rep) {
+        set_err(err_buf, err_sz, err.message ? err.message : "accountsservice call failed");
+        dbus_error_free(&err);
+    }
+    return rep;
+}
+
+static DBusConnection *accounts_connect(char *err_buf, size_t err_sz) {
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(admin_dbus_type(), &err);
+    if (!conn) {
+        set_err(err_buf, err_sz, err.message ? err.message : "D-Bus unavailable");
+    }
+    dbus_error_free(&err);
+    return conn;
+}
+
+static void parse_user_properties(DBusMessage *rep, CkUserAccount *u) {
+    DBusMessageIter it, arr;
+    if (!dbus_message_iter_init(rep, &it) || dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_ARRAY) return;
+    dbus_message_iter_recurse(&it, &arr);
+    while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_DICT_ENTRY) {
+        DBusMessageIter ent, var;
+        const char *key = NULL;
+        dbus_message_iter_recurse(&arr, &ent);
+        if (dbus_message_iter_get_arg_type(&ent) == DBUS_TYPE_STRING) {
+            dbus_message_iter_get_basic(&ent, &key);
+            dbus_message_iter_next(&ent);
+            if (key && dbus_message_iter_get_arg_type(&ent) == DBUS_TYPE_VARIANT) {
+                dbus_message_iter_recurse(&ent, &var);
+                int t = dbus_message_iter_get_arg_type(&var);
+                if (t == DBUS_TYPE_STRING) {
+                    const char *v = NULL;
+                    dbus_message_iter_get_basic(&var, &v);
+                    if (strcmp(key, "UserName") == 0) safe_copy(u->user_name, sizeof(u->user_name), v);
+                    else if (strcmp(key, "RealName") == 0) safe_copy(u->real_name, sizeof(u->real_name), v);
+                    else if (strcmp(key, "HomeDirectory") == 0) safe_copy(u->home_dir, sizeof(u->home_dir), v);
+                    else if (strcmp(key, "Shell") == 0) safe_copy(u->shell, sizeof(u->shell), v);
+                } else if (t == DBUS_TYPE_BOOLEAN) {
+                    dbus_bool_t b = FALSE;
+                    dbus_message_iter_get_basic(&var, &b);
+                    if (strcmp(key, "Locked") == 0) u->locked = b != FALSE;
+                    else if (strcmp(key, "AutomaticLogin") == 0) u->automatic_login = b != FALSE;
+                    else if (strcmp(key, "SystemAccount") == 0) u->system_account = b != FALSE;
+                } else if (t == DBUS_TYPE_INT32) {
+                    dbus_int32_t i = 0;
+                    dbus_message_iter_get_basic(&var, &i);
+                    if (strcmp(key, "AccountType") == 0) {
+                        u->account_type = (i == CK_ACCOUNT_ADMINISTRATOR) ? CK_ACCOUNT_ADMINISTRATOR
+                                                                          : CK_ACCOUNT_STANDARD;
+                    }
+                } else if (t == DBUS_TYPE_UINT64) {
+                    dbus_uint64_t v = 0;
+                    dbus_message_iter_get_basic(&var, &v);
+                    if (strcmp(key, "Uid") == 0) u->uid = (uint64_t)v;
+                } else if (t == DBUS_TYPE_INT64) {
+                    dbus_int64_t v = 0;
+                    dbus_message_iter_get_basic(&var, &v);
+                    if (strcmp(key, "LoginTime") == 0) u->login_time = (int64_t)v;
+                }
+            }
+        }
+        dbus_message_iter_next(&arr);
+    }
+}
+
+static int cmp_user_accounts(const void *a, const void *b) {
+    const CkUserAccount *ua = (const CkUserAccount *)a;
+    const CkUserAccount *ub = (const CkUserAccount *)b;
+    return strcmp(ua->user_name, ub->user_name);
+}
+
+void ck_admin_users_load(CkUsersState *state) {
+    if (!state) return;
+    memset(state, 0, sizeof(*state));
+#ifdef CK_HAVE_LIBXCRYPT
+    state->can_set_password = true;
+#endif
+    char err[192] = {0};
+    DBusConnection *conn = accounts_connect(err, sizeof(err));
+    if (!conn) {
+        snprintf(state->status_msg, sizeof(state->status_msg),
+                 "org.freedesktop.Accounts unavailable: %.150s", err);
+        return;
+    }
+    DBusMessage *rep = accounts_call(conn, ACCOUNTS_PATH, ACCOUNTS_IFACE, "ListCachedUsers",
+                                     1500, err, sizeof(err), DBUS_TYPE_INVALID);
+    if (!rep) {
+        snprintf(state->status_msg, sizeof(state->status_msg),
+                 "Install and start accountsservice to manage users (%.120s)", err);
+        dbus_connection_unref(conn);
+        return;
+    }
+    state->available = true;
+
+    char paths[CK_ADMIN_MAX_USERS][160];
+    int path_count = 0;
+    DBusMessageIter it, arr;
+    if (dbus_message_iter_init(rep, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
+        dbus_message_iter_recurse(&it, &arr);
+        while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_OBJECT_PATH && path_count < CK_ADMIN_MAX_USERS) {
+            const char *p = NULL;
+            dbus_message_iter_get_basic(&arr, &p);
+            if (p && p[0]) safe_copy(paths[path_count++], sizeof(paths[0]), p);
+            dbus_message_iter_next(&arr);
+        }
+    }
+    dbus_message_unref(rep);
+
+    for (int i = 0; i < path_count; ++i) {
+        const char *ifc = ACCOUNT_IFACE;
+        DBusMessage *props = accounts_call(conn, paths[i], "org.freedesktop.DBus.Properties", "GetAll",
+                                           1500, NULL, 0, DBUS_TYPE_STRING, &ifc, DBUS_TYPE_INVALID);
+        if (!props) continue;
+        CkUserAccount *u = &state->users[state->user_count];
+        memset(u, 0, sizeof(*u));
+        safe_copy(u->object_path, sizeof(u->object_path), paths[i]);
+        parse_user_properties(props, u);
+        dbus_message_unref(props);
+        if (u->user_name[0] && !u->system_account) state->user_count++;
+    }
+    dbus_connection_unref(conn);
+
+    if (state->user_count > 1) {
+        qsort(state->users, (size_t)state->user_count, sizeof(state->users[0]), cmp_user_accounts);
+    }
+    snprintf(state->status_msg, sizeof(state->status_msg),
+             "Connected to org.freedesktop.Accounts (%d user account%s)",
+             state->user_count, state->user_count == 1 ? "" : "s");
+}
+
+const CkUserAccount *ck_admin_users_find(const CkUsersState *state, const char *user_name) {
+    if (!state || !user_name) return NULL;
+    for (int i = 0; i < state->user_count; ++i) {
+        if (strcmp(state->users[i].user_name, user_name) == 0) return &state->users[i];
+    }
+    return NULL;
+}
+
+static bool is_current_user(const CkUserAccount *u) {
+    return u && u->uid == (uint64_t)getuid();
+}
+
+/* Resolves the user's object path from the loaded state, falling back to a
+ * FindUserByName round-trip for accounts created after the last load. */
+static bool resolve_user_path(DBusConnection *conn, const CkUsersState *state, const char *user_name,
+                              char *out, size_t out_sz, char *err_buf, size_t err_sz) {
+    const CkUserAccount *u = ck_admin_users_find(state, user_name);
+    if (u && u->object_path[0]) {
+        safe_copy(out, out_sz, u->object_path);
+        return true;
+    }
+    DBusMessage *rep = accounts_call(conn, ACCOUNTS_PATH, ACCOUNTS_IFACE, "FindUserByName", 1500,
+                                     err_buf, err_sz, DBUS_TYPE_STRING, &user_name, DBUS_TYPE_INVALID);
+    if (!rep) return false;
+    const char *p = NULL;
+    bool ok = dbus_message_get_args(rep, NULL, DBUS_TYPE_OBJECT_PATH, &p, DBUS_TYPE_INVALID) && p;
+    if (ok) safe_copy(out, out_sz, p);
+    else set_err(err_buf, err_sz, "unexpected FindUserByName reply");
+    dbus_message_unref(rep);
+    return ok;
+}
+
+/* Common path for the per-user setter methods. */
+static bool user_method_call(CkUsersState *state, const char *user_name, const char *method,
+                             char *err_buf, size_t err_sz, int arg_type, const void *arg) {
+    set_err(err_buf, err_sz, "");
+    if (!ck_admin_user_name_valid(user_name)) {
+        set_err(err_buf, err_sz, "invalid user name");
+        return false;
+    }
+    DBusConnection *conn = accounts_connect(err_buf, err_sz);
+    if (!conn) return false;
+    char path[160];
+    bool ok = resolve_user_path(conn, state, user_name, path, sizeof(path), err_buf, err_sz);
+    if (ok) {
+        DBusMessage *rep = accounts_call(conn, path, ACCOUNT_IFACE, method, CK_ADMIN_INTERACTIVE_TIMEOUT_MS,
+                                         err_buf, err_sz, arg_type, arg, DBUS_TYPE_INVALID);
+        ok = rep != NULL;
+        if (rep) dbus_message_unref(rep);
+    }
+    dbus_connection_unref(conn);
+    if (ok && state) ck_admin_users_load(state);
+    return ok;
+}
+
+bool ck_admin_users_create(CkUsersState *state, const char *user_name, const char *real_name,
+                           bool administrator, char *err_buf, size_t err_sz) {
+    set_err(err_buf, err_sz, "");
+    if (!ck_admin_user_name_valid(user_name)) {
+        set_err(err_buf, err_sz,
+                "User names start with a lowercase letter or '_' and use only a-z, 0-9, '_' and '-' (max 32).");
+        return false;
+    }
+    if (!real_name) real_name = "";
+    if (!real_name_valid(real_name)) {
+        set_err(err_buf, err_sz, "Full names cannot contain ':' or control characters.");
+        return false;
+    }
+    if (state && ck_admin_users_find(state, user_name)) {
+        set_err(err_buf, err_sz, "A user with this name already exists.");
+        return false;
+    }
+    DBusConnection *conn = accounts_connect(err_buf, err_sz);
+    if (!conn) return false;
+    dbus_int32_t type = administrator ? CK_ACCOUNT_ADMINISTRATOR : CK_ACCOUNT_STANDARD;
+    DBusMessage *rep = accounts_call(conn, ACCOUNTS_PATH, ACCOUNTS_IFACE, "CreateUser",
+                                     CK_ADMIN_INTERACTIVE_TIMEOUT_MS, err_buf, err_sz,
+                                     DBUS_TYPE_STRING, &user_name, DBUS_TYPE_STRING, &real_name,
+                                     DBUS_TYPE_INT32, &type, DBUS_TYPE_INVALID);
+    bool ok = rep != NULL;
+    if (rep) dbus_message_unref(rep);
+    dbus_connection_unref(conn);
+    if (ok && state) ck_admin_users_load(state);
+    return ok;
+}
+
+bool ck_admin_users_delete(CkUsersState *state, const char *user_name, bool remove_files,
+                           char *err_buf, size_t err_sz) {
+    set_err(err_buf, err_sz, "");
+    const CkUserAccount *u = ck_admin_users_find(state, user_name);
+    if (!u) {
+        set_err(err_buf, err_sz, "unknown user");
+        return false;
+    }
+    if (is_current_user(u)) {
+        set_err(err_buf, err_sz, "You cannot delete the account you are logged in with.");
+        return false;
+    }
+    DBusConnection *conn = accounts_connect(err_buf, err_sz);
+    if (!conn) return false;
+    dbus_int64_t uid = (dbus_int64_t)u->uid;
+    dbus_bool_t rm = remove_files ? TRUE : FALSE;
+    DBusMessage *rep = accounts_call(conn, ACCOUNTS_PATH, ACCOUNTS_IFACE, "DeleteUser",
+                                     CK_ADMIN_INTERACTIVE_TIMEOUT_MS, err_buf, err_sz,
+                                     DBUS_TYPE_INT64, &uid, DBUS_TYPE_BOOLEAN, &rm, DBUS_TYPE_INVALID);
+    bool ok = rep != NULL;
+    if (rep) dbus_message_unref(rep);
+    dbus_connection_unref(conn);
+    if (ok && state) ck_admin_users_load(state);
+    return ok;
+}
+
+bool ck_admin_users_set_real_name(CkUsersState *state, const char *user_name, const char *real_name,
+                                  char *err_buf, size_t err_sz) {
+    if (!real_name_valid(real_name)) {
+        set_err(err_buf, err_sz, "Full names cannot contain ':' or control characters.");
+        return false;
+    }
+    return user_method_call(state, user_name, "SetRealName", err_buf, err_sz, DBUS_TYPE_STRING, &real_name);
+}
+
+bool ck_admin_users_set_administrator(CkUsersState *state, const char *user_name, bool administrator,
+                                      char *err_buf, size_t err_sz) {
+    const CkUserAccount *u = ck_admin_users_find(state, user_name);
+    if (!administrator && is_current_user(u)) {
+        set_err(err_buf, err_sz, "You cannot remove Administrator rights from your own account.");
+        return false;
+    }
+    dbus_int32_t type = administrator ? CK_ACCOUNT_ADMINISTRATOR : CK_ACCOUNT_STANDARD;
+    return user_method_call(state, user_name, "SetAccountType", err_buf, err_sz, DBUS_TYPE_INT32, &type);
+}
+
+bool ck_admin_users_set_locked(CkUsersState *state, const char *user_name, bool locked,
+                               char *err_buf, size_t err_sz) {
+    const CkUserAccount *u = ck_admin_users_find(state, user_name);
+    if (locked && is_current_user(u)) {
+        set_err(err_buf, err_sz, "You cannot lock the account you are logged in with.");
+        return false;
+    }
+    dbus_bool_t b = locked ? TRUE : FALSE;
+    return user_method_call(state, user_name, "SetLocked", err_buf, err_sz, DBUS_TYPE_BOOLEAN, &b);
+}
+
+bool ck_admin_users_set_automatic_login(CkUsersState *state, const char *user_name, bool enabled,
+                                        char *err_buf, size_t err_sz) {
+    dbus_bool_t b = enabled ? TRUE : FALSE;
+    return user_method_call(state, user_name, "SetAutomaticLogin", err_buf, err_sz, DBUS_TYPE_BOOLEAN, &b);
+}
+
+bool ck_admin_hash_password(const char *password, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return false;
+    out[0] = '\0';
+#ifdef CK_HAVE_LIBXCRYPT
+    if (!password || !password[0]) return false;
+    char setting[CRYPT_GENSALT_OUTPUT_SIZE];
+    /* NULL prefix selects libxcrypt's strongest default (yescrypt on current
+     * distributions); NULL random bytes read from the OS entropy source. */
+    if (!crypt_gensalt_rn(NULL, 0, NULL, 0, setting, (int)sizeof(setting))) return false;
+    struct crypt_data *cd = calloc(1, sizeof(*cd));
+    if (!cd) return false;
+    const char *h = crypt_rn(password, setting, cd, (int)sizeof(*cd));
+    bool ok = h && h[0] && h[0] != '*' && strlen(h) < out_sz;
+    if (ok) safe_copy(out, out_sz, h);
+    explicit_bzero(cd, sizeof(*cd));
+    free(cd);
+    return ok;
+#else
+    (void)password;
+    return false;
+#endif
+}
+
+bool ck_admin_password_matches(const char *password, const char *hash) {
+#ifdef CK_HAVE_LIBXCRYPT
+    if (!password || !hash || !hash[0]) return false;
+    struct crypt_data *cd = calloc(1, sizeof(*cd));
+    if (!cd) return false;
+    const char *h = crypt_rn(password, hash, cd, (int)sizeof(*cd));
+    bool ok = h && strcmp(h, hash) == 0;
+    explicit_bzero(cd, sizeof(*cd));
+    free(cd);
+    return ok;
+#else
+    (void)password;
+    (void)hash;
+    return false;
+#endif
+}
+
+bool ck_admin_users_set_password(CkUsersState *state, const char *user_name, const char *password,
+                                 char *err_buf, size_t err_sz) {
+    set_err(err_buf, err_sz, "");
+    if (!password || !password[0]) {
+        set_err(err_buf, err_sz, "The password cannot be empty.");
+        return false;
+    }
+    char hash[256];
+    if (!ck_admin_hash_password(password, hash, sizeof(hash))) {
+        set_err(err_buf, err_sz,
+#ifdef CK_HAVE_LIBXCRYPT
+                "Password hashing failed."
+#else
+                "ck-admin was built without libxcrypt; set passwords with passwd(1)."
+#endif
+        );
+        return false;
+    }
+    if (!ck_admin_user_name_valid(user_name)) {
+        explicit_bzero(hash, sizeof(hash));
+        set_err(err_buf, err_sz, "invalid user name");
+        return false;
+    }
+    DBusConnection *conn = accounts_connect(err_buf, err_sz);
+    if (!conn) {
+        explicit_bzero(hash, sizeof(hash));
+        return false;
+    }
+    char path[160];
+    bool ok = resolve_user_path(conn, state, user_name, path, sizeof(path), err_buf, err_sz);
+    if (ok) {
+        const char *h = hash;
+        const char *hint = "";
+        DBusMessage *rep = accounts_call(conn, path, ACCOUNT_IFACE, "SetPassword",
+                                         CK_ADMIN_INTERACTIVE_TIMEOUT_MS, err_buf, err_sz,
+                                         DBUS_TYPE_STRING, &h, DBUS_TYPE_STRING, &hint, DBUS_TYPE_INVALID);
+        ok = rep != NULL;
+        if (rep) dbus_message_unref(rep);
+    }
+    explicit_bzero(hash, sizeof(hash));
+    dbus_connection_unref(conn);
+    if (ok && state) ck_admin_users_load(state);
+    return ok;
+}
+
 void ck_admin_model_load_all(CkAdminModel *model) {
     if (!model) return;
     ck_admin_defaults_load(&model->defaults);
     ck_admin_datetime_load(&model->datetime);
     ck_admin_firmware_load(&model->firmware);
+    ck_admin_users_load(&model->users);
 }
 
 void ck_admin_format_summary_json(const CkAdminModel *model, const char *tab_slug,
@@ -1067,5 +1505,25 @@ void ck_admin_format_summary_json(const CkAdminModel *model, const char *tab_slu
             dv->has_update ? "true" : "false"
         );
     }
+    if (off >= out_sz) off = out_sz - 1;
+    off += (size_t)snprintf(out + off, out_sz - off,
+                            "]},\"users\":{\"available\":%s,\"accounts\":[",
+                            model->users.available ? "true" : "false");
+    for (int i = 0; i < model->users.user_count && off + 400 < out_sz; ++i) {
+        const CkUserAccount *u = &model->users.users[i];
+        char un_e[96], rn_e[160];
+        json_esc(u->user_name, un_e, sizeof(un_e));
+        json_esc(u->real_name, rn_e, sizeof(rn_e));
+        off += (size_t)snprintf(
+            out + off, out_sz - off,
+            "%s{\"user\":\"%s\",\"name\":\"%s\",\"uid\":%llu,\"administrator\":%s,"
+            "\"locked\":%s,\"automatic_login\":%s}",
+            i > 0 ? "," : "", un_e, rn_e, (unsigned long long)u->uid,
+            u->account_type == CK_ACCOUNT_ADMINISTRATOR ? "true" : "false",
+            u->locked ? "true" : "false",
+            u->automatic_login ? "true" : "false"
+        );
+    }
+    if (off >= out_sz) off = out_sz - 1;
     snprintf(out + off, out_sz - off, "]}}");
 }

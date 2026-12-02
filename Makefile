@@ -111,6 +111,10 @@ $(BUILD_DIR)/motif-abi-check: tests/motif_abi_check.c
 
 DBUS_CFLAGS := $(shell pkg-config --cflags dbus-1 2>/dev/null)
 DBUS_LIBS := $(shell pkg-config --libs dbus-1 2>/dev/null)
+# Optional: ck-admin hashes new user passwords locally with libxcrypt.
+XCRYPT_CFLAGS := $(shell pkg-config --cflags libxcrypt 2>/dev/null)
+XCRYPT_LIBS := $(shell pkg-config --libs libxcrypt 2>/dev/null)
+ADMIN_CRYPT_FLAGS := $(if $(XCRYPT_LIBS),-DCK_HAVE_LIBXCRYPT $(XCRYPT_CFLAGS),)
 CAIRO_CFLAGS := $(shell pkg-config --cflags cairo 2>/dev/null)
 CAIRO_LIBS := $(shell pkg-config --libs cairo 2>/dev/null)
 PULSE_CFLAGS := $(shell pkg-config --cflags libpulse 2>/dev/null)
@@ -271,9 +275,9 @@ $(BUILD_DIR)/ck-status-test: tests/ck_status_test.c src/ck-status/ck-status-hw.c
 
 $(BUILD_DIR)/ck-admin-test: tests/ck_admin_test.c src/ck-admin/ck-admin-backend.c src/ck-admin/ck-admin.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(DBUS_CFLAGS) tests/ck_admin_test.c \
+	$(CC) $(CFLAGS) $(DBUS_CFLAGS) $(ADMIN_CRYPT_FLAGS) tests/ck_admin_test.c \
 		src/ck-admin/ck-admin-backend.c \
-		-o $@ $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1)
+		-o $@ $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) $(XCRYPT_LIBS)
 
 $(BUILD_DIR)/ck-mixer-pulse-test: tests/ck_mixer_pulse_test.c src/ck-mixer/ck-mixer-pulse.c src/ck-mixer/ck-mixer-pulse.h
 	@mkdir -p $(dir $@)
@@ -602,7 +606,7 @@ $(BIN_DIR)/ck-status: src/ck-status/ck-status.c src/ck-status/ck-status-hw.c src
 
 # ck-admin
 $(BIN_DIR)/ck-admin: src/ck-admin/ck-admin.c src/ck-admin/ck-admin-backend.c src/ck-admin/ck-admin.h src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(DBUS_CFLAGS) src/ck-admin/ck-admin.c src/ck-admin/ck-admin-backend.c src/shared/session_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(DBUS_CFLAGS) $(ADMIN_CRYPT_FLAGS) src/ck-admin/ck-admin.c src/ck-admin/ck-admin-backend.c src/shared/session_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(DBUS_LIBS),$(DBUS_LIBS),-ldbus-1) $(XCRYPT_LIBS)
 	ln -sf bin/ck-admin $(BUILD_DIR)/ck-admin
 
 # ck-launch

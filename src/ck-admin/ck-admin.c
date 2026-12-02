@@ -1,8 +1,9 @@
 /*
  * ck-admin.c - CK Core CDE Motif System Administration Dialog
  *              XmTabStack console for Default Applications (mimeapps.list),
- *              Date/Time & NTP (org.freedesktop.timedate1), and Firmware
- *              Updates (org.freedesktop.fwupd), with CDE -session support.
+ *              Date/Time & NTP (org.freedesktop.timedate1), Firmware
+ *              Updates (org.freedesktop.fwupd) and Users
+ *              (org.freedesktop.Accounts), with CDE -session support.
  */
 
 #define _GNU_SOURCE
@@ -37,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef struct {
@@ -70,6 +72,20 @@ typedef struct {
     Widget       fw_detail_lbl;
     int          fw_selected_idx;
 
+    /* Tab 3: Users */
+    Widget       us_hdr_lbl;
+    Widget       us_list;
+    Widget       us_detail_lbl;
+    Widget       us_realname_tf;
+    Widget       us_admin_toggle;
+    Widget       us_locked_toggle;
+    Widget       us_autologin_toggle;
+    Widget       us_rename_btn;
+    Widget       us_password_btn;
+    Widget       us_delete_btn;
+    Widget       us_add_btn;
+    char         us_selected[64];
+
     CkAdminModel model;
     CkAdminTab   current_tab;
 
@@ -84,6 +100,7 @@ typedef struct {
 static CkAdminApp g_adm = {0};
 
 static void refresh_ui_all(void);
+static void refresh_users_tab(void);
 static void publish_admin_state(void);
 
 static const char *tab_to_slug(CkAdminTab tab) {
@@ -91,6 +108,7 @@ static const char *tab_to_slug(CkAdminTab tab) {
         case CK_ADMIN_TAB_DEFAULT_APPS: return "default-apps";
         case CK_ADMIN_TAB_DATETIME:     return "datetime";
         case CK_ADMIN_TAB_FIRMWARE:     return "firmware";
+        case CK_ADMIN_TAB_USERS:        return "users";
         default:                        return "default-apps";
     }
 }
@@ -102,6 +120,9 @@ static CkAdminTab parse_tab_slug(const char *s) {
     }
     if (strcasecmp(s, "firmware") == 0 || strcasecmp(s, "fwupd") == 0) {
         return CK_ADMIN_TAB_FIRMWARE;
+    }
+    if (strcasecmp(s, "users") == 0 || strcasecmp(s, "accounts") == 0) {
+        return CK_ADMIN_TAB_USERS;
     }
     return CK_ADMIN_TAB_DEFAULT_APPS;
 }
@@ -395,6 +416,613 @@ static void fw_refresh_cb(Widget w, XtPointer client_data, XtPointer call_data) 
 }
 
 /* -------------------------------------------------------------------------
+ * Tab 3 Callbacks: Users (org.freedesktop.Accounts)
+ * ------------------------------------------------------------------------- */
+#define CK_ADMIN_MAX_SECRET 256
+
+/* A text field that shows '*' and keeps the typed text in a private buffer,
+ * so the plaintext never sits in the widget's own value. */
+typedef struct {
+    Widget tf;
+    char   buf[CK_ADMIN_MAX_SECRET];
+    size_t len;
+    bool   suppress;
+} SecretField;
+
+static void secret_modify_verify_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w;
+    SecretField *sf = (SecretField *)client_data;
+    XmTextVerifyCallbackStruct *cbs = (XmTextVerifyCallbackStruct *)call_data;
+    if (!sf || !cbs || sf->suppress) return;
+
+    long start = cbs->startPos;
+    long end = cbs->endPos;
+    if (start < 0) start = 0;
+    if (end < start) end = start;
+    if ((size_t)start > sf->len) start = (long)sf->len;
+    if ((size_t)end > sf->len) end = (long)sf->len;
+    size_t del_len = (size_t)(end - start);
+    int add_len = (cbs->text && cbs->text->ptr && cbs->text->length > 0) ? cbs->text->length : 0;
+
+    if (sf->len - del_len + (size_t)add_len >= sizeof(sf->buf) - 1) {
+        cbs->doit = False;
+        return;
+    }
+    if (del_len > 0) {
+        memmove(sf->buf + start, sf->buf + end, sf->len - (size_t)end + 1);
+        sf->len -= del_len;
+    }
+    if (add_len > 0) {
+        memmove(sf->buf + start + add_len, sf->buf + start, sf->len - (size_t)start + 1);
+        memcpy(sf->buf + start, cbs->text->ptr, (size_t)add_len);
+        sf->len += (size_t)add_len;
+        sf->buf[sf->len] = '\0';
+        for (int i = 0; i < add_len; ++i) cbs->text->ptr[i] = '*';
+    }
+}
+
+static void secret_clear(SecretField *sf) {
+    if (!sf) return;
+    explicit_bzero(sf->buf, sizeof(sf->buf));
+    sf->len = 0;
+    if (sf->tf) {
+        sf->suppress = true;
+        XmTextFieldSetString(sf->tf, "");
+        sf->suppress = false;
+    }
+}
+
+static void secret_attach(SecretField *sf, Widget tf) {
+    memset(sf, 0, sizeof(*sf));
+    sf->tf = tf;
+    XtAddCallback(tf, XmNmodifyVerifyCallback, secret_modify_verify_cb, sf);
+}
+
+static char *dup_tf_text(Widget tf) {
+    char *s = tf ? XmTextFieldGetString(tf) : NULL;
+    if (!s) return NULL;
+    char *copy = strdup(s);
+    XtFree(s);
+    if (copy) {
+        /* trim surrounding blanks */
+        char *p = copy;
+        while (*p == ' ' || *p == '\t') p++;
+        if (p != copy) memmove(copy, p, strlen(p) + 1);
+        size_t n = strlen(copy);
+        while (n > 0 && (copy[n - 1] == ' ' || copy[n - 1] == '\t')) copy[--n] = '\0';
+    }
+    return copy;
+}
+
+static void begin_authorization_wait(void) {
+    set_status("Waiting for authorization...");
+    if (g_adm.toplevel) XmUpdateDisplay(g_adm.toplevel);
+}
+
+static const CkUserAccount *selected_user(void) {
+    return g_adm.us_selected[0] ? ck_admin_users_find(&g_adm.model.users, g_adm.us_selected) : NULL;
+}
+
+static Widget dialog_field_row(Widget form, Widget above, const char *name, const char *label) {
+    Widget tf = XtVaCreateManagedWidget(
+        name, xmTextFieldWidgetClass, form,
+        XmNcolumns, 28,
+        XmNtopAttachment, above ? XmATTACH_WIDGET : XmATTACH_FORM,
+        XmNtopWidget, above,
+        XmNtopOffset, above ? 6 : 12,
+        XmNleftAttachment, XmATTACH_FORM, XmNleftOffset, 150,
+        XmNrightAttachment, XmATTACH_FORM, XmNrightOffset, 12,
+        NULL
+    );
+    XmString xs = XmStringCreateLocalized((char *)label);
+    XtVaCreateManagedWidget(
+        "fieldLbl", xmLabelWidgetClass, form,
+        XmNlabelString, xs,
+        XmNalignment, XmALIGNMENT_END,
+        XmNleftAttachment, XmATTACH_FORM, XmNleftOffset, 12,
+        XmNrightAttachment, XmATTACH_WIDGET, XmNrightWidget, tf, XmNrightOffset, 8,
+        XmNtopAttachment, XmATTACH_OPPOSITE_WIDGET, XmNtopWidget, tf,
+        XmNbottomAttachment, XmATTACH_OPPOSITE_WIDGET, XmNbottomWidget, tf,
+        NULL
+    );
+    XmStringFree(xs);
+    return tf;
+}
+
+static Widget dialog_button_row(Widget form, Widget above, const char *ok_label,
+                                XtCallbackProc ok_cb, XtCallbackProc cancel_cb, Widget *out_ok) {
+    Widget sep = XtVaCreateManagedWidget(
+        "dlgSep", xmSeparatorGadgetClass, form,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, above, XmNtopOffset, 10,
+        XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, NULL
+    );
+    Widget row = XtVaCreateManagedWidget(
+        "dlgBtnRow", xmRowColumnWidgetClass, form,
+        XmNorientation, XmHORIZONTAL, XmNspacing, 8,
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, sep, XmNtopOffset, 8,
+        XmNbottomAttachment, XmATTACH_FORM, XmNbottomOffset, 10,
+        XmNrightAttachment, XmATTACH_FORM, XmNrightOffset, 12,
+        NULL
+    );
+    XmString ok_xs = XmStringCreateLocalized((char *)ok_label);
+    Widget ok = XtVaCreateManagedWidget("dlgOkBtn", xmPushButtonWidgetClass, row,
+                                        XmNlabelString, ok_xs, XmNmarginWidth, 10, NULL);
+    XmStringFree(ok_xs);
+    XtAddCallback(ok, XmNactivateCallback, ok_cb, NULL);
+    XmString cancel_xs = XmStringCreateLocalized("Cancel");
+    Widget cancel = XtVaCreateManagedWidget("dlgCancelBtn", xmPushButtonWidgetClass, row,
+                                            XmNlabelString, cancel_xs, XmNmarginWidth, 10, NULL);
+    XmStringFree(cancel_xs);
+    XtAddCallback(cancel, XmNactivateCallback, cancel_cb, NULL);
+    XtVaSetValues(form, XmNdefaultButton, ok, XmNcancelButton, cancel, NULL);
+    if (out_ok) *out_ok = ok;
+    return row;
+}
+
+static Widget create_form_dialog(const char *name, const char *title) {
+    Arg a[4];
+    int n = 0;
+    XmString t = XmStringCreateLocalized((char *)title);
+    XtSetArg(a[n], XmNdialogTitle, t); n++;
+    XtSetArg(a[n], XmNautoUnmanage, False); n++;
+    XtSetArg(a[n], XmNdialogStyle, XmDIALOG_FULL_APPLICATION_MODAL); n++;
+    Widget form = XmCreateFormDialog(g_adm.toplevel, (char *)name, a, n);
+    XmStringFree(t);
+    return form;
+}
+
+static Widget dialog_message_label(Widget form, Widget above) {
+    return XtVaCreateManagedWidget(
+        "dlgMsgLbl", xmLabelWidgetClass, form,
+        XmNalignment, XmALIGNMENT_BEGINNING,
+        XmNlabelString, XmStringCreateLocalized(" "),
+        XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, above, XmNtopOffset, 8,
+        XmNleftAttachment, XmATTACH_FORM, XmNleftOffset, 12,
+        XmNrightAttachment, XmATTACH_FORM, XmNrightOffset, 12,
+        NULL
+    );
+}
+
+/* --- Add User dialog --- */
+static struct {
+    Widget      form;
+    Widget      name_tf;
+    Widget      real_tf;
+    SecretField pw;
+    SecretField pw2;
+    Widget      admin_toggle;
+    Widget      msg_lbl;
+} g_add_dlg;
+
+static void add_user_close(void) {
+    secret_clear(&g_add_dlg.pw);
+    secret_clear(&g_add_dlg.pw2);
+    if (g_add_dlg.form) XtUnmanageChild(g_add_dlg.form);
+}
+
+static void add_user_cancel_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    add_user_close();
+}
+
+static void add_user_ok_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    char *user = dup_tf_text(g_add_dlg.name_tf);
+    char *real = dup_tf_text(g_add_dlg.real_tf);
+    bool admin = XmToggleButtonGetState(g_add_dlg.admin_toggle) ? true : false;
+    char err[256] = {0};
+    const char *problem = NULL;
+
+    if (!user || !ck_admin_user_name_valid(user)) {
+        problem = "User names start with a lowercase letter and use only a-z, 0-9, '_' and '-'.";
+    } else if (ck_admin_users_find(&g_adm.model.users, user)) {
+        problem = "A user with this name already exists.";
+    } else if (g_add_dlg.pw.len > 0 && strcmp(g_add_dlg.pw.buf, g_add_dlg.pw2.buf) != 0) {
+        problem = "The two passwords do not match.";
+    } else if (g_add_dlg.pw.len > 0 && !g_adm.model.users.can_set_password) {
+        problem = "This build cannot hash passwords; leave the password empty and use passwd(1).";
+    }
+    if (problem) {
+        set_label(g_add_dlg.msg_lbl, problem);
+        free(user);
+        free(real);
+        return;
+    }
+
+    begin_authorization_wait();
+    if (!ck_admin_users_create(&g_adm.model.users, user, real ? real : "", admin, err, sizeof(err))) {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "Could not create the user: %s", err[0] ? err : "permission denied");
+        set_label(g_add_dlg.msg_lbl, msg);
+        set_status(msg);
+        free(user);
+        free(real);
+        return;
+    }
+    char msg[320];
+    snprintf(msg, sizeof(msg), "Created user %s.", user);
+    if (g_add_dlg.pw.len > 0) {
+        if (!ck_admin_users_set_password(&g_adm.model.users, user, g_add_dlg.pw.buf, err, sizeof(err))) {
+            snprintf(msg, sizeof(msg), "Created user %s, but setting the password failed: %s",
+                     user, err[0] ? err : "permission denied");
+        }
+    } else {
+        snprintf(msg, sizeof(msg), "Created user %s. Set a password before the first login.", user);
+    }
+    snprintf(g_adm.us_selected, sizeof(g_adm.us_selected), "%s", user);
+    free(user);
+    free(real);
+    add_user_close();
+    set_status(msg);
+    refresh_ui_all();
+}
+
+static void users_add_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    if (!g_add_dlg.form) {
+        Widget f = create_form_dialog("addUserDialog", "Add User");
+        g_add_dlg.form = f;
+        g_add_dlg.name_tf = dialog_field_row(f, NULL, "addUserName", "User name:");
+        g_add_dlg.real_tf = dialog_field_row(f, g_add_dlg.name_tf, "addRealName", "Full name:");
+        Widget pw = dialog_field_row(f, g_add_dlg.real_tf, "addPassword", "Password:");
+        secret_attach(&g_add_dlg.pw, pw);
+        Widget pw2 = dialog_field_row(f, pw, "addPassword2", "Confirm password:");
+        secret_attach(&g_add_dlg.pw2, pw2);
+        g_add_dlg.admin_toggle = XtVaCreateManagedWidget(
+            "addAdminToggle", xmToggleButtonWidgetClass, f,
+            XmNlabelString, XmStringCreateLocalized("Administrator (may install software and change system settings)"),
+            XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, pw2, XmNtopOffset, 8,
+            XmNleftAttachment, XmATTACH_FORM, XmNleftOffset, 146,
+            NULL
+        );
+        g_add_dlg.msg_lbl = dialog_message_label(f, g_add_dlg.admin_toggle);
+        dialog_button_row(f, g_add_dlg.msg_lbl, "Add User", add_user_ok_cb, add_user_cancel_cb, NULL);
+    }
+    XmTextFieldSetString(g_add_dlg.name_tf, "");
+    XmTextFieldSetString(g_add_dlg.real_tf, "");
+    secret_clear(&g_add_dlg.pw);
+    secret_clear(&g_add_dlg.pw2);
+    XmToggleButtonSetState(g_add_dlg.admin_toggle, False, False);
+    set_label(g_add_dlg.msg_lbl, g_adm.model.users.can_set_password
+                                     ? "Without a password the account stays locked until one is set."
+                                     : "Passwords are set with passwd(1) in this build.");
+    XtSetSensitive(g_add_dlg.pw.tf, g_adm.model.users.can_set_password ? True : False);
+    XtSetSensitive(g_add_dlg.pw2.tf, g_adm.model.users.can_set_password ? True : False);
+    XtManageChild(g_add_dlg.form);
+    XmProcessTraversal(g_add_dlg.name_tf, XmTRAVERSE_CURRENT);
+}
+
+/* --- Set Password dialog --- */
+static struct {
+    Widget      form;
+    Widget      title_lbl;
+    SecretField pw;
+    SecretField pw2;
+    Widget      msg_lbl;
+} g_pw_dlg;
+
+static void password_close(void) {
+    secret_clear(&g_pw_dlg.pw);
+    secret_clear(&g_pw_dlg.pw2);
+    if (g_pw_dlg.form) XtUnmanageChild(g_pw_dlg.form);
+}
+
+static void password_cancel_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    password_close();
+}
+
+static void password_ok_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    const CkUserAccount *u = selected_user();
+    if (!u) {
+        password_close();
+        return;
+    }
+    if (g_pw_dlg.pw.len == 0) {
+        set_label(g_pw_dlg.msg_lbl, "Enter a password.");
+        return;
+    }
+    if (strcmp(g_pw_dlg.pw.buf, g_pw_dlg.pw2.buf) != 0) {
+        set_label(g_pw_dlg.msg_lbl, "The two passwords do not match.");
+        return;
+    }
+    char user[64];
+    snprintf(user, sizeof(user), "%s", u->user_name);
+    char err[256] = {0};
+    begin_authorization_wait();
+    if (!ck_admin_users_set_password(&g_adm.model.users, user, g_pw_dlg.pw.buf, err, sizeof(err))) {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "Could not set the password: %s", err[0] ? err : "permission denied");
+        set_label(g_pw_dlg.msg_lbl, msg);
+        set_status(msg);
+        return;
+    }
+    password_close();
+    char msg[160];
+    snprintf(msg, sizeof(msg), "Password changed for %s.", user);
+    set_status(msg);
+    refresh_ui_all();
+}
+
+static void users_password_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    const CkUserAccount *u = selected_user();
+    if (!u) return;
+    if (!g_pw_dlg.form) {
+        Widget f = create_form_dialog("setPasswordDialog", "Set Password");
+        g_pw_dlg.form = f;
+        g_pw_dlg.title_lbl = XtVaCreateManagedWidget(
+            "pwTitleLbl", xmLabelWidgetClass, f,
+            XmNalignment, XmALIGNMENT_BEGINNING,
+            XmNtopAttachment, XmATTACH_FORM, XmNtopOffset, 12,
+            XmNleftAttachment, XmATTACH_FORM, XmNleftOffset, 12,
+            XmNrightAttachment, XmATTACH_FORM, XmNrightOffset, 12,
+            NULL
+        );
+        Widget pw = dialog_field_row(f, g_pw_dlg.title_lbl, "newPassword", "New password:");
+        secret_attach(&g_pw_dlg.pw, pw);
+        Widget pw2 = dialog_field_row(f, pw, "newPassword2", "Confirm password:");
+        secret_attach(&g_pw_dlg.pw2, pw2);
+        g_pw_dlg.msg_lbl = dialog_message_label(f, pw2);
+        dialog_button_row(f, g_pw_dlg.msg_lbl, "Set Password", password_ok_cb, password_cancel_cb, NULL);
+    }
+    char title[160];
+    snprintf(title, sizeof(title), "New password for %.32s (%.100s):",
+             u->user_name, u->real_name[0] ? u->real_name : "no full name");
+    set_label(g_pw_dlg.title_lbl, title);
+    set_label(g_pw_dlg.msg_lbl, " ");
+    secret_clear(&g_pw_dlg.pw);
+    secret_clear(&g_pw_dlg.pw2);
+    XtManageChild(g_pw_dlg.form);
+    XmProcessTraversal(g_pw_dlg.pw.tf, XmTRAVERSE_CURRENT);
+}
+
+/* --- Delete User dialog --- */
+static struct {
+    Widget form;
+    Widget question_lbl;
+    Widget remove_files_toggle;
+} g_del_dlg;
+
+static void delete_cancel_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    if (g_del_dlg.form) XtUnmanageChild(g_del_dlg.form);
+}
+
+static void delete_ok_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    const CkUserAccount *u = selected_user();
+    if (g_del_dlg.form) XtUnmanageChild(g_del_dlg.form);
+    if (!u) return;
+    char user[64];
+    snprintf(user, sizeof(user), "%s", u->user_name);
+    bool remove_files = XmToggleButtonGetState(g_del_dlg.remove_files_toggle) ? true : false;
+    char err[256] = {0};
+    begin_authorization_wait();
+    char msg[320];
+    if (ck_admin_users_delete(&g_adm.model.users, user, remove_files, err, sizeof(err))) {
+        snprintf(msg, sizeof(msg), remove_files ? "Deleted user %s and their files."
+                                                : "Deleted user %s; their home folder was kept.", user);
+        g_adm.us_selected[0] = '\0';
+    } else {
+        snprintf(msg, sizeof(msg), "Could not delete %.32s: %.240s", user, err[0] ? err : "permission denied");
+    }
+    set_status(msg);
+    refresh_ui_all();
+}
+
+static void users_delete_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    const CkUserAccount *u = selected_user();
+    if (!u) return;
+    if (!g_del_dlg.form) {
+        Widget f = create_form_dialog("deleteUserDialog", "Delete User");
+        g_del_dlg.form = f;
+        g_del_dlg.question_lbl = XtVaCreateManagedWidget(
+            "delQuestionLbl", xmLabelWidgetClass, f,
+            XmNalignment, XmALIGNMENT_BEGINNING,
+            XmNtopAttachment, XmATTACH_FORM, XmNtopOffset, 12,
+            XmNleftAttachment, XmATTACH_FORM, XmNleftOffset, 12,
+            XmNrightAttachment, XmATTACH_FORM, XmNrightOffset, 12,
+            NULL
+        );
+        g_del_dlg.remove_files_toggle = XtVaCreateManagedWidget(
+            "delRemoveFilesToggle", xmToggleButtonWidgetClass, f,
+            XmNlabelString, XmStringCreateLocalized("Also delete the home folder and all of its files"),
+            XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_del_dlg.question_lbl, XmNtopOffset, 10,
+            XmNleftAttachment, XmATTACH_FORM, XmNleftOffset, 12,
+            NULL
+        );
+        dialog_button_row(f, g_del_dlg.remove_files_toggle, "Delete User", delete_ok_cb, delete_cancel_cb, NULL);
+        /* Deleting is irreversible: Return and the initial focus go to Cancel. */
+        Widget cancel = NULL;
+        XtVaGetValues(f, XmNcancelButton, &cancel, NULL);
+        if (cancel) XtVaSetValues(f, XmNdefaultButton, cancel, XmNinitialFocus, cancel, NULL);
+    }
+    char q[400];
+    snprintf(q, sizeof(q), "Delete the user account %s (%s)?\nThe user can no longer log in. This cannot be undone.",
+             u->user_name, u->real_name[0] ? u->real_name : "no full name");
+    set_label(g_del_dlg.question_lbl, q);
+    XmToggleButtonSetState(g_del_dlg.remove_files_toggle, False, False);
+    XtManageChild(g_del_dlg.form);
+    Widget cancel = NULL;
+    XtVaGetValues(g_del_dlg.form, XmNcancelButton, &cancel, NULL);
+    if (cancel) XmProcessTraversal(cancel, XmTRAVERSE_CURRENT);
+}
+
+/* --- Inline edits on the Users tab --- */
+static void users_rename_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data; (void)call_data;
+    const CkUserAccount *u = selected_user();
+    if (!u) return;
+    char *real = dup_tf_text(g_adm.us_realname_tf);
+    if (!real) return;
+    if (strcmp(real, u->real_name) == 0) {
+        free(real);
+        return;
+    }
+    char user[64];
+    snprintf(user, sizeof(user), "%s", u->user_name);
+    char err[256] = {0};
+    char msg[320];
+    begin_authorization_wait();
+    if (ck_admin_users_set_real_name(&g_adm.model.users, user, real, err, sizeof(err))) {
+        snprintf(msg, sizeof(msg), "Changed the full name of %s.", user);
+    } else {
+        snprintf(msg, sizeof(msg), "Could not change the full name: %s", err[0] ? err : "permission denied");
+    }
+    free(real);
+    set_status(msg);
+    refresh_ui_all();
+}
+
+typedef enum { USER_FLAG_ADMIN, USER_FLAG_LOCKED, USER_FLAG_AUTOLOGIN } UserFlag;
+
+static void users_flag_toggle_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w;
+    XmToggleButtonCallbackStruct *cbs = (XmToggleButtonCallbackStruct *)call_data;
+    const CkUserAccount *u = selected_user();
+    if (!u || !cbs) return;
+    bool on = cbs->set ? true : false;
+    char user[64];
+    snprintf(user, sizeof(user), "%s", u->user_name);
+    char err[256] = {0};
+    bool ok = false;
+    const char *what = "";
+    begin_authorization_wait();
+    switch ((UserFlag)(intptr_t)client_data) {
+        case USER_FLAG_ADMIN:
+            what = on ? "is now an Administrator" : "is now a Standard user";
+            ok = ck_admin_users_set_administrator(&g_adm.model.users, user, on, err, sizeof(err));
+            break;
+        case USER_FLAG_LOCKED:
+            what = on ? "is now locked and cannot log in" : "is unlocked";
+            ok = ck_admin_users_set_locked(&g_adm.model.users, user, on, err, sizeof(err));
+            break;
+        case USER_FLAG_AUTOLOGIN:
+            what = on ? "logs in automatically" : "no longer logs in automatically";
+            ok = ck_admin_users_set_automatic_login(&g_adm.model.users, user, on, err, sizeof(err));
+            break;
+    }
+    char msg[320];
+    if (ok) snprintf(msg, sizeof(msg), "%s %s.", user, what);
+    else snprintf(msg, sizeof(msg), "Change refused for %.32s: %.240s", user, err[0] ? err : "permission denied");
+    set_status(msg);
+    /* Refresh even on failure so the toggle snaps back to the real state. */
+    refresh_ui_all();
+}
+
+static void update_user_detail(void) {
+    const CkUsersState *us = &g_adm.model.users;
+    const CkUserAccount *u = selected_user();
+    bool have = us->available && u != NULL;
+    bool self = have && u->uid == (uint64_t)getuid();
+
+    if (!have) {
+        set_label(g_adm.us_detail_lbl,
+                  us->available ? "Select a user account."
+                                : "User management needs the accountsservice daemon (org.freedesktop.Accounts).");
+        if (g_adm.us_realname_tf) XmTextFieldSetString(g_adm.us_realname_tf, "");
+        /* Do not leave the previous (e.g. just deleted) account's flags showing. */
+        XmToggleButtonSetState(g_adm.us_admin_toggle, False, False);
+        XmToggleButtonSetState(g_adm.us_locked_toggle, False, False);
+        XmToggleButtonSetState(g_adm.us_autologin_toggle, False, False);
+    } else {
+        char login[64] = "Never";
+        if (u->login_time > 0) {
+            time_t t = (time_t)u->login_time;
+            struct tm tmv;
+            if (localtime_r(&t, &tmv)) strftime(login, sizeof(login), "%Y-%m-%d %H:%M", &tmv);
+        }
+        char buf[768];
+        snprintf(buf, sizeof(buf),
+                 "User name:   %s%s    |    UID: %llu\n"
+                 "Home folder: %s    |    Shell: %s\n"
+                 "Last login:  %s",
+                 u->user_name, self ? "  (this is you)" : "",
+                 (unsigned long long)u->uid,
+                 u->home_dir[0] ? u->home_dir : "-", u->shell[0] ? u->shell : "-",
+                 login);
+        set_label(g_adm.us_detail_lbl, buf);
+        XmTextFieldSetString(g_adm.us_realname_tf, (char *)u->real_name);
+        XmToggleButtonSetState(g_adm.us_admin_toggle, u->account_type == CK_ACCOUNT_ADMINISTRATOR, False);
+        XmToggleButtonSetState(g_adm.us_locked_toggle, u->locked, False);
+        XmToggleButtonSetState(g_adm.us_autologin_toggle, u->automatic_login, False);
+    }
+    XtSetSensitive(g_adm.us_realname_tf, have);
+    XtSetSensitive(g_adm.us_rename_btn, have);
+    /* The current user can never demote, lock or delete themselves here. */
+    XtSetSensitive(g_adm.us_admin_toggle,
+                   have && !(self && u->account_type == CK_ACCOUNT_ADMINISTRATOR));
+    XtSetSensitive(g_adm.us_locked_toggle, have && !self);
+    XtSetSensitive(g_adm.us_autologin_toggle, have);
+    XtSetSensitive(g_adm.us_password_btn, have && us->can_set_password);
+    XtSetSensitive(g_adm.us_delete_btn, have && !self);
+    XtSetSensitive(g_adm.us_add_btn, us->available);
+}
+
+static void users_select_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+    (void)w; (void)client_data;
+    XmListCallbackStruct *cbs = (XmListCallbackStruct *)call_data;
+    const CkUsersState *us = &g_adm.model.users;
+    if (cbs && cbs->item_position >= 1 && cbs->item_position <= us->user_count) {
+        snprintf(g_adm.us_selected, sizeof(g_adm.us_selected), "%s",
+                 us->users[cbs->item_position - 1].user_name);
+        update_user_detail();
+    }
+}
+
+static void refresh_users_tab(void) {
+    if (!g_adm.us_list) return;
+    const CkUsersState *us = &g_adm.model.users;
+    set_label(g_adm.us_hdr_lbl, us->status_msg);
+    XmListDeleteAllItems(g_adm.us_list);
+
+    if (!selected_user()) {
+        g_adm.us_selected[0] = '\0';
+        for (int i = 0; i < us->user_count; ++i) {
+            if (us->users[i].uid == (uint64_t)getuid()) {
+                snprintf(g_adm.us_selected, sizeof(g_adm.us_selected), "%s", us->users[i].user_name);
+                break;
+            }
+        }
+        if (!g_adm.us_selected[0] && us->user_count > 0) {
+            snprintf(g_adm.us_selected, sizeof(g_adm.us_selected), "%s", us->users[0].user_name);
+        }
+    }
+
+    if (us->user_count == 0) {
+        XmString xs = XmStringCreateLocalized(us->available ? "(No user accounts reported)"
+                                                            : "(accountsservice is not running)");
+        XmListAddItemUnselected(g_adm.us_list, xs, 1);
+        XmStringFree(xs);
+    } else {
+        int sel_pos = 0;
+        XmString *items = (XmString *)calloc((size_t)us->user_count, sizeof(XmString));
+        if (items) {
+            for (int i = 0; i < us->user_count; ++i) {
+                const CkUserAccount *u = &us->users[i];
+                char row[320];
+                snprintf(row, sizeof(row), "%-16s  %-28s  %-13s%s%s",
+                         u->user_name,
+                         u->real_name[0] ? u->real_name : "-",
+                         u->account_type == CK_ACCOUNT_ADMINISTRATOR ? "Administrator" : "Standard",
+                         u->locked ? "  [locked]" : "",
+                         u->automatic_login ? "  [automatic login]" : "");
+                items[i] = XmStringCreateLocalized(row);
+                if (strcmp(u->user_name, g_adm.us_selected) == 0) sel_pos = i + 1;
+            }
+            XmListAddItemsUnselected(g_adm.us_list, items, us->user_count, 1);
+            for (int i = 0; i < us->user_count; ++i) XmStringFree(items[i]);
+            free(items);
+            if (sel_pos > 0) XmListSelectPos(g_adm.us_list, sel_pos, False);
+        }
+    }
+    update_user_detail();
+}
+
+/* -------------------------------------------------------------------------
  * Refresh All Tabs, Session Save/Restore & Automation IPC
  * ------------------------------------------------------------------------- */
 static void refresh_ui_all(void) {
@@ -457,6 +1085,8 @@ static void refresh_ui_all(void) {
         }
     }
     update_fw_detail_label();
+
+    refresh_users_tab();
     publish_admin_state();
 }
 
@@ -559,7 +1189,8 @@ static void about_admin_cb(Widget w, XtPointer client_data, XtPointer call_data)
         about_add_standard_pages(
             nb, 1, "System Administration", "CK Core System Administration (ck-admin)",
             "XDG Default Applications, Date/Time & NTP (timedate1),\n"
-            "and Hardware Firmware Updates (fwupd) for CK Core CDE.",
+            "Hardware Firmware Updates (fwupd) and Users (accountsservice)\n"
+            "for CK Core CDE.",
             True
         );
     }
@@ -607,6 +1238,7 @@ static void build_admin_ui(void) {
     add_menu_btn(view_pd, "Default Applications", view_tab_menu_cb, (XtPointer)CK_ADMIN_TAB_DEFAULT_APPS);
     add_menu_btn(view_pd, "Date, Time & NTP", view_tab_menu_cb, (XtPointer)CK_ADMIN_TAB_DATETIME);
     add_menu_btn(view_pd, "Firmware Updates", view_tab_menu_cb, (XtPointer)CK_ADMIN_TAB_FIRMWARE);
+    add_menu_btn(view_pd, "Users", view_tab_menu_cb, (XtPointer)CK_ADMIN_TAB_USERS);
 
     Widget help_pd = XmCreatePulldownMenu(mbar, "helpPD", NULL, 0);
     Widget help_cas = XtVaCreateManagedWidget("Help", xmCascadeButtonWidgetClass, mbar,
@@ -834,6 +1466,103 @@ static void build_admin_ui(void) {
     XtAddCallback(g_adm.fw_dev_list, XmNbrowseSelectionCallback, fw_dev_select_cb, NULL);
     XtManageChild(g_adm.fw_dev_list);
 
+    /* --- Tab 3: Users --- */
+    Widget p3 = create_tab_page("usersPage", "Users");
+    g_adm.tab_pages[CK_ADMIN_TAB_USERS] = p3;
+
+    g_adm.us_hdr_lbl = XtVaCreateManagedWidget(
+        "usHdrLbl", xmLabelWidgetClass, p3,
+        XmNalignment, XmALIGNMENT_BEGINNING,
+        XmNtopAttachment, XmATTACH_FORM,
+        XmNleftAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_FORM, NULL
+    );
+
+    Widget us_btn_row = XtVaCreateManagedWidget(
+        "usBtnRow", xmRowColumnWidgetClass, p3,
+        XmNorientation, XmHORIZONTAL, XmNspacing, 8,
+        XmNbottomAttachment, XmATTACH_FORM,
+        XmNleftAttachment, XmATTACH_FORM, NULL
+    );
+    g_adm.us_add_btn = XtVaCreateManagedWidget(
+        "usAddBtn", xmPushButtonWidgetClass, us_btn_row,
+        XmNlabelString, XmStringCreateLocalized("Add User..."), NULL
+    );
+    XtAddCallback(g_adm.us_add_btn, XmNactivateCallback, users_add_cb, NULL);
+    g_adm.us_password_btn = XtVaCreateManagedWidget(
+        "usPasswordBtn", xmPushButtonWidgetClass, us_btn_row,
+        XmNlabelString, XmStringCreateLocalized("Set Password..."), NULL
+    );
+    XtAddCallback(g_adm.us_password_btn, XmNactivateCallback, users_password_cb, NULL);
+    g_adm.us_delete_btn = XtVaCreateManagedWidget(
+        "usDeleteBtn", xmPushButtonWidgetClass, us_btn_row,
+        XmNlabelString, XmStringCreateLocalized("Delete User..."), NULL
+    );
+    XtAddCallback(g_adm.us_delete_btn, XmNactivateCallback, users_delete_cb, NULL);
+
+    Widget us_flag_row = XtVaCreateManagedWidget(
+        "usFlagRow", xmRowColumnWidgetClass, p3,
+        XmNorientation, XmHORIZONTAL, XmNspacing, 16,
+        XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, us_btn_row, XmNbottomOffset, 8,
+        XmNleftAttachment, XmATTACH_FORM, NULL
+    );
+    g_adm.us_admin_toggle = XtVaCreateManagedWidget(
+        "usAdminToggle", xmToggleButtonWidgetClass, us_flag_row,
+        XmNlabelString, XmStringCreateLocalized("Administrator"), NULL
+    );
+    XtAddCallback(g_adm.us_admin_toggle, XmNvalueChangedCallback, users_flag_toggle_cb,
+                  (XtPointer)(intptr_t)USER_FLAG_ADMIN);
+    g_adm.us_locked_toggle = XtVaCreateManagedWidget(
+        "usLockedToggle", xmToggleButtonWidgetClass, us_flag_row,
+        XmNlabelString, XmStringCreateLocalized("Account locked"), NULL
+    );
+    XtAddCallback(g_adm.us_locked_toggle, XmNvalueChangedCallback, users_flag_toggle_cb,
+                  (XtPointer)(intptr_t)USER_FLAG_LOCKED);
+    g_adm.us_autologin_toggle = XtVaCreateManagedWidget(
+        "usAutologinToggle", xmToggleButtonWidgetClass, us_flag_row,
+        XmNlabelString, XmStringCreateLocalized("Log in automatically"), NULL
+    );
+    XtAddCallback(g_adm.us_autologin_toggle, XmNvalueChangedCallback, users_flag_toggle_cb,
+                  (XtPointer)(intptr_t)USER_FLAG_AUTOLOGIN);
+
+    Widget us_name_row = XtVaCreateManagedWidget(
+        "usNameRow", xmRowColumnWidgetClass, p3,
+        XmNorientation, XmHORIZONTAL, XmNspacing, 8,
+        XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, us_flag_row, XmNbottomOffset, 6,
+        XmNleftAttachment, XmATTACH_FORM, NULL
+    );
+    XtVaCreateManagedWidget(
+        "usRealNameLbl", xmLabelWidgetClass, us_name_row,
+        XmNlabelString, XmStringCreateLocalized("Full name:"), NULL
+    );
+    g_adm.us_realname_tf = XtVaCreateManagedWidget(
+        "usRealNameTF", xmTextFieldWidgetClass, us_name_row, XmNcolumns, 32, NULL
+    );
+    XtAddCallback(g_adm.us_realname_tf, XmNactivateCallback, users_rename_cb, NULL);
+    g_adm.us_rename_btn = XtVaCreateManagedWidget(
+        "usRenameBtn", xmPushButtonWidgetClass, us_name_row,
+        XmNlabelString, XmStringCreateLocalized("Apply Name"), NULL
+    );
+    XtAddCallback(g_adm.us_rename_btn, XmNactivateCallback, users_rename_cb, NULL);
+
+    g_adm.us_detail_lbl = XtVaCreateManagedWidget(
+        "usDetailLbl", xmLabelWidgetClass, p3,
+        XmNalignment, XmALIGNMENT_BEGINNING,
+        XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, us_name_row, XmNbottomOffset, 8,
+        XmNleftAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_FORM, NULL
+    );
+
+    g_adm.us_list = XmCreateScrolledList(p3, "usUserList", NULL, 0);
+    XtVaSetValues(g_adm.us_list, XmNvisibleItemCount, 6, NULL);
+    XtVaSetValues(XtParent(g_adm.us_list),
+                  XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget, g_adm.us_hdr_lbl, XmNtopOffset, 6,
+                  XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, g_adm.us_detail_lbl, XmNbottomOffset, 8,
+                  XmNleftAttachment, XmATTACH_FORM,
+                  XmNrightAttachment, XmATTACH_FORM, NULL);
+    XtAddCallback(g_adm.us_list, XmNbrowseSelectionCallback, users_select_cb, NULL);
+    XtManageChild(g_adm.us_list);
+
     refresh_ui_all();
     select_admin_tab(g_adm.current_tab);
 }
@@ -871,7 +1600,7 @@ int main(int argc, char **argv) {
             do_fw_refresh = true;
             cli_action = true;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            printf("Usage: ck-admin [--tab default-apps|datetime|firmware] [-session <id>]\n"
+            printf("Usage: ck-admin [--tab default-apps|datetime|firmware|users] [-session <id>]\n"
                    "                [--summary] [--set-default <web|mail|files|editor|pdf|image> <app.desktop>]\n"
                    "                [--set-timezone <Area/City>] [--set-ntp <0|1>] [--fwupd-refresh]\n");
             free(session_id);

@@ -1091,6 +1091,8 @@ static void on_process_kill_clicked(Widget widget, XtPointer client, XtPointer c
                       XmNdialogTitle, title,
                       XmNokLabelString, ok_lbl,
                       XmNdialogStyle, XmDIALOG_PRIMARY_APPLICATION_MODAL,
+                      /* Destructive: Return and the initial focus cancel. */
+                      XmNdefaultButtonType, XmDIALOG_CANCEL_BUTTON,
                       NULL);
         XmStringFree(title);
         XmStringFree(ok_lbl);

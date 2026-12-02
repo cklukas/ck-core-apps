@@ -496,6 +496,37 @@ static void append_registered_items_variant(DBusMessageIter *parent) {
     dbus_message_iter_close_container(parent, &var);
 }
 
+#define CK_STATUS_NOTIFICATIONS_INTROSPECT_XML \
+    DBUS_INTROSPECT_1_0_XML_DOCTYPE_DECL_NODE \
+    "<node>\n" \
+    " <interface name=\"org.freedesktop.DBus.Introspectable\">\n" \
+    "  <method name=\"Introspect\"><arg name=\"xml\" type=\"s\" direction=\"out\"/></method>\n" \
+    " </interface>\n" \
+    " <interface name=\"org.freedesktop.Notifications\">\n" \
+    "  <method name=\"GetCapabilities\"><arg type=\"as\" direction=\"out\"/></method>\n" \
+    "  <method name=\"Notify\">\n" \
+    "   <arg name=\"app_name\" type=\"s\" direction=\"in\"/>\n" \
+    "   <arg name=\"replaces_id\" type=\"u\" direction=\"in\"/>\n" \
+    "   <arg name=\"app_icon\" type=\"s\" direction=\"in\"/>\n" \
+    "   <arg name=\"summary\" type=\"s\" direction=\"in\"/>\n" \
+    "   <arg name=\"body\" type=\"s\" direction=\"in\"/>\n" \
+    "   <arg name=\"actions\" type=\"as\" direction=\"in\"/>\n" \
+    "   <arg name=\"hints\" type=\"a{sv}\" direction=\"in\"/>\n" \
+    "   <arg name=\"expire_timeout\" type=\"i\" direction=\"in\"/>\n" \
+    "   <arg name=\"id\" type=\"u\" direction=\"out\"/>\n" \
+    "  </method>\n" \
+    "  <method name=\"CloseNotification\"><arg name=\"id\" type=\"u\" direction=\"in\"/></method>\n" \
+    "  <method name=\"GetServerInformation\">\n" \
+    "   <arg name=\"name\" type=\"s\" direction=\"out\"/>\n" \
+    "   <arg name=\"vendor\" type=\"s\" direction=\"out\"/>\n" \
+    "   <arg name=\"version\" type=\"s\" direction=\"out\"/>\n" \
+    "   <arg name=\"spec_version\" type=\"s\" direction=\"out\"/>\n" \
+    "  </method>\n" \
+    "  <signal name=\"NotificationClosed\"><arg name=\"id\" type=\"u\"/><arg name=\"reason\" type=\"u\"/></signal>\n" \
+    "  <signal name=\"ActionInvoked\"><arg name=\"id\" type=\"u\"/><arg name=\"action_key\" type=\"s\"/></signal>\n" \
+    " </interface>\n" \
+    "</node>\n"
+
 static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *msg, void *user_data) {
     (void)user_data;
     const char *path = dbus_message_get_path(msg);
@@ -767,6 +798,18 @@ static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *
 
     /* 2. org.freedesktop.Notifications */
     if (path && strcmp(path, "/org/freedesktop/Notifications") == 0) {
+        /* Clients that marshal from introspection data (gdbus, dbus-python
+         * proxies) otherwise guess int32 for replaces_id. */
+        if (dbus_message_is_method_call(msg, "org.freedesktop.DBus.Introspectable", "Introspect")) {
+            DBusMessage *rep = dbus_message_new_method_return(msg);
+            const char *xml = CK_STATUS_NOTIFICATIONS_INTROSPECT_XML;
+            if (rep) {
+                dbus_message_append_args(rep, DBUS_TYPE_STRING, &xml, DBUS_TYPE_INVALID);
+                dbus_connection_send(conn, rep, NULL);
+                dbus_message_unref(rep);
+            }
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
         if (strcmp(member, "GetCapabilities") == 0) {
             DBusMessage *rep = dbus_message_new_method_return(msg);
             DBusMessageIter it, arr;
@@ -820,6 +863,12 @@ static DBusHandlerResult handle_dbus_message(DBusConnection *conn, DBusMessage *
                 }
                 if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_UINT32) {
                     dbus_message_iter_get_basic(&it, &replaces_id);
+                    dbus_message_iter_next(&it);
+                } else if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_INT32) {
+                    /* Untyped clients send int32; keep reading the rest. */
+                    dbus_int32_t rid = 0;
+                    dbus_message_iter_get_basic(&it, &rid);
+                    replaces_id = rid > 0 ? (dbus_uint32_t)rid : 0;
                     dbus_message_iter_next(&it);
                 }
                 if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING) {

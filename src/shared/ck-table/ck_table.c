@@ -285,14 +285,22 @@ static void ck_table_virtual_apply_row_selection(CkTableVirtualRow *row, Boolean
 {
     if (!row || !row->row_form) return;
     if (!row->colors_init) {
-        Pixel bg = 0, sel = 0, ts = 0;
+        /* The row is an XmForm: managers have no XmNselectColor resource, so
+         * derive the select color from the background the way Motif does for
+         * primitives.  Reading the missing resource left 0 (black on most
+         * visuals) and hid the black cell text of the selected row. */
+        Pixel bg = 0, fg = 0, ts = 0, bs = 0, sel = 0;
         XtVaGetValues(row->row_form,
                       XmNbackground, &bg,
-                      XmNselectColor, &sel,
+                      XmNforeground, &fg,
                       XmNtopShadowColor, &ts,
                       NULL);
+        Pixel row_fg = fg;
+        Colormap cmap = 0;
+        XtVaGetValues(row->row_form, XmNcolormap, &cmap, NULL);
+        XmGetColors(XtScreen(row->row_form), cmap, bg, &fg, &ts, &bs, &sel);
         row->normal_bg = bg;
-        row->select_bg = (sel != bg) ? sel : ts;
+        row->select_bg = (sel != bg && sel != row_fg) ? sel : ts;
         row->colors_init = True;
     }
     if (row->selected == selected) return;

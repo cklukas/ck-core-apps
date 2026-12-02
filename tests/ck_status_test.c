@@ -236,6 +236,47 @@ int main(void) {
             dbus_message_unref(r);
             dbus_message_unref(m);
 
+            /* 1b) Introspection describes Notify, so typed clients send uint32 */
+            m = dbus_message_new_method_call("org.freedesktop.Notifications",
+                                             "/org/freedesktop/Notifications",
+                                             "org.freedesktop.DBus.Introspectable",
+                                             "Introspect");
+            r = dbus_connection_send_with_reply_and_block(c, m, 1000, &err);
+            assert(r != NULL);
+            const char *xml = NULL;
+            assert(dbus_message_get_args(r, &err, DBUS_TYPE_STRING, &xml, DBUS_TYPE_INVALID));
+            assert(strstr(xml, "<method name=\"Notify\">") != NULL);
+            assert(strstr(xml, "name=\"replaces_id\" type=\"u\"") != NULL);
+            assert(strstr(xml, "<signal name=\"ActionInvoked\">") != NULL);
+            dbus_message_unref(r);
+            dbus_message_unref(m);
+
+            /* 1c) Untyped clients send replaces_id as int32: summary, body and
+             * actions must still arrive (they used to be dropped). */
+            m = dbus_message_new_method_call("org.freedesktop.Notifications",
+                                             "/org/freedesktop/Notifications",
+                                             "org.freedesktop.Notifications", "Notify");
+            dbus_message_iter_init_append(m, &it);
+            const char *sum2 = "Untyped client", *body2 = "int32 replaces_id";
+            const char *act2_k = "open", *act2_l = "Open Folder";
+            dbus_int32_t rep_id_i = 0;
+            dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &app);
+            dbus_message_iter_append_basic(&it, DBUS_TYPE_INT32, &rep_id_i);
+            dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &icon);
+            dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &sum2);
+            dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &body2);
+            dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &acts);
+            dbus_message_iter_append_basic(&acts, DBUS_TYPE_STRING, &act2_k);
+            dbus_message_iter_append_basic(&acts, DBUS_TYPE_STRING, &act2_l);
+            dbus_message_iter_close_container(&it, &acts);
+            dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &hints);
+            dbus_message_iter_close_container(&it, &hints);
+            dbus_message_iter_append_basic(&it, DBUS_TYPE_INT32, &exp);
+            r = dbus_connection_send_with_reply_and_block(c, m, 1000, &err);
+            assert(r != NULL);
+            dbus_message_unref(r);
+            dbus_message_unref(m);
+
             /* 2) Test NetworkManager SecretAgent.GetSecrets for VPN (a{ss}) */
             DBusMessage *ms = dbus_message_new_method_call(
                 "org.ckcore.Status",
@@ -487,8 +528,21 @@ int main(void) {
             ck_status_dbus_step();
             usleep(20000);
         }
-        assert(g_toasts >= 1);
+        assert(g_toasts >= 2);
+        assert(model.notif_count >= 2);
+        {
+            const CkNotification *untyped = NULL;
+            for (int i = 0; i < model.notif_count; ++i) {
+                if (strcmp(model.notifs[i].summary, "Untyped client") == 0) untyped = &model.notifs[i];
+            }
+            assert(untyped != NULL);
+            assert(strcmp(untyped->body, "int32 replaces_id") == 0);
+            assert(untyped->action_count == 1);
+            assert(strcmp(untyped->action_keys[0], "open") == 0);
+            assert(ck_status_dbus_invoke_action(&model, untyped->id, "open") == true);
+        }
         assert(model.notif_count >= 1);
+        assert(strcmp(model.notifs[0].summary, "Hello Sun/IBM") == 0);
         assert(model.notifs[0].action_count == 2);
         assert(strcmp(model.notifs[0].action_keys[0], "reply") == 0);
         assert(strcmp(model.notifs[0].action_labels[0], "Quick Reply") == 0);

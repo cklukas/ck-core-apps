@@ -6,7 +6,7 @@ description: Complete directory of desktop utilities, live companions, browser, 
 
 # Application catalogue
 
-`ck-core-apps` builds **22 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
+`ck-core-apps` builds **26 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
 
 ## Desktop tools
 

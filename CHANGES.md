@@ -7,6 +7,7 @@
   - Every change allows interactive Polkit authorization, so `ck-polkit-agent` prompts when policy requires it. Passwords are hashed locally with libxcrypt's default method, and only the hash is sent over D-Bus. Password fields mask input and clear their buffers on close. Without libxcrypt, **Set Password...** stays disabled.
   - The logged-in account cannot be deleted, locked or demoted from Administrator, and user and full names are validated before anything reaches the bus.
 - Fix **`ck-admin`** timezone and NTP changes failing while the Polkit password prompt was still open: privileged `timedate1` calls now wait up to two minutes instead of 2.5 seconds.
+- Refresh `README.md` for the current 26-program suite, its CK Core Motif ABI 9 / CK Core CDE requirements and the Wayland and X11 sessions. Remove the obsolete CDE 2.5.3 / Motif 2.3.8 environment and high-DPI caveats, and point build prerequisites at `docs/build.md`. The catalogue count in `docs/apps.md` is corrected from 22 to 26.
 
 ## 2026-11-29
 

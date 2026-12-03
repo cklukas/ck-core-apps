@@ -901,7 +901,32 @@ typedef struct {
     char name[128];
     int running;
     int enabled;
+    char wants_link[PATH_MAX];
 } SystemdServiceInfo;
+
+/* Unit search path of the system manager, highest precedence first
+ * (systemd.unit(5)).  The first directory that holds the unit name wins. */
+static const char *const tasks_model_systemd_unit_dirs[] = {
+    "/etc/systemd/system.control",
+    "/run/systemd/system.control",
+    "/run/systemd/transient",
+    "/run/systemd/generator.early",
+    "/etc/systemd/system",
+    "/run/systemd/system",
+    "/run/systemd/generator",
+    "/usr/local/lib/systemd/system",
+    "/usr/lib/systemd/system",
+    "/lib/systemd/system",
+    "/run/systemd/generator.late",
+};
+
+/* CK_TASKS_SYSTEMD_ROOT prefixes every unit directory; the test suite uses it
+ * to supply a fixture tree. */
+static const char *tasks_model_systemd_root(void)
+{
+    const char *root = getenv("CK_TASKS_SYSTEMD_ROOT");
+    return (root && root[0]) ? root : "";
+}
 
 static int tasks_model_service_index(SystemdServiceInfo *items, int count, const char *name)
 {
@@ -963,16 +988,19 @@ static void tasks_model_collect_systemd_dir(const char *dir, int running,
 
 static void tasks_model_collect_systemd_enabled(SystemdServiceInfo **items, int *count, int *cap)
 {
-    const char *base = "/etc/systemd/system";
+    char base[PATH_MAX];
+    snprintf(base, sizeof(base), "%s/etc/systemd/system", tasks_model_systemd_root());
     DIR *dp = opendir(base);
     if (!dp) return;
     struct dirent *ent = NULL;
     while ((ent = readdir(dp)) != NULL) {
         if (ent->d_name[0] == '.') continue;
         size_t len = strlen(ent->d_name);
-        if (len < 6 || strcmp(ent->d_name + (len - 6), ".wants") != 0) continue;
+        int wants = len > 6 && strcmp(ent->d_name + (len - 6), ".wants") == 0;
+        int requires = len > 9 && strcmp(ent->d_name + (len - 9), ".requires") == 0;
+        if (!wants && !requires) continue;
         char wants_dir[PATH_MAX];
-        snprintf(wants_dir, sizeof(wants_dir), "%s/%s", base, ent->d_name);
+        if (snprintf(wants_dir, sizeof(wants_dir), "%s/%s", base, ent->d_name) >= (int)sizeof(wants_dir)) continue;
         DIR *wdp = opendir(wants_dir);
         if (!wdp) continue;
         struct dirent *went = NULL;
@@ -984,10 +1012,61 @@ static void tasks_model_collect_systemd_enabled(SystemdServiceInfo **items, int 
             char *suffix = strstr(name, ".service");
             if (suffix) *suffix = '\0';
             tasks_model_add_systemd_service(items, count, cap, name, 0, 1);
+            int idx = tasks_model_service_index(*items, *count, name);
+            char link_path[PATH_MAX];
+            if (idx >= 0 && !(*items)[idx].wants_link[0] &&
+                snprintf(link_path, sizeof(link_path), "%s/%s", wants_dir, went->d_name) < (int)sizeof(link_path)) {
+                tasks_model_set_service_path((*items)[idx].wants_link, sizeof((*items)[idx].wants_link), link_path);
+            }
         }
         closedir(wdp);
     }
     closedir(dp);
+}
+
+/* Find the unit file systemd loads for NAME (without ".service").  An alias or
+ * mask symlink in a unit directory is reported as the symlink, with the file it
+ * points to; template instances fall back to their "name@.service" template. */
+static int tasks_model_locate_systemd_unit(const char *name, char *file_path, size_t file_len,
+                                           char *link_path, size_t link_len)
+{
+    if (!name || !name[0] || !file_path || !link_path) return 0;
+    file_path[0] = '\0';
+    link_path[0] = '\0';
+    const char *root = tasks_model_systemd_root();
+    char units[2][160];
+    int unit_count = 0;
+    snprintf(units[unit_count++], sizeof(units[0]), "%s.service", name);
+    const char *at = strchr(name, '@');
+    if (at && at[1]) {
+        snprintf(units[unit_count++], sizeof(units[0]), "%.*s@.service", (int)(at - name), name);
+    }
+    for (int u = 0; u < unit_count; ++u) {
+        for (size_t d = 0; d < sizeof(tasks_model_systemd_unit_dirs) / sizeof(tasks_model_systemd_unit_dirs[0]); ++d) {
+            char dir[PATH_MAX];
+            char candidate[PATH_MAX];
+            if (snprintf(dir, sizeof(dir), "%s%s", root, tasks_model_systemd_unit_dirs[d]) >= (int)sizeof(dir) ||
+                snprintf(candidate, sizeof(candidate), "%s/%s", dir, units[u]) >= (int)sizeof(candidate)) {
+                continue;
+            }
+            struct stat st;
+            if (lstat(candidate, &st) != 0) continue;
+            if (S_ISLNK(st.st_mode)) {
+                char target[PATH_MAX];
+                ssize_t len = readlink(candidate, target, sizeof(target) - 1);
+                if (len <= 0) continue;
+                target[len] = '\0';
+                tasks_model_set_service_path(link_path, link_len, candidate);
+                tasks_model_resolve_symlink_path(dir, target, file_path, file_len);
+                return 1;
+            }
+            if (S_ISREG(st.st_mode)) {
+                tasks_model_set_service_path(file_path, file_len, candidate);
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 static int tasks_model_compare_service_entries(const void *a, const void *b)
@@ -1020,6 +1099,22 @@ static void tasks_model_close_dbus(DBusConnection *conn)
     dbus_connection_unref(conn);
 }
 
+#define TASKS_MODEL_MAX_ORDERED_SERVICES 4096
+
+typedef struct {
+    DBusPendingCall *call;
+    int index;
+    unsigned long long timestamp;
+} TasksModelPendingOrder;
+
+static int tasks_model_compare_pending_order(const void *a, const void *b)
+{
+    const TasksModelPendingOrder *pa = (const TasksModelPendingOrder *)a;
+    const TasksModelPendingOrder *pb = (const TasksModelPendingOrder *)b;
+    if (pa->timestamp != pb->timestamp) return pa->timestamp < pb->timestamp ? -1 : 1;
+    return pa->index - pb->index;
+}
+
 static int tasks_model_query_systemd_dbus(TasksServiceEntry **io_entries, int *io_count, int *io_cap)
 {
     DBusError err;
@@ -1029,12 +1124,20 @@ static int tasks_model_query_systemd_dbus(TasksServiceEntry **io_entries, int *i
         dbus_error_free(&err);
         return -1;
     }
+    TasksModelPendingOrder *pending = (TasksModelPendingOrder *)calloc(
+        TASKS_MODEL_MAX_ORDERED_SERVICES, sizeof(TasksModelPendingOrder));
+    int pending_count = 0;
+    if (!pending) {
+        tasks_model_close_dbus(conn);
+        return -1;
+    }
 
     DBusMessage *msg = dbus_message_new_method_call("org.freedesktop.systemd1",
                                                     "/org/freedesktop/systemd1",
                                                     "org.freedesktop.systemd1.Manager",
                                                     "ListUnits");
     if (!msg) {
+        free(pending);
         tasks_model_close_dbus(conn);
         return -1;
     }
@@ -1043,6 +1146,7 @@ static int tasks_model_query_systemd_dbus(TasksServiceEntry **io_entries, int *i
     dbus_message_unref(msg);
     if (dbus_error_is_set(&err) || !reply) {
         dbus_error_free(&err);
+        free(pending);
         tasks_model_close_dbus(conn);
         return -1;
     }
@@ -1060,6 +1164,7 @@ static int tasks_model_query_systemd_dbus(TasksServiceEntry **io_entries, int *i
             const char *load_state = NULL;
             const char *active_state = NULL;
             const char *sub_state = NULL;
+            const char *unit_path = NULL;
             if (dbus_message_iter_get_arg_type(&st_iter) == DBUS_TYPE_STRING) {
                 dbus_message_iter_get_basic(&st_iter, &unit_name);
                 dbus_message_iter_next(&st_iter);
@@ -1078,6 +1183,13 @@ static int tasks_model_query_systemd_dbus(TasksServiceEntry **io_entries, int *i
             }
             if (dbus_message_iter_get_arg_type(&st_iter) == DBUS_TYPE_STRING) {
                 dbus_message_iter_get_basic(&st_iter, &sub_state);
+                dbus_message_iter_next(&st_iter);
+            }
+            if (dbus_message_iter_get_arg_type(&st_iter) == DBUS_TYPE_STRING) {
+                dbus_message_iter_next(&st_iter); /* following unit */
+            }
+            if (dbus_message_iter_get_arg_type(&st_iter) == DBUS_TYPE_OBJECT_PATH) {
+                dbus_message_iter_get_basic(&st_iter, &unit_path);
             }
 
             if (unit_name && tasks_model_is_service_file(unit_name)) {
@@ -1126,13 +1238,66 @@ static int tasks_model_query_systemd_dbus(TasksServiceEntry **io_entries, int *i
                 if (load_state && load_state[0]) tasks_model_add_service_info(entry, "LoadState", load_state);
                 if (active_state && active_state[0]) tasks_model_add_service_info(entry, "ActiveState", active_state);
                 if (sub_state && sub_state[0]) tasks_model_add_service_info(entry, "SubState", sub_state);
+                entry->order[0] = '\0';
+                if (unit_path && unit_path[0] && active_state && strcmp(active_state, "active") == 0 &&
+                    pending_count < TASKS_MODEL_MAX_ORDERED_SERVICES) {
+                    DBusMessage *get = dbus_message_new_method_call("org.freedesktop.systemd1", unit_path,
+                                                                    "org.freedesktop.DBus.Properties", "Get");
+                    const char *iface = "org.freedesktop.systemd1.Unit";
+                    const char *prop = "ActiveEnterTimestampMonotonic";
+                    DBusPendingCall *call = NULL;
+                    if (get &&
+                        dbus_message_append_args(get, DBUS_TYPE_STRING, &iface, DBUS_TYPE_STRING, &prop,
+                                                 DBUS_TYPE_INVALID) &&
+                        dbus_connection_send_with_reply(conn, get, &call, 1500) && call) {
+                        pending[pending_count].call = call;
+                        pending[pending_count].index = found;
+                        pending[pending_count].timestamp = 0;
+                        pending_count++;
+                    }
+                    if (get) dbus_message_unref(get);
+                }
             }
 
             dbus_message_iter_next(&arr_iter);
         }
     }
-
     dbus_message_unref(reply);
+
+    /* Collect the activation timestamps requested above in one round trip and
+     * number the active services in the order they were started. */
+    dbus_connection_flush(conn);
+    for (int i = 0; i < pending_count; ++i) {
+        dbus_pending_call_block(pending[i].call);
+        DBusMessage *value = dbus_pending_call_steal_reply(pending[i].call);
+        dbus_pending_call_unref(pending[i].call);
+        if (!value) continue;
+        DBusMessageIter it, var;
+        if (dbus_message_get_type(value) == DBUS_MESSAGE_TYPE_METHOD_RETURN &&
+            dbus_message_iter_init(value, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+            dbus_message_iter_recurse(&it, &var);
+            if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_UINT64) {
+                dbus_uint64_t ts = 0;
+                dbus_message_iter_get_basic(&var, &ts);
+                pending[i].timestamp = (unsigned long long)ts;
+            }
+        }
+        dbus_message_unref(value);
+    }
+    int ordered = 0;
+    for (int i = 0; i < pending_count; ++i) {
+        if (pending[i].timestamp) pending[ordered++] = pending[i];
+    }
+    if (ordered > 1) {
+        qsort(pending, (size_t)ordered, sizeof(pending[0]), tasks_model_compare_pending_order);
+    }
+    for (int i = 0; i < ordered; ++i) {
+        char rank[16];
+        snprintf(rank, sizeof(rank), "%d", i + 1);
+        tasks_model_safe_copy((*io_entries)[pending[i].index].order, sizeof((*io_entries)[0].order), rank);
+    }
+    free(pending);
+
     tasks_model_close_dbus(conn);
     return 0;
 }
@@ -1146,15 +1311,23 @@ static int tasks_model_list_systemd_services(TasksServiceEntry **out_entries, in
     TasksServiceEntry *entries = NULL;
     int count = 0;
     int cap = 0;
+    const char *root = tasks_model_systemd_root();
+    SystemdServiceInfo *items = NULL;
+    int icount = 0;
+    int icap = 0;
 
-    if (!session_mock) {
-        SystemdServiceInfo *items = NULL;
-        int icount = 0;
-        int icap = 0;
-        tasks_model_collect_systemd_dir("/run/systemd/system", 1, &items, &icount, &icap);
-        tasks_model_collect_systemd_dir("/etc/systemd/system", 0, &items, &icount, &icap);
-        tasks_model_collect_systemd_dir("/usr/lib/systemd/system", 0, &items, &icount, &icap);
-        tasks_model_collect_systemd_dir("/lib/systemd/system", 0, &items, &icount, &icap);
+    if (!session_mock || root[0]) {
+        static const char *const scan_dirs[] = {
+            "/run/systemd/system",
+            "/etc/systemd/system",
+            "/usr/lib/systemd/system",
+            "/lib/systemd/system",
+        };
+        for (size_t d = 0; d < sizeof(scan_dirs) / sizeof(scan_dirs[0]); ++d) {
+            char dir[PATH_MAX];
+            snprintf(dir, sizeof(dir), "%s%s", root, scan_dirs[d]);
+            tasks_model_collect_systemd_dir(dir, d == 0, &items, &icount, &icap);
+        }
         tasks_model_collect_systemd_enabled(&items, &icount, &icap);
 
         if (icount > 0) {
@@ -1175,10 +1348,22 @@ static int tasks_model_list_systemd_services(TasksServiceEntry **out_entries, in
                 }
             }
         }
-        free(items);
     }
 
     tasks_model_query_systemd_dbus(&entries, &count, &cap);
+    for (int i = 0; i < count && entries; ++i) {
+        TasksServiceEntry *entry = &entries[i];
+        tasks_model_locate_systemd_unit(entry->name, entry->filename_path, sizeof(entry->filename_path),
+                                        entry->symlink_path, sizeof(entry->symlink_path));
+        if (!entry->symlink_path[0]) {
+            int idx = tasks_model_service_index(items, icount, entry->name);
+            if (idx >= 0 && items[idx].wants_link[0]) {
+                tasks_model_set_service_path(entry->symlink_path, sizeof(entry->symlink_path),
+                                             items[idx].wants_link);
+            }
+        }
+    }
+    free(items);
     if (count > 1 && entries) {
         qsort(entries, (size_t)count, sizeof(TasksServiceEntry), tasks_model_compare_service_entries);
     }

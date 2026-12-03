@@ -1,5 +1,13 @@
 # Changes
 
+## 2026-12-03
+
+- Fix the **`ck-tasks`** **Services** tab under `systemd` (`src/ck-tasks/ck-tasks-model.c`, `src/ck-tasks/ck-tasks-tab-services.c`, `src/shared/table/table_widget.c`, `tests/ck_tasks_test.c`, `docs/tools/ck-tasks.md`):
+  - **File path** in the service details showed "(none)" for every unit. It now names the unit file systemd loads, searched along the system unit path in systemd's precedence order, with template instances resolved to their `name@.service` template. **Symlink path** shows the alias or mask link, or else the `*.wants` / `*.requires` link that enables the unit.
+  - The **Order** column was always empty. Active services are now numbered by their activation time (`ActiveEnterTimestampMonotonic`, fetched in one pipelined D-Bus round trip per refresh) and listed first in that order.
+  - The details pane shrank to the width of its "Service details: ..." title, and a long value pushed the **Value** column out of view. The title no longer resizes the pane, and cells of the shared standard table take their width from their column instead of from their text.
+  - `ck-tasks-test` checks the order numbers before and after stop, start and restart, and the paths for an enabled vendor unit, a masked unit and a template instance against a fixture unit tree (`CK_TASKS_SYSTEMD_ROOT`).
+
 ## 2026-12-02
 
 - Fix the selected row of the **`ck-tasks`** **Processes** table (the shared virtual-mode `CkTable`) drawing as a solid black bar that hid its text: the row is an `XmForm`, which has no `XmNselectColor` resource, so the select color is now derived from the row background with `XmGetColors` (`src/shared/ck-table/ck_table.c`, `tests/ck_table_selection_test.c`, `Makefile`). The new `ck-table-selection-test` runs in `make check` when an X display is available and prints SKIP otherwise.

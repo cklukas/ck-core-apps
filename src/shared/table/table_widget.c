@@ -308,6 +308,10 @@ static TableRow *table_row_create(TableWidget *table,
                          def->alignment == TABLE_ALIGN_CENTER ? XmALIGNMENT_CENTER :
                          XmALIGNMENT_BEGINNING,
             XmNrecomputeSize, False,
+            /* Start narrow: the position attachments give the cell its
+             * width.  A label sized to a long value would make the row form
+             * ask for twice that width and push the column out of view. */
+            XmNwidth, 1,
             XmNmarginWidth, 4,
             XmNmarginHeight, 2,
             XmNleftAttachment, XmATTACH_POSITION,

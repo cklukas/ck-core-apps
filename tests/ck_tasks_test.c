@@ -151,6 +151,31 @@ static void test_perf_and_net_history(void)
     unlink(path);
 }
 
+#define MOCK_DEMO_PATH "/org/freedesktop/systemd1/unit/ck_2ddemo_2eservice"
+#define MOCK_EARLY_PATH "/org/freedesktop/systemd1/unit/ck_2dearly_2eservice"
+
+static void append_mock_unit(DBusMessageIter *arr, const char *name, const char *desc, const char *active,
+                             const char *sub, const char *path, dbus_uint32_t job_id)
+{
+    DBusMessageIter st;
+    const char *load = "loaded";
+    const char *follow = "";
+    const char *job_type = "";
+    const char *job_path = "/";
+    dbus_message_iter_open_container(arr, DBUS_TYPE_STRUCT, NULL, &st);
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &name);
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &desc);
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &load);
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &active);
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &sub);
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &follow);
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_OBJECT_PATH, &path);
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_UINT32, &job_id);
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &job_type);
+    dbus_message_iter_append_basic(&st, DBUS_TYPE_OBJECT_PATH, &job_path);
+    dbus_message_iter_close_container(arr, &st);
+}
+
 static void run_mock_systemd_server(int ready_fd)
 {
     DBusError err;
@@ -175,32 +200,37 @@ static void run_mock_systemd_server(int ready_fd)
             if (!msg) break;
             if (dbus_message_is_method_call(msg, "org.freedesktop.systemd1.Manager", "ListUnits")) {
                 DBusMessage *reply = dbus_message_new_method_return(msg);
-                DBusMessageIter root, arr, st;
+                DBusMessageIter root, arr;
                 dbus_message_iter_init_append(reply, &root);
                 dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "(ssssssouso)", &arr);
-                dbus_message_iter_open_container(&arr, DBUS_TYPE_STRUCT, NULL, &st);
-                const char *u_name = "ck-demo.service";
-                const char *u_desc = "CK Demo Service";
-                const char *u_load = "loaded";
-                const char *u_active = demo_running ? "active" : "inactive";
-                const char *u_sub = demo_running ? "running" : "dead";
-                const char *u_follow = "";
-                const char *u_path = "/org/freedesktop/systemd1/unit/ck_2ddemo_2eservice";
-                dbus_uint32_t job_id = (dbus_uint32_t)restarts;
-                const char *job_type = "";
-                const char *job_path = "/";
-                dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &u_name);
-                dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &u_desc);
-                dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &u_load);
-                dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &u_active);
-                dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &u_sub);
-                dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &u_follow);
-                dbus_message_iter_append_basic(&st, DBUS_TYPE_OBJECT_PATH, &u_path);
-                dbus_message_iter_append_basic(&st, DBUS_TYPE_UINT32, &job_id);
-                dbus_message_iter_append_basic(&st, DBUS_TYPE_STRING, &job_type);
-                dbus_message_iter_append_basic(&st, DBUS_TYPE_OBJECT_PATH, &job_path);
-                dbus_message_iter_close_container(&arr, &st);
+                append_mock_unit(&arr, "ck-demo.service", "CK Demo Service",
+                                 demo_running ? "active" : "inactive", demo_running ? "running" : "dead",
+                                 MOCK_DEMO_PATH, (dbus_uint32_t)restarts);
+                append_mock_unit(&arr, "ck-early.service", "CK Early Service", "active", "exited",
+                                 MOCK_EARLY_PATH, 0);
+                append_mock_unit(&arr, "ck-tpl@one.service", "CK Template Instance", "inactive", "dead",
+                                 "/org/freedesktop/systemd1/unit/ck_2dtpl_40one_2eservice", 0);
                 dbus_message_iter_close_container(&root, &arr);
+                dbus_connection_send(conn, reply, NULL);
+                dbus_connection_flush(conn);
+                dbus_message_unref(reply);
+            } else if (dbus_message_is_method_call(msg, "org.freedesktop.DBus.Properties", "Get")) {
+                const char *iface = NULL, *prop = NULL;
+                const char *path = dbus_message_get_path(msg);
+                dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &iface, DBUS_TYPE_STRING, &prop,
+                                      DBUS_TYPE_INVALID);
+                dbus_uint64_t ts = 0;
+                if (path && prop && strcmp(prop, "ActiveEnterTimestampMonotonic") == 0) {
+                    /* ck-demo starts after ck-early, and moves later on restart. */
+                    if (strcmp(path, MOCK_EARLY_PATH) == 0) ts = 2000000;
+                    else if (strcmp(path, MOCK_DEMO_PATH) == 0 && demo_running) ts = 1000000 + 5000000 * (dbus_uint64_t)restarts;
+                }
+                DBusMessage *reply = dbus_message_new_method_return(msg);
+                DBusMessageIter it, var;
+                dbus_message_iter_init_append(reply, &it);
+                dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "t", &var);
+                dbus_message_iter_append_basic(&var, DBUS_TYPE_UINT64, &ts);
+                dbus_message_iter_close_container(&it, &var);
                 dbus_connection_send(conn, reply, NULL);
                 dbus_connection_flush(conn);
                 dbus_message_unref(reply);
@@ -250,6 +280,24 @@ static void run_mock_systemd_server(int ready_fd)
     _exit(0);
 }
 
+static void write_unit_file(const char *dir, const char *name)
+{
+    char path[800];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *fp = fopen(path, "w");
+    assert(fp);
+    fputs("[Service]\nExecStart=/bin/true\n", fp);
+    fclose(fp);
+}
+
+static const TasksServiceEntry *find_service(const TasksServiceEntry *svcs, int count, const char *name)
+{
+    for (int i = 0; i < count; ++i) {
+        if (strcmp(svcs[i].name, name) == 0) return &svcs[i];
+    }
+    return NULL;
+}
+
 static void test_systemd_dbus_service_control(void)
 {
     const char *bus_addr = getenv("DBUS_SESSION_BUS_ADDRESS");
@@ -273,31 +321,81 @@ static void test_systemd_dbus_service_control(void)
 
     setenv("CK_TASKS_SYSTEM_BUS", "session", 1);
 
+    /* Unit fixture: a vendor unit enabled through a .wants link, a masked
+     * alias in /etc and a template whose instance is loaded. */
+    const char *tmp = getenv("TMPDIR");
+    char root[512];
+    snprintf(root, sizeof(root), "%s/ck-tasks-units.XXXXXX", (tmp && tmp[0]) ? tmp : "/tmp");
+    assert(mkdtemp(root));
+    char vendor[600], etc[600], wants[700], path[800], link[800];
+    snprintf(vendor, sizeof(vendor), "%s/usr/lib/systemd/system", root);
+    snprintf(etc, sizeof(etc), "%s/etc/systemd/system", root);
+    snprintf(wants, sizeof(wants), "%s/multi-user.target.wants", etc);
+    char mk[2048];
+    snprintf(mk, sizeof(mk), "mkdir -p '%s' '%s'", vendor, wants);
+    assert(system(mk) == 0);
+    write_unit_file(vendor, "ck-demo.service");
+    write_unit_file(vendor, "ck-tpl@.service");
+    snprintf(link, sizeof(link), "%s/ck-demo.service", wants);
+    assert(symlink("../../../../usr/lib/systemd/system/ck-demo.service", link) == 0);
+    snprintf(link, sizeof(link), "%s/ck-early.service", etc);
+    assert(symlink("/dev/null", link) == 0);
+    setenv("CK_TASKS_SYSTEMD_ROOT", root, 1);
+
     TasksServiceEntry *svcs = NULL;
     int count = 0;
     TasksInitInfo info;
     assert(tasks_model_list_services(&svcs, &count, &info, 1) == 0);
     assert(strcmp(info.init_name, "systemd") == 0);
-    assert(count == 1);
-    assert(strcmp(svcs[0].name, "ck-demo") == 0);
-    assert(strcmp(svcs[0].state, "running") == 0);
+    const TasksServiceEntry *demo = find_service(svcs, count, "ck-demo");
+    const TasksServiceEntry *early = find_service(svcs, count, "ck-early");
+    const TasksServiceEntry *inst = find_service(svcs, count, "ck-tpl@one");
+    assert(demo && early && inst);
+    assert(strcmp(demo->state, "running") == 0);
+    /* Order numbers active services by activation time. */
+    assert(strcmp(demo->order, "1") == 0);
+    assert(strcmp(early->order, "2") == 0);
+    assert(inst->order[0] == '\0');
+    assert(svcs[0].order[0] && strcmp(svcs[0].name, "ck-demo") == 0);
+    /* File and symlink paths come from the unit search path. */
+    snprintf(path, sizeof(path), "%s/ck-demo.service", vendor);
+    assert(strcmp(demo->filename_path, path) == 0);
+    snprintf(path, sizeof(path), "%s/ck-demo.service", wants);
+    assert(strcmp(demo->symlink_path, path) == 0);
+    assert(strcmp(early->filename_path, "/dev/null") == 0);
+    snprintf(path, sizeof(path), "%s/ck-early.service", etc);
+    assert(strcmp(early->symlink_path, path) == 0);
+    snprintf(path, sizeof(path), "%s/ck-tpl@.service", vendor);
+    assert(strcmp(inst->filename_path, path) == 0);
+    assert(inst->symlink_path[0] == '\0');
     tasks_model_free_services(svcs, count);
 
     char err[256];
     assert(tasks_model_control_service("ck-demo", "stop", err, sizeof(err)) == 0);
     assert(tasks_model_list_services(&svcs, &count, &info, 1) == 0);
-    assert(count == 1 && strcmp(svcs[0].state, "stopped") == 0);
+    demo = find_service(svcs, count, "ck-demo");
+    early = find_service(svcs, count, "ck-early");
+    assert(demo && strcmp(demo->state, "stopped") == 0 && demo->order[0] == '\0');
+    assert(early && strcmp(early->order, "1") == 0);
     tasks_model_free_services(svcs, count);
 
     assert(tasks_model_control_service("ck-demo", "start", err, sizeof(err)) == 0);
     assert(tasks_model_list_services(&svcs, &count, &info, 1) == 0);
-    assert(count == 1 && strcmp(svcs[0].state, "running") == 0);
+    demo = find_service(svcs, count, "ck-demo");
+    assert(demo && strcmp(demo->state, "running") == 0 && strcmp(demo->order, "1") == 0);
     tasks_model_free_services(svcs, count);
 
     assert(tasks_model_control_service("ck-demo.service", "restart", err, sizeof(err)) == 0);
     assert(tasks_model_list_services(&svcs, &count, &info, 1) == 0);
-    assert(count == 1 && strcmp(svcs[0].state, "running") == 0);
+    demo = find_service(svcs, count, "ck-demo");
+    early = find_service(svcs, count, "ck-early");
+    assert(demo && strcmp(demo->state, "running") == 0 && strcmp(demo->order, "2") == 0);
+    assert(early && strcmp(early->order, "1") == 0);
     tasks_model_free_services(svcs, count);
+
+    unsetenv("CK_TASKS_SYSTEMD_ROOT");
+    snprintf(mk, sizeof(mk), "rm -rf '%s'", root);
+    assert(system(mk) == 0);
 
     kill(srv, SIGTERM);
     waitpid(srv, NULL, 0);

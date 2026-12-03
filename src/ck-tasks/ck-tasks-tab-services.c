@@ -593,6 +593,9 @@ Widget tasks_ui_create_services_tab(TasksUi *ui)
         "servicesInfoTitle",
         xmLabelGadgetClass, info_form,
         XmNalignment, XmALIGNMENT_BEGINNING,
+        /* The form sizes the title; a title that resized itself made the
+         * whole details pane as narrow as the service name. */
+        XmNrecomputeSize, False,
         XmNleftAttachment, XmATTACH_FORM,
         XmNrightAttachment, XmATTACH_FORM,
         XmNtopAttachment, XmATTACH_FORM,

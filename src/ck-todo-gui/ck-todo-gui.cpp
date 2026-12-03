@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <Xm/CascadeBG.h>
@@ -32,6 +33,7 @@
 #include <Xm/Frame.h>
 #include <Xm/Label.h>
 #include <Xm/LabelG.h>
+#include <Xm/MenuShell.h>
 #include <Xm/MessageB.h>
 #include <Xm/PushB.h>
 #include <Xm/PushBG.h>
@@ -70,6 +72,9 @@ namespace {
 using namespace ck::todo;
 
 constexpr unsigned long kPollIntervalMs = 2000;
+constexpr unsigned long kDragAutoScrollMs = 60;
+constexpr unsigned long kTransientStatusMs = 4000;
+constexpr std::size_t kMaxUndoEntries = 32;
 constexpr int kDragThresholdPx = 6;
 constexpr Time kDoubleClickMs = 400;
 constexpr Dimension kLaneColumnWidth = 276;
@@ -85,10 +90,19 @@ struct CardViewRef {
 struct LaneColumnView {
     LaneId lane_id;
     Widget frame = nullptr;
+    Widget col_form = nullptr;
     Widget header = nullptr;
+    Widget cards_scroll = nullptr;
     Widget list_rc = nullptr;
     Pixel normal_border_pixel = 0;
     std::vector<CardViewRef> cards;
+};
+
+struct BoardViewState {
+    int h_scroll = 0;
+    std::unordered_map<std::uint64_t, int> lane_v_scroll;
+    std::optional<TaskId> last_selected_task;
+    std::optional<LaneId> last_selected_lane;
 };
 
 struct DragState {
@@ -100,11 +114,14 @@ struct DragState {
     LaneId source_lane_id{};
     int press_root_x = 0;
     int press_root_y = 0;
+    int last_root_x = 0;
+    int last_root_y = 0;
     Widget ghost_shell = nullptr;
     Widget drop_indicator_shell = nullptr;
     std::optional<LaneId> hovered_lane_id;
     std::optional<TaskId> drop_before_task_id;
     Cursor drag_cursor = 0;
+    XtIntervalId autoscroll_timer = 0;
 };
 
 struct TodoGuiApp {
@@ -117,6 +134,10 @@ struct TodoGuiApp {
     Widget btn_view_kanban = nullptr;
     Widget btn_view_table = nullptr;
     Widget filter_field = nullptr;
+    Widget chip_overdue = nullptr;
+    Widget chip_today = nullptr;
+    Widget chip_high = nullptr;
+    Widget filter_count_label = nullptr;
 
     Widget content_form = nullptr;
     Widget kanban_scroll = nullptr;
@@ -125,16 +146,28 @@ struct TodoGuiApp {
     Widget table_scrollbar = nullptr;
     CkTable* table = nullptr;
     int table_row_start = 0;
+    int table_sort_column = -1;
+    TableSortDirection table_sort_direction = TABLE_SORT_NONE;
 
     Widget detail_label = nullptr;
     Widget status_label = nullptr;
     Widget about_shell = nullptr;
+    Widget active_popup_menu = nullptr;
 
-    // Task action widgets whose sensitivity depends on selection
+    // Toolbar & menu action widgets whose sensitivity or state is synced
     Widget tb_edit = nullptr;
     Widget tb_move = nullptr;
     Widget tb_archive = nullptr;
     Widget tb_delete = nullptr;
+    Widget tb_undo = nullptr;
+
+    Widget mi_merge_board = nullptr;
+    Widget mi_archive_board = nullptr;
+    Widget mi_merge_lane = nullptr;
+    Widget mi_archive_lane = nullptr;
+
+    Widget mi_undo = nullptr;
+    Widget mi_redo = nullptr;
     Widget mi_edit = nullptr;
     Widget mi_move = nullptr;
     Widget mi_move_left = nullptr;
@@ -143,6 +176,9 @@ struct TodoGuiApp {
     Widget mi_move_down = nullptr;
     Widget mi_archive = nullptr;
     Widget mi_delete = nullptr;
+
+    Widget mi_view_kanban = nullptr;
+    Widget mi_view_table = nullptr;
 
     SessionData* session_data = nullptr;
     std::string exec_path;
@@ -160,11 +196,16 @@ struct TodoGuiApp {
     BoardId active_board_id{};
     std::optional<LaneId> selected_lane_id;
     std::optional<TaskId> selected_task_id;
-    std::string filter_query;
+    TaskFilterOptions filter;
     std::string status_override;
 
     std::vector<LaneColumnView> lane_views;
+    BoardId lane_views_board_id{};
     std::vector<TableRowItem> table_rows;
+    std::unordered_map<std::uint64_t, BoardViewState> board_states;
+
+    std::vector<TodoWorkspace> undo_stack;
+    std::vector<TodoWorkspace> redo_stack;
 
     // Double-click tracking
     std::optional<TaskId> last_click_task_id;
@@ -173,6 +214,8 @@ struct TodoGuiApp {
     DragState drag;
     int modal_depth = 0;
     XtIntervalId poll_timer = 0;
+    XtIntervalId status_timer = 0;
+    XtIntervalId scroll_restore_timer = 0;
     bool shutting_down = false;
 };
 
@@ -183,8 +226,16 @@ void rebuild_kanban_view(TodoGuiApp* app);
 void rebuild_table_view(TodoGuiApp* app);
 void update_detail_and_status(TodoGuiApp* app);
 void update_action_sensitivity(TodoGuiApp* app);
+void update_filter_badge(TodoGuiApp* app);
+void set_transient_status(TodoGuiApp* app, std::string msg, unsigned long timeout_ms = kTransientStatusMs);
+void clear_transient_status(TodoGuiApp* app);
+void push_undo_snapshot(TodoGuiApp* app, const TodoWorkspace& before);
+void clear_undo_history(TodoGuiApp* app);
 void show_task_dialog(TodoGuiApp* app, std::optional<TaskId> edit_task_id, std::optional<LaneId> default_lane_id);
 void show_move_task_dialog(TodoGuiApp* app, TaskId task_id);
+void show_task_context_menu(TodoGuiApp* app, TaskId task_id, XButtonEvent* event);
+void show_lane_popup_menu(TodoGuiApp* app, Widget anchor, LaneId lane_id, XButtonEvent* event);
+void update_kanban_selection_visuals(TodoGuiApp* app);
 
 // --- Utility helpers ---------------------------------------------------------
 
@@ -584,28 +635,179 @@ std::optional<int> show_choice_dialog(TodoGuiApp* app,
     return std::nullopt;
 }
 
+void on_status_timer(XtPointer client, XtIntervalId*) {
+    auto* app = static_cast<TodoGuiApp*>(client);
+    if (!app || app->shutting_down) return;
+    app->status_timer = 0;
+    app->status_override.clear();
+    update_detail_and_status(app);
+}
+
+void clear_transient_status(TodoGuiApp* app) {
+    if (!app) return;
+    if (app->status_timer) {
+        XtRemoveTimeOut(app->status_timer);
+        app->status_timer = 0;
+    }
+    app->status_override.clear();
+}
+
+void set_transient_status(TodoGuiApp* app, std::string msg, unsigned long timeout_ms) {
+    if (!app) return;
+    if (app->status_timer) {
+        XtRemoveTimeOut(app->status_timer);
+        app->status_timer = 0;
+    }
+    app->status_override = std::move(msg);
+    update_detail_and_status(app);
+    if (timeout_ms > 0 && app->app_ctx && !app->shutting_down) {
+        app->status_timer = XtAppAddTimeOut(app->app_ctx, timeout_ms, on_status_timer, app);
+    }
+}
+
+void push_undo_snapshot(TodoGuiApp* app, const TodoWorkspace& before) {
+    if (!app) return;
+    app->undo_stack.push_back(before);
+    if (app->undo_stack.size() > kMaxUndoEntries) {
+        app->undo_stack.erase(app->undo_stack.begin());
+    }
+    app->redo_stack.clear();
+}
+
+void clear_undo_history(TodoGuiApp* app) {
+    if (!app) return;
+    app->undo_stack.clear();
+    app->redo_stack.clear();
+}
+
+int get_scrollbar_value(Widget sb) {
+    if (!sb) return 0;
+    int val = 0;
+    XtVaGetValues(sb, XmNvalue, &val, NULL);
+    return val;
+}
+
+bool set_scrollbar_value(Widget sb, int target) {
+    if (!sb) return false;
+    int min_v = 0, max_v = 0, slider = 0, inc = 0, page = 0, cur = 0;
+    XtVaGetValues(sb,
+                  XmNminimum, &min_v,
+                  XmNmaximum, &max_v,
+                  XmNsliderSize, &slider,
+                  XmNincrement, &inc,
+                  XmNpageIncrement, &page,
+                  XmNvalue, &cur,
+                  NULL);
+    const int max_val = std::max(min_v, max_v - slider);
+    const int clamped = std::clamp(target, min_v, max_val);
+    if (clamped == cur) return false;
+    XmScrollBarSetValues(sb, clamped, slider, inc, page, True);
+    return true;
+}
+
+bool scroll_scrollbar_by(Widget sb, int delta) {
+    if (!sb || delta == 0) return false;
+    return set_scrollbar_value(sb, get_scrollbar_value(sb) + delta);
+}
+
+void save_current_board_view_state(TodoGuiApp* app) {
+    if (!app) return;
+    const BoardId owner_id = (app->lane_views_board_id.value != 0)
+                                 ? app->lane_views_board_id
+                                 : app->active_board_id;
+    if (owner_id.value == 0) return;
+    BoardViewState& st = app->board_states[owner_id.value];
+    if (app->kanban_scroll) {
+        Widget hsb = nullptr;
+        XtVaGetValues(app->kanban_scroll, XmNhorizontalScrollBar, &hsb, NULL);
+        if (hsb) st.h_scroll = get_scrollbar_value(hsb);
+    }
+    for (const auto& lv : app->lane_views) {
+        if (lv.cards_scroll) {
+            Widget vsb = nullptr;
+            XtVaGetValues(lv.cards_scroll, XmNverticalScrollBar, &vsb, NULL);
+            if (vsb) st.lane_v_scroll[lv.lane_id.value] = get_scrollbar_value(vsb);
+        }
+    }
+    if (owner_id == app->active_board_id) {
+        st.last_selected_task = app->selected_task_id;
+        st.last_selected_lane = app->selected_lane_id;
+    }
+}
+
+void apply_saved_board_scroll(TodoGuiApp* app) {
+    if (!app || app->active_board_id.value == 0) return;
+    const auto it = app->board_states.find(app->active_board_id.value);
+    if (it == app->board_states.end()) return;
+    const BoardViewState& st = it->second;
+    if (app->kanban_scroll) {
+        Widget hsb = nullptr;
+        XtVaGetValues(app->kanban_scroll, XmNhorizontalScrollBar, &hsb, NULL);
+        if (hsb) (void)set_scrollbar_value(hsb, st.h_scroll);
+    }
+    for (const auto& lv : app->lane_views) {
+        if (!lv.cards_scroll) continue;
+        const auto lit = st.lane_v_scroll.find(lv.lane_id.value);
+        if (lit == st.lane_v_scroll.end()) continue;
+        Widget vsb = nullptr;
+        XtVaGetValues(lv.cards_scroll, XmNverticalScrollBar, &vsb, NULL);
+        if (vsb) (void)set_scrollbar_value(vsb, lit->second);
+    }
+}
+
+void on_scroll_restore_timer(XtPointer client, XtIntervalId*) {
+    auto* app = static_cast<TodoGuiApp*>(client);
+    if (!app || app->shutting_down) return;
+    app->scroll_restore_timer = 0;
+    apply_saved_board_scroll(app);
+}
+
 void handle_controller_error(TodoGuiApp* app, const ControllerError& err, const char* action_name) {
     if (err.code == ControllerErrorCode::Conflict) {
         (void)app->controller->reload_if_changed();
-        app->status_override = "Workspace changed externally (e.g. ck-todo); reloaded latest version.";
+        clear_undo_history(app);
+        set_transient_status(app, "Workspace changed externally (e.g. ck-todo); reloaded latest version.");
         rebuild_all_views(app);
         show_message_dialog(app, XmDIALOG_WARNING, "Workspace Updated Externally",
                             std::string(action_name) + " could not be saved because todo.json was modified "
                             "by another process (such as ck-todo).\n\nThe latest workspace has been reloaded.");
         return;
     }
-    app->status_override = std::string(action_name) + " failed: " + err.diagnostic;
-    update_detail_and_status(app);
+    set_transient_status(app, std::string(action_name) + " failed: " + err.diagnostic);
     show_message_dialog(app, XmDIALOG_ERROR, action_name, err.diagnostic);
 }
 
 // --- Drag and drop (fluent pane-to-pane & intra-lane reordering) -------------
 
+void update_kanban_selection_visuals(TodoGuiApp* app) {
+    if (!app) return;
+    Pixel sel_px = alloc_named_color(app->toplevel, "#3568c8", get_widget_fg(app->toplevel));
+    Pixel active_lane_px = alloc_named_color(app->toplevel, "#5d82b8", sel_px);
+    for (auto& lv : app->lane_views) {
+        const bool lane_active = app->selected_lane_id && *app->selected_lane_id == lv.lane_id;
+        if (lv.frame && !app->drag.dragging) {
+            XtVaSetValues(lv.frame,
+                          XmNborderColor, lane_active ? active_lane_px : lv.normal_border_pixel,
+                          NULL);
+        }
+        for (auto& cv : lv.cards) {
+            if (!cv.frame) continue;
+            const bool sel = app->selected_task_id && *app->selected_task_id == cv.task_id;
+            XtVaSetValues(cv.frame,
+                          XmNshadowType, sel ? XmSHADOW_IN : XmSHADOW_OUT,
+                          XmNborderColor, sel ? sel_px : lv.normal_border_pixel,
+                          NULL);
+        }
+    }
+}
+
 void clear_lane_drop_highlight(TodoGuiApp* app) {
+    Pixel active_lane_px = alloc_named_color(app->toplevel, "#5d82b8", get_widget_fg(app->toplevel));
     for (auto& lv : app->lane_views) {
         if (lv.frame) {
+            const bool lane_active = app->selected_lane_id && *app->selected_lane_id == lv.lane_id;
             XtVaSetValues(lv.frame,
-                          XmNborderColor, lv.normal_border_pixel,
+                          XmNborderColor, lane_active ? active_lane_px : lv.normal_border_pixel,
                           NULL);
         }
     }
@@ -615,6 +817,10 @@ void clear_lane_drop_highlight(TodoGuiApp* app) {
 }
 
 void end_drag_visuals(TodoGuiApp* app) {
+    if (app->drag.autoscroll_timer) {
+        XtRemoveTimeOut(app->drag.autoscroll_timer);
+        app->drag.autoscroll_timer = 0;
+    }
     clear_lane_drop_highlight(app);
     if (app->drag.kbd_grabbed && app->drag.source_widget) {
         XtUngrabKeyboard(app->drag.source_widget, CurrentTime);
@@ -696,7 +902,8 @@ void create_drag_ghost(TodoGuiApp* app, TaskId task_id, int root_x, int root_y) 
                                            XmNshadowType, XmSHADOW_OUT,
                                            XmNshadowThickness, 2,
                                            NULL);
-    std::string text = std::string(priority_badge(task->priority)) + " " + truncate_line(task->title, 34);
+    const char* pfx = priority_card_prefix(task->priority);
+    std::string text = (pfx[0] ? (std::string(pfx) + " ") : std::string()) + truncate_line(task->title, 34);
     XmString xms = XmStringCreateLocalized(const_cast<char*>(text.c_str()));
     XtVaCreateManagedWidget("dragGhostLabel", xmLabelGadgetClass, frame,
                             XmNlabelString, xms,
@@ -708,7 +915,10 @@ void create_drag_ghost(TodoGuiApp* app, TaskId task_id, int root_x, int root_y) 
     app->drag.ghost_shell = shell;
 }
 
-void update_drag_target(TodoGuiApp* app, int root_x, int root_y) {
+void update_drag_target(TodoGuiApp* app, int root_x, int root_y, bool force_indicator_refresh = false) {
+    app->drag.last_root_x = root_x;
+    app->drag.last_root_y = root_y;
+
     if (app->drag.ghost_shell) {
         XtVaSetValues(app->drag.ghost_shell,
                       XmNx, static_cast<Position>(root_x + 14),
@@ -763,6 +973,20 @@ void update_drag_target(TodoGuiApp* app, int root_x, int root_y) {
     int indicator_x = 0;
     Dimension indicator_w = 0;
     if (hit_lane && hit_view) {
+        int lane_clip_y0 = clip_y0;
+        int lane_clip_y1 = clip_y1;
+        if (hit_view->cards_scroll && XtIsRealized(hit_view->cards_scroll)) {
+            Widget lclip = nullptr;
+            XtVaGetValues(hit_view->cards_scroll, XmNclipWindow, &lclip, NULL);
+            Widget lvp = (lclip && XtIsRealized(lclip)) ? lclip : hit_view->cards_scroll;
+            Position lvy = 0, lvx = 0;
+            Dimension lvh = 0;
+            XtTranslateCoords(lvp, 0, 0, &lvx, &lvy);
+            XtVaGetValues(lvp, XmNheight, &lvh, NULL);
+            lane_clip_y0 = std::max(lane_clip_y0, static_cast<int>(lvy));
+            lane_clip_y1 = std::min(lane_clip_y1, static_cast<int>(lvy) + static_cast<int>(lvh));
+        }
+
         const Lane* target_lane = app->controller->workspace()->find_lane(*hit_lane);
         if (target_lane && target_lane->sort == SortMode::Manual) {
             std::vector<DropCardBox> boxes;
@@ -798,14 +1022,14 @@ void update_drag_target(TodoGuiApp* app, int root_x, int root_y) {
                     XtTranslateCoords(hit_view->list_rc, 0, 0, &rx, &ry);
                     indicator_y = static_cast<int>(ry) + 4;
                 }
-                if (indicator_y && (*indicator_y < clip_y0 || *indicator_y > clip_y1)) {
+                if (indicator_y && (*indicator_y < lane_clip_y0 || *indicator_y > lane_clip_y1)) {
                     indicator_y = std::nullopt;
                 }
             }
         }
     }
 
-    if (hit_lane != app->drag.hovered_lane_id || drop_before != app->drag.drop_before_task_id) {
+    if (force_indicator_refresh || hit_lane != app->drag.hovered_lane_id || drop_before != app->drag.drop_before_task_id) {
         clear_lane_drop_highlight(app);
         app->drag.hovered_lane_id = hit_lane;
         app->drag.drop_before_task_id = drop_before;
@@ -830,13 +1054,87 @@ void update_drag_target(TodoGuiApp* app, int root_x, int root_y) {
                 } else if (lane->sort != SortMode::Manual) {
                     msg += " (sorted by " + std::string(sort_mode_label(lane->sort)) + ")";
                 }
+                clear_transient_status(app);
                 app->status_override = msg;
                 update_detail_and_status(app);
             }
         } else {
+            clear_transient_status(app);
             app->status_override = "Drag over a lane pane to move task (Esc or right-click to cancel)";
             update_detail_and_status(app);
         }
+    }
+}
+
+void on_drag_autoscroll_timer(XtPointer client, XtIntervalId*) {
+    auto* app = static_cast<TodoGuiApp*>(client);
+    if (!app || app->shutting_down || !app->drag.dragging) {
+        if (app) app->drag.autoscroll_timer = 0;
+        return;
+    }
+    app->drag.autoscroll_timer = 0;
+
+    bool scrolled = false;
+    const int rx = app->drag.last_root_x;
+    const int ry = app->drag.last_root_y;
+
+    // Horizontal edge auto-scroll of kanban_scroll
+    if (app->kanban_scroll && XtIsRealized(app->kanban_scroll)) {
+        Widget clip = nullptr;
+        Widget hsb = nullptr;
+        XtVaGetValues(app->kanban_scroll, XmNclipWindow, &clip, XmNhorizontalScrollBar, &hsb, NULL);
+        Widget vp = (clip && XtIsRealized(clip)) ? clip : app->kanban_scroll;
+        if (hsb && XtIsManaged(hsb)) {
+            Position vx = 0, vy = 0;
+            Dimension vw = 0, vh = 0;
+            XtTranslateCoords(vp, 0, 0, &vx, &vy);
+            XtVaGetValues(vp, XmNwidth, &vw, XmNheight, &vh, NULL);
+            if (ry >= static_cast<int>(vy) && ry <= static_cast<int>(vy) + static_cast<int>(vh)) {
+                constexpr int kEdgeX = 40;
+                if (rx >= static_cast<int>(vx) && rx < static_cast<int>(vx) + kEdgeX) {
+                    scrolled = scroll_scrollbar_by(hsb, -24) || scrolled;
+                } else if (rx <= static_cast<int>(vx) + static_cast<int>(vw) &&
+                           rx > static_cast<int>(vx) + static_cast<int>(vw) - kEdgeX) {
+                    scrolled = scroll_scrollbar_by(hsb, 24) || scrolled;
+                }
+            }
+        }
+    }
+
+    // Vertical edge auto-scroll of hovered lane's cards_scroll
+    if (app->drag.hovered_lane_id) {
+        for (const auto& lv : app->lane_views) {
+            if (lv.lane_id != *app->drag.hovered_lane_id || !lv.cards_scroll || !XtIsRealized(lv.cards_scroll)) {
+                continue;
+            }
+            Widget lclip = nullptr;
+            Widget vsb = nullptr;
+            XtVaGetValues(lv.cards_scroll, XmNclipWindow, &lclip, XmNverticalScrollBar, &vsb, NULL);
+            Widget lvp = (lclip && XtIsRealized(lclip)) ? lclip : lv.cards_scroll;
+            if (vsb && XtIsManaged(vsb)) {
+                Position lvx = 0, lvy = 0;
+                Dimension lvw = 0, lvh = 0;
+                XtTranslateCoords(lvp, 0, 0, &lvx, &lvy);
+                XtVaGetValues(lvp, XmNwidth, &lvw, XmNheight, &lvh, NULL);
+                constexpr int kEdgeY = 32;
+                if (rx >= static_cast<int>(lvx) && rx <= static_cast<int>(lvx) + static_cast<int>(lvw)) {
+                    if (ry >= static_cast<int>(lvy) && ry < static_cast<int>(lvy) + kEdgeY) {
+                        scrolled = scroll_scrollbar_by(vsb, -20) || scrolled;
+                    } else if (ry <= static_cast<int>(lvy) + static_cast<int>(lvh) &&
+                               ry > static_cast<int>(lvy) + static_cast<int>(lvh) - kEdgeY) {
+                        scrolled = scroll_scrollbar_by(vsb, 20) || scrolled;
+                    }
+                }
+            }
+            break;
+        }
+    }
+
+    if (scrolled) {
+        update_drag_target(app, rx, ry, true);
+    }
+    if (app->drag.dragging && !app->shutting_down) {
+        app->drag.autoscroll_timer = XtAppAddTimeOut(app->app_ctx, kDragAutoScrollMs, on_drag_autoscroll_timer, app);
     }
 }
 
@@ -847,11 +1145,12 @@ void commit_drag_drop(TodoGuiApp* app) {
     end_drag_visuals(app);
 
     if (!target_lane) {
-        app->status_override.clear();
+        clear_transient_status(app);
         update_detail_and_status(app);
         return;
     }
 
+    const TodoWorkspace before = *app->controller->workspace();
     const auto begun = app->controller->begin_task_move(tid);
     if (!begun) {
         handle_controller_error(app, begun.error, "Move Task");
@@ -870,11 +1169,12 @@ void commit_drag_drop(TodoGuiApp* app) {
     app->selected_task_id = tid;
     app->selected_lane_id = *target_lane;
     if (committed.value->changed) {
+        push_undo_snapshot(app, before);
         const Lane* lane = app->controller->workspace()->find_lane(*target_lane);
-        app->status_override = "Moved task #" + std::to_string(tid.value) +
-                               (lane ? (" to " + lane->title) : "");
+        set_transient_status(app, "Moved task #" + std::to_string(tid.value) +
+                                  (lane ? (" to " + lane->title) : ""));
     } else {
-        app->status_override.clear();
+        clear_transient_status(app);
     }
     rebuild_all_views(app);
 }
@@ -885,6 +1185,22 @@ struct CardEventCtx {
     LaneId lane_id{};
 };
 
+void scroll_lane_wheel(TodoGuiApp* app, LaneId lane_id, unsigned int button) {
+    if (!app) return;
+    const int delta = (button == Button4) ? -42 : (button == Button5 ? 42 : 0);
+    if (delta == 0) return;
+    for (const auto& lv : app->lane_views) {
+        if (lv.lane_id == lane_id && lv.cards_scroll) {
+            Widget vsb = nullptr;
+            XtVaGetValues(lv.cards_scroll, XmNverticalScrollBar, &vsb, NULL);
+            if (vsb && XtIsManaged(vsb)) {
+                (void)scroll_scrollbar_by(vsb, delta);
+            }
+            break;
+        }
+    }
+}
+
 void on_card_pointer_event(Widget w, XtPointer client, XEvent* event, Boolean*) {
     auto* ctx = static_cast<CardEventCtx*>(client);
     TodoGuiApp* app = ctx->app;
@@ -894,27 +1210,43 @@ void on_card_pointer_event(Widget w, XtPointer client, XEvent* event, Boolean*) 
         const KeySym sym = XLookupKeysym(&event->xkey, 0);
         if (sym == XK_Escape) {
             end_drag_visuals(app);
-            app->status_override = "Drag cancelled.";
-            update_detail_and_status(app);
+            set_transient_status(app, "Drag cancelled.");
         }
         return;
     }
 
-    if (event->type == ButtonPress && event->xbutton.button == Button3 && app->drag.dragging) {
-        end_drag_visuals(app);
-        app->status_override = "Drag cancelled.";
+    if (event->type == ButtonPress && (event->xbutton.button == Button4 || event->xbutton.button == Button5)) {
+        scroll_lane_wheel(app, ctx->lane_id, event->xbutton.button);
+        return;
+    }
+
+    if (event->type == ButtonPress && event->xbutton.button == Button3) {
+        if (app->drag.dragging) {
+            end_drag_visuals(app);
+            set_transient_status(app, "Drag cancelled.");
+            return;
+        }
+        app->selected_task_id = ctx->task_id;
+        app->selected_lane_id = ctx->lane_id;
+        update_kanban_selection_visuals(app);
+        update_action_sensitivity(app);
         update_detail_and_status(app);
+        show_task_context_menu(app, ctx->task_id, &event->xbutton);
         return;
     }
 
     if (event->type == ButtonPress && event->xbutton.button == Button1) {
+        if (app->filter_field && XmGetFocusWidget(app->toplevel) == app->filter_field && app->kanban_scroll) {
+            XmProcessTraversal(app->kanban_scroll, XmTRAVERSE_CURRENT);
+        }
         const bool is_double = app->last_click_task_id &&
                                *app->last_click_task_id == ctx->task_id &&
                                (event->xbutton.time - app->last_click_time) <= kDoubleClickMs;
         app->last_click_task_id = ctx->task_id;
         app->last_click_time = event->xbutton.time;
 
-        const bool selection_changed = !app->selected_task_id || *app->selected_task_id != ctx->task_id;
+        const bool selection_changed = !app->selected_task_id || *app->selected_task_id != ctx->task_id ||
+                                       !app->selected_lane_id || *app->selected_lane_id != ctx->lane_id;
         app->selected_task_id = ctx->task_id;
         app->selected_lane_id = ctx->lane_id;
 
@@ -931,20 +1263,11 @@ void on_card_pointer_event(Widget w, XtPointer client, XEvent* event, Boolean*) 
         app->drag.source_lane_id = ctx->lane_id;
         app->drag.press_root_x = event->xbutton.x_root;
         app->drag.press_root_y = event->xbutton.y_root;
+        app->drag.last_root_x = event->xbutton.x_root;
+        app->drag.last_root_y = event->xbutton.y_root;
 
         if (selection_changed) {
-            // Update selection visual without tearing down or resizing widgets mid-press
-            Pixel sel_px = alloc_named_color(app->toplevel, "#3568c8", get_widget_fg(app->toplevel));
-            for (auto& lv : app->lane_views) {
-                for (auto& cv : lv.cards) {
-                    if (!cv.frame) continue;
-                    const bool sel = (cv.task_id == ctx->task_id);
-                    XtVaSetValues(cv.frame,
-                                  XmNshadowType, sel ? XmSHADOW_IN : XmSHADOW_OUT,
-                                  XmNborderColor, sel ? sel_px : lv.normal_border_pixel,
-                                  NULL);
-                }
-            }
+            update_kanban_selection_visuals(app);
             update_action_sensitivity(app);
             update_detail_and_status(app);
         }
@@ -966,6 +1289,10 @@ void on_card_pointer_event(Widget w, XtPointer client, XEvent* event, Boolean*) 
                 }
             }
             create_drag_ghost(app, app->drag.task_id, event->xmotion.x_root, event->xmotion.y_root);
+            if (!app->drag.autoscroll_timer && app->app_ctx) {
+                app->drag.autoscroll_timer = XtAppAddTimeOut(app->app_ctx, kDragAutoScrollMs,
+                                                             on_drag_autoscroll_timer, app);
+            }
         }
         if (app->drag.dragging) {
             update_drag_target(app, event->xmotion.x_root, event->xmotion.y_root);
@@ -1010,6 +1337,7 @@ void show_task_dialog(TodoGuiApp* app, std::optional<TaskId> edit_task_id, std::
                                         NULL);
     Widget form = XtVaCreateWidget("taskEditForm", xmFormWidgetClass, shell,
                                    XmNdialogStyle, XmDIALOG_PRIMARY_APPLICATION_MODAL,
+                                   XmNautoUnmanage, False,
                                    XmNmarginWidth, 12,
                                    XmNmarginHeight, 12,
                                    XmNfractionBase, 100,
@@ -1323,15 +1651,30 @@ void show_task_dialog(TodoGuiApp* app, std::optional<TaskId> edit_task_id, std::
         if (!dd.empty()) draft.due_date = IsoDate{dd};
         if (!dt.empty()) draft.due_time = IsoTime{dt};
 
+        auto handle_dialog_conflict = [&](const char* op_name) {
+            (void)app->controller->reload_if_changed();
+            clear_undo_history(app);
+            rebuild_all_views(app);
+            XmString xerr = XmStringCreateLocalized(const_cast<char*>(
+                "External changes reloaded - click Save again to apply or Cancel."));
+            XtVaSetValues(err_lbl, XmNlabelString, xerr, NULL);
+            XmStringFree(xerr);
+            show_message_dialog(
+                app, XmDIALOG_WARNING, "External Changes Detected",
+                std::string(op_name) + ": External changes were saved by another process (e.g. ck-todo).\n\n"
+                "The board has been refreshed - review and click Save again to apply your changes, "
+                "or Cancel to discard.");
+        };
+
+        const TodoWorkspace before_ws = *app->controller->workspace();
+
         if (is_edit && edited_task_id) {
             const TaskId tid = *edited_task_id;
             const auto res = app->controller->edit_task(tid, std::move(draft));
             if (!res) {
                 if (res.error.code == ControllerErrorCode::Conflict) {
-                    --app->modal_depth;
-                    XtDestroyWidget(shell);
-                    handle_controller_error(app, res.error, "Edit Task");
-                    return;
+                    handle_dialog_conflict("Edit Task");
+                    continue;
                 }
                 XmString xerr = XmStringCreateLocalized(const_cast<char*>(res.error.diagnostic.c_str()));
                 XtVaSetValues(err_lbl, XmNlabelString, xerr, NULL);
@@ -1343,48 +1686,48 @@ void show_task_dialog(TodoGuiApp* app, std::optional<TaskId> edit_task_id, std::
             if (current_lane && *current_lane != chosen_lane) {
                 const auto b = app->controller->begin_task_move(tid);
                 if (!b) {
-                    --app->modal_depth;
-                    XtDestroyWidget(shell);
                     handle_controller_error(app, b.error, "Move Task");
-                    return;
+                    continue;
                 }
                 const auto s = app->controller->stage_task_move(*b.value, chosen_lane, std::nullopt);
                 if (!s) {
-                    --app->modal_depth;
-                    XtDestroyWidget(shell);
                     handle_controller_error(app, s.error, "Move Task");
-                    return;
+                    continue;
                 }
                 const auto c = app->controller->commit_task_move(*s.value);
                 if (!c) {
-                    --app->modal_depth;
-                    XtDestroyWidget(shell);
-                    handle_controller_error(app, c.error, "Move Task");
-                    return;
+                    if (c.error.code == ControllerErrorCode::Conflict) {
+                        handle_dialog_conflict("Move Task");
+                        continue;
+                    }
+                    XmString xerr = XmStringCreateLocalized(const_cast<char*>(c.error.diagnostic.c_str()));
+                    XtVaSetValues(err_lbl, XmNlabelString, xerr, NULL);
+                    XmStringFree(xerr);
+                    continue;
                 }
             }
+            push_undo_snapshot(app, before_ws);
             app->selected_task_id = tid;
             app->selected_lane_id = chosen_lane;
-            app->status_override = "Saved task #" + std::to_string(tid.value);
+            set_transient_status(app, "Saved task #" + std::to_string(tid.value));
             saved = true;
             break;
         } else {
             const auto res = app->controller->add_task(chosen_lane, std::move(draft));
             if (!res) {
                 if (res.error.code == ControllerErrorCode::Conflict) {
-                    --app->modal_depth;
-                    XtDestroyWidget(shell);
-                    handle_controller_error(app, res.error, "New Task");
-                    return;
+                    handle_dialog_conflict("New Task");
+                    continue;
                 }
                 XmString xerr = XmStringCreateLocalized(const_cast<char*>(res.error.diagnostic.c_str()));
                 XtVaSetValues(err_lbl, XmNlabelString, xerr, NULL);
                 XmStringFree(xerr);
                 continue;
             }
+            push_undo_snapshot(app, before_ws);
             app->selected_task_id = *res.value;
             app->selected_lane_id = chosen_lane;
-            app->status_override = "Created task #" + std::to_string(res.value->value);
+            set_transient_status(app, "Created task #" + std::to_string(res.value->value));
             saved = true;
             break;
         }
@@ -1413,6 +1756,7 @@ void show_move_task_dialog(TodoGuiApp* app, TaskId task_id) {
     }
     const auto picked = show_choice_dialog(app, "Move Task", "Move task to lane:", lane_names, init_idx);
     if (!picked) return;
+    const TodoWorkspace before = *app->controller->workspace();
     const LaneId target_lane = lane_ids[static_cast<std::size_t>(*picked)];
     const std::string target_lane_title = lane_names[static_cast<std::size_t>(*picked)];
     const auto begun = app->controller->begin_task_move(task_id);
@@ -1430,13 +1774,119 @@ void show_move_task_dialog(TodoGuiApp* app, TaskId task_id) {
         handle_controller_error(app, committed.error, "Move Task");
         return;
     }
+    if (committed.value->changed) push_undo_snapshot(app, before);
     app->selected_task_id = task_id;
     app->selected_lane_id = target_lane;
-    app->status_override = "Moved task #" + std::to_string(task_id.value) + " to " + target_lane_title;
+    set_transient_status(app, "Moved task #" + std::to_string(task_id.value) + " to " + target_lane_title);
     rebuild_all_views(app);
 }
 
 // --- Command Handlers --------------------------------------------------------
+
+void cmd_undo(TodoGuiApp* app) {
+    if (!app || app->undo_stack.empty() || !app->controller->workspace()) return;
+    const TodoWorkspace current = *app->controller->workspace();
+    TodoWorkspace target = app->undo_stack.back();
+    const auto res = app->controller->restore_workspace(std::move(target));
+    if (!res) {
+        handle_controller_error(app, res.error, "Undo");
+        return;
+    }
+    app->undo_stack.pop_back();
+    app->redo_stack.push_back(current);
+    if (app->redo_stack.size() > kMaxUndoEntries) {
+        app->redo_stack.erase(app->redo_stack.begin());
+    }
+    set_transient_status(app, "Undid last change.");
+    rebuild_all_views(app);
+}
+
+void cmd_redo(TodoGuiApp* app) {
+    if (!app || app->redo_stack.empty() || !app->controller->workspace()) return;
+    const TodoWorkspace current = *app->controller->workspace();
+    TodoWorkspace target = app->redo_stack.back();
+    const auto res = app->controller->restore_workspace(std::move(target));
+    if (!res) {
+        handle_controller_error(app, res.error, "Redo");
+        return;
+    }
+    app->redo_stack.pop_back();
+    app->undo_stack.push_back(current);
+    if (app->undo_stack.size() > kMaxUndoEntries) {
+        app->undo_stack.erase(app->undo_stack.begin());
+    }
+    set_transient_status(app, "Redid change.");
+    rebuild_all_views(app);
+}
+
+void cmd_quick_set_task_priority(TodoGuiApp* app, TaskId task_id, Priority prio) {
+    const Task* task = app->controller->workspace()->find_task(task_id);
+    if (!task || task->priority == prio) return;
+    const TodoWorkspace before = *app->controller->workspace();
+    TaskDraft draft;
+    draft.title = task->title;
+    draft.details = task->details;
+    draft.note = task->note;
+    draft.priority = prio;
+    draft.due_date = task->due_date;
+    draft.due_time = task->due_time;
+    draft.color = task->color;
+    const auto res = app->controller->edit_task(task_id, std::move(draft));
+    if (!res) {
+        handle_controller_error(app, res.error, "Set Priority");
+        return;
+    }
+    push_undo_snapshot(app, before);
+    app->selected_task_id = task_id;
+    set_transient_status(app, "Set task #" + std::to_string(task_id.value) +
+                              " priority to " + priority_label(prio) + ".");
+    rebuild_all_views(app);
+}
+
+void cmd_quick_set_task_color(TodoGuiApp* app, TaskId task_id, std::optional<TodoColor> color) {
+    const Task* task = app->controller->workspace()->find_task(task_id);
+    if (!task || task->color == color) return;
+    const TodoWorkspace before = *app->controller->workspace();
+    TaskDraft draft;
+    draft.title = task->title;
+    draft.details = task->details;
+    draft.note = task->note;
+    draft.priority = task->priority;
+    draft.due_date = task->due_date;
+    draft.due_time = task->due_time;
+    draft.color = color;
+    const auto res = app->controller->edit_task(task_id, std::move(draft));
+    if (!res) {
+        handle_controller_error(app, res.error, "Set Color");
+        return;
+    }
+    push_undo_snapshot(app, before);
+    app->selected_task_id = task_id;
+    std::string color_name = "None";
+    if (color) {
+        if (const ColorSpec* spec = find_color_spec(*color)) color_name = spec->label;
+    }
+    set_transient_status(app, "Set task #" + std::to_string(task_id.value) + " color to " + color_name + ".");
+    rebuild_all_views(app);
+}
+
+void cmd_quick_move_task_to_lane(TodoGuiApp* app, TaskId task_id, LaneId target_lane) {
+    const Lane* lane = app->controller->workspace()->find_lane(target_lane);
+    if (!lane) return;
+    const std::string lane_title = lane->title;
+    const TodoWorkspace before = *app->controller->workspace();
+    const auto b = app->controller->begin_task_move(task_id);
+    if (!b) { handle_controller_error(app, b.error, "Move Task"); return; }
+    const auto s = app->controller->stage_task_move(*b.value, target_lane, std::nullopt);
+    if (!s) { handle_controller_error(app, s.error, "Move Task"); return; }
+    const auto c = app->controller->commit_task_move(*s.value);
+    if (!c) { handle_controller_error(app, c.error, "Move Task"); return; }
+    if (c.value->changed) push_undo_snapshot(app, before);
+    app->selected_task_id = task_id;
+    app->selected_lane_id = target_lane;
+    set_transient_status(app, "Moved task #" + std::to_string(task_id.value) + " to " + lane_title);
+    rebuild_all_views(app);
+}
 
 void cmd_new_task(TodoGuiApp* app, std::optional<LaneId> lane_id = std::nullopt) {
     show_task_dialog(app, std::nullopt, lane_id);
@@ -1466,14 +1916,16 @@ void cmd_move_task_relative_lane(TodoGuiApp* app, int delta) {
     if (idx < 0 || next_idx < 0 || next_idx >= static_cast<int>(board->lanes.size())) return;
     const LaneId target = board->lanes[static_cast<std::size_t>(next_idx)].id;
     const std::string target_title = board->lanes[static_cast<std::size_t>(next_idx)].title;
+    const TodoWorkspace before = *app->controller->workspace();
     const auto b = app->controller->begin_task_move(*app->selected_task_id);
     if (!b) { handle_controller_error(app, b.error, "Move Task"); return; }
     const auto s = app->controller->stage_task_move(*b.value, target, std::nullopt);
     if (!s) { handle_controller_error(app, s.error, "Move Task"); return; }
     const auto c = app->controller->commit_task_move(*s.value);
     if (!c) { handle_controller_error(app, c.error, "Move Task"); return; }
+    if (c.value->changed) push_undo_snapshot(app, before);
     app->selected_lane_id = target;
-    app->status_override = "Moved task to " + target_title;
+    set_transient_status(app, "Moved task to " + target_title);
     rebuild_all_views(app);
 }
 
@@ -1483,8 +1935,7 @@ void cmd_move_task_vertical(TodoGuiApp* app, int delta) {
     if (!cur_lane_id) return;
     const Lane* lane = app->controller->workspace()->find_lane(*cur_lane_id);
     if (!lane || lane->sort != SortMode::Manual) {
-        app->status_override = "Switch lane sort to Manual to reorder tasks vertically.";
-        update_detail_and_status(app);
+        set_transient_status(app, "Switch lane sort to Manual to reorder tasks vertically.");
         return;
     }
     const auto& ids = lane->task_ids;
@@ -1493,22 +1944,24 @@ void cmd_move_task_vertical(TodoGuiApp* app, int delta) {
         if (ids[i] == *app->selected_task_id) { idx = static_cast<int>(i); break; }
     }
     if (idx < 0) return;
-    std::optional<TaskId> before;
+    std::optional<TaskId> before_tid;
     if (delta < 0) {
         if (idx == 0) return;
-        before = ids[static_cast<std::size_t>(idx - 1)];
+        before_tid = ids[static_cast<std::size_t>(idx - 1)];
     } else {
         if (idx + 1 >= static_cast<int>(ids.size())) return;
         if (idx + 2 < static_cast<int>(ids.size())) {
-            before = ids[static_cast<std::size_t>(idx + 2)];
+            before_tid = ids[static_cast<std::size_t>(idx + 2)];
         }
     }
+    const TodoWorkspace before_ws = *app->controller->workspace();
     const auto b = app->controller->begin_task_move(*app->selected_task_id);
     if (!b) { handle_controller_error(app, b.error, "Reorder Task"); return; }
-    const auto s = app->controller->stage_task_move(*b.value, *cur_lane_id, before);
+    const auto s = app->controller->stage_task_move(*b.value, *cur_lane_id, before_tid);
     if (!s) { handle_controller_error(app, s.error, "Reorder Task"); return; }
     const auto c = app->controller->commit_task_move(*s.value);
     if (!c) { handle_controller_error(app, c.error, "Reorder Task"); return; }
+    if (c.value->changed) push_undo_snapshot(app, before_ws);
     rebuild_all_views(app);
 }
 
@@ -1523,13 +1976,15 @@ void cmd_archive_selected_task(TodoGuiApp* app) {
                              "Archive", true)) {
         return;
     }
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->archive_task(*app->selected_task_id);
     if (!res) {
         handle_controller_error(app, res.error, "Archive Task");
         return;
     }
+    push_undo_snapshot(app, before);
     app->selected_task_id = std::nullopt;
-    app->status_override = "Task archived.";
+    set_transient_status(app, "Task archived.");
     rebuild_all_views(app);
 }
 
@@ -1542,13 +1997,15 @@ void cmd_delete_selected_task(TodoGuiApp* app) {
                              "Delete", true)) {
         return;
     }
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->delete_task(*app->selected_task_id);
     if (!res) {
         handle_controller_error(app, res.error, "Delete Task");
         return;
     }
+    push_undo_snapshot(app, before);
     app->selected_task_id = std::nullopt;
-    app->status_override = "Task deleted.";
+    set_transient_status(app, "Task deleted.");
     rebuild_all_views(app);
 }
 
@@ -1559,41 +2016,51 @@ void cmd_reload(TodoGuiApp* app, bool explicit_user = true) {
         return;
     }
     if (res.value->changed) {
-        app->status_override = "Reloaded external changes from disk.";
+        clear_undo_history(app);
+        set_transient_status(app, "Reloaded external changes from disk.");
         rebuild_all_views(app);
     } else if (explicit_user) {
-        app->status_override = "Workspace is already up to date.";
-        update_detail_and_status(app);
+        set_transient_status(app, "Workspace is already up to date.");
     }
 }
 
 void cmd_switch_board(TodoGuiApp* app, BoardId board_id) {
     if (app->active_board_id == board_id) return;
+    save_current_board_view_state(app);
     const auto res = app->controller->switch_board(board_id);
     if (!res) {
         handle_controller_error(app, res.error, "Switch Board");
         return;
     }
     app->active_board_id = board_id;
-    app->selected_lane_id = std::nullopt;
-    app->selected_task_id = std::nullopt;
-    app->status_override.clear();
+    const auto it = app->board_states.find(board_id.value);
+    if (it != app->board_states.end()) {
+        app->selected_lane_id = it->second.last_selected_lane;
+        app->selected_task_id = it->second.last_selected_task;
+    } else {
+        app->selected_lane_id = std::nullopt;
+        app->selected_task_id = std::nullopt;
+    }
+    clear_transient_status(app);
     rebuild_all_views(app);
 }
 
 void cmd_new_board(TodoGuiApp* app) {
     const auto name = show_text_prompt_dialog(app, "New Board", "Board name:", "");
     if (!name || name->empty()) return;
+    save_current_board_view_state(app);
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->add_board(*name);
     if (!res) {
         handle_controller_error(app, res.error, "New Board");
         return;
     }
+    push_undo_snapshot(app, before);
     (void)app->controller->switch_board(*res.value);
     app->active_board_id = *res.value;
     app->selected_lane_id = std::nullopt;
     app->selected_task_id = std::nullopt;
-    app->status_override = "Created board \"" + *name + "\".";
+    set_transient_status(app, "Created board \"" + *name + "\".");
     rebuild_all_views(app);
 }
 
@@ -1604,12 +2071,14 @@ void cmd_rename_board(TodoGuiApp* app) {
     const std::string old_name = b->name;
     const auto name = show_text_prompt_dialog(app, "Rename Board", "New board name:", old_name);
     if (!name || name->empty() || *name == old_name) return;
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->rename_board(board_id, *name);
     if (!res) {
         handle_controller_error(app, res.error, "Rename Board");
         return;
     }
-    app->status_override = "Renamed board to \"" + *name + "\".";
+    push_undo_snapshot(app, before);
+    set_transient_status(app, "Renamed board to \"" + *name + "\".");
     rebuild_all_views(app);
 }
 
@@ -1636,15 +2105,17 @@ void cmd_merge_board(TodoGuiApp* app) {
                                            ("Merge \"" + src_name + "\" into:").c_str(), names);
     if (!picked) return;
     const BoardId dst = targets[static_cast<std::size_t>(*picked)];
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->merge_board(src_id, dst);
     if (!res) {
         handle_controller_error(app, res.error, "Merge Board");
         return;
     }
+    push_undo_snapshot(app, before);
     app->active_board_id = dst;
     app->selected_lane_id = std::nullopt;
     app->selected_task_id = std::nullopt;
-    app->status_override = "Merged board into \"" + names[static_cast<std::size_t>(*picked)] + "\".";
+    set_transient_status(app, "Merged board into \"" + names[static_cast<std::size_t>(*picked)] + "\".");
     rebuild_all_views(app);
 }
 
@@ -1659,14 +2130,16 @@ void cmd_archive_board(TodoGuiApp* app) {
                              "Archive Board", true)) {
         return;
     }
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->archive_board(board_id);
     if (!res) {
         handle_controller_error(app, res.error, "Archive Board");
         return;
     }
+    push_undo_snapshot(app, before);
     app->selected_lane_id = std::nullopt;
     app->selected_task_id = std::nullopt;
-    app->status_override = "Archived board \"" + board_name + "\".";
+    set_transient_status(app, "Archived board \"" + board_name + "\".");
     rebuild_all_views(app);
 }
 
@@ -1684,13 +2157,15 @@ void cmd_add_lane(TodoGuiApp* app) {
     const BoardId board_id = b->id;
     const auto title = show_text_prompt_dialog(app, "Add Lane", "Lane title:", "");
     if (!title || title->empty()) return;
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->insert_lane(board_id, *title);
     if (!res) {
         handle_controller_error(app, res.error, "Add Lane");
         return;
     }
+    push_undo_snapshot(app, before);
     app->selected_lane_id = *res.value;
-    app->status_override = "Added lane \"" + *title + "\".";
+    set_transient_status(app, "Added lane \"" + *title + "\".");
     rebuild_all_views(app);
 }
 
@@ -1702,12 +2177,14 @@ void cmd_rename_lane(TodoGuiApp* app, std::optional<LaneId> explicit_lane = std:
     const std::string old_title = lane->title;
     const auto title = show_text_prompt_dialog(app, "Rename Lane", "New lane title:", old_title);
     if (!title || title->empty() || *title == old_title) return;
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->rename_lane(*lid, *title);
     if (!res) {
         handle_controller_error(app, res.error, "Rename Lane");
         return;
     }
-    app->status_override = "Renamed lane to \"" + *title + "\".";
+    push_undo_snapshot(app, before);
+    set_transient_status(app, "Renamed lane to \"" + *title + "\".");
     rebuild_all_views(app);
 }
 
@@ -1730,11 +2207,13 @@ void cmd_set_lane_color(TodoGuiApp* app, std::optional<LaneId> explicit_lane = s
     if (!picked) return;
     std::optional<TodoColor> new_color;
     if (*picked > 0) new_color = specs[static_cast<std::size_t>(*picked - 1)].color;
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->set_lane_color(*lid, new_color);
     if (!res) {
         handle_controller_error(app, res.error, "Lane Color");
         return;
     }
+    push_undo_snapshot(app, before);
     rebuild_all_views(app);
 }
 
@@ -1757,11 +2236,13 @@ void cmd_set_lane_sort(TodoGuiApp* app, std::optional<LaneId> explicit_lane = st
                                            ("Sort order for lane \"" + lane->title + "\":").c_str(),
                                            names, init_idx);
     if (!picked) return;
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->set_lane_sort(*lid, kModes[*picked]);
     if (!res) {
         handle_controller_error(app, res.error, "Lane Sort");
         return;
     }
+    push_undo_snapshot(app, before);
     rebuild_all_views(app);
 }
 
@@ -1788,13 +2269,15 @@ void cmd_merge_lane(TodoGuiApp* app, std::optional<LaneId> explicit_lane = std::
                                            ("Merge lane \"" + src->title + "\" into:").c_str(), names);
     if (!picked) return;
     const LaneId dst = targets[static_cast<std::size_t>(*picked)];
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->merge_lane(*lid, dst);
     if (!res) {
         handle_controller_error(app, res.error, "Merge Lane");
         return;
     }
+    push_undo_snapshot(app, before);
     app->selected_lane_id = dst;
-    app->status_override = "Merged lane into \"" + names[static_cast<std::size_t>(*picked)] + "\".";
+    set_transient_status(app, "Merged lane into \"" + names[static_cast<std::size_t>(*picked)] + "\".");
     rebuild_all_views(app);
 }
 
@@ -1810,21 +2293,31 @@ void cmd_archive_lane(TodoGuiApp* app, std::optional<LaneId> explicit_lane = std
                              "Archive Lane", true)) {
         return;
     }
+    const TodoWorkspace before = *app->controller->workspace();
     const auto res = app->controller->archive_lane(*lid);
     if (!res) {
         handle_controller_error(app, res.error, "Archive Lane");
         return;
     }
+    push_undo_snapshot(app, before);
     app->selected_lane_id = std::nullopt;
     app->selected_task_id = std::nullopt;
-    app->status_override = "Archived lane \"" + lane_title + "\".";
+    set_transient_status(app, "Archived lane \"" + lane_title + "\".");
     rebuild_all_views(app);
 }
 
 void cmd_set_view_mode(TodoGuiApp* app, ViewMode mode) {
+    if (app->view_mode == ViewMode::Kanban && mode != ViewMode::Kanban) {
+        save_current_board_view_state(app);
+    } else if (app->view_mode == ViewMode::Table && app->table) {
+        app->table_sort_column = ck_table_get_sort_column(app->table);
+        app->table_sort_direction = ck_table_get_sort_direction(app->table);
+    }
     app->view_mode = mode;
     if (app->btn_view_kanban) XmToggleButtonSetState(app->btn_view_kanban, mode == ViewMode::Kanban, False);
     if (app->btn_view_table) XmToggleButtonSetState(app->btn_view_table, mode == ViewMode::Table, False);
+    if (app->mi_view_kanban) XmToggleButtonGadgetSetState(app->mi_view_kanban, mode == ViewMode::Kanban, False);
+    if (app->mi_view_table) XmToggleButtonGadgetSetState(app->mi_view_table, mode == ViewMode::Table, False);
 
     if (mode == ViewMode::Kanban) {
         if (app->table_container) XtUnmanageChild(app->table_container);
@@ -1835,6 +2328,7 @@ void cmd_set_view_mode(TodoGuiApp* app, ViewMode mode) {
         if (app->table_container) XtManageChild(app->table_container);
         rebuild_table_view(app);
     }
+    update_action_sensitivity(app);
     update_detail_and_status(app);
 }
 
@@ -1870,7 +2364,7 @@ const char* table_cell_text(void*, const void* entries, int row, int col, char* 
         case TableColumn::Priority: s = r.priority_text.c_str(); break;
         case TableColumn::Due: s = r.due_text.empty() ? "-" : r.due_text.c_str(); break;
         case TableColumn::Color: s = r.color_text.empty() ? "-" : r.color_text.c_str(); break;
-        case TableColumn::Modified: s = r.modified_at.c_str(); break;
+        case TableColumn::Modified: s = r.modified_display.c_str(); break;
         case TableColumn::ModifiedBy: s = r.modified_by.c_str(); break;
         default: s = "-"; break;
     }
@@ -1879,6 +2373,38 @@ const char* table_cell_text(void*, const void* entries, int row, int col, char* 
         return buf;
     }
     return s;
+}
+
+Boolean table_cell_color(void* context, const void* entries, int row, int col, Pixel* out_fg) {
+    auto* app = static_cast<TodoGuiApp*>(context);
+    const auto* rows = static_cast<const TableRowItem*>(entries);
+    if (!app || !rows || row < 0 || !out_fg) return False;
+    const TableRowItem& r = rows[row];
+    const Pixel def_fg = get_widget_fg(app->toplevel);
+    switch (static_cast<TableColumn>(col)) {
+        case TableColumn::Due:
+            if (r.due_status == DueStatus::Overdue) {
+                *out_fg = alloc_named_color(app->toplevel, "#c82828", def_fg);
+                return True;
+            }
+            if (r.due_status == DueStatus::Today) {
+                *out_fg = alloc_named_color(app->toplevel, "#9c6200", def_fg);
+                return True;
+            }
+            return False;
+        case TableColumn::Priority:
+            if (r.priority == Priority::High) {
+                *out_fg = alloc_named_color(app->toplevel, "#b82020", def_fg);
+                return True;
+            }
+            if (r.priority == Priority::Low || r.priority == Priority::Idle) {
+                *out_fg = alloc_named_color(app->toplevel, "#585c62", def_fg);
+                return True;
+            }
+            return False;
+        default:
+            return False;
+    }
 }
 
 double table_cell_number(void*, const void* entries, int row, int col, Boolean* has_value) {
@@ -1905,6 +2431,11 @@ int table_sort_compare(void*, const void* entries, int left, int right, int col,
 void on_table_select(void* context, int entry_index) {
     auto* app = static_cast<TodoGuiApp*>(context);
     if (!app) return;
+    if (app->filter_field && XmGetFocusWidget(app->toplevel) == app->filter_field && app->table) {
+        if (Widget tw = ck_table_get_widget(app->table)) {
+            XmProcessTraversal(tw, XmTRAVERSE_CURRENT);
+        }
+    }
     if (entry_index >= 0 && static_cast<std::size_t>(entry_index) < app->table_rows.size()) {
         app->selected_task_id = app->table_rows[static_cast<std::size_t>(entry_index)].task_id;
         app->selected_lane_id = app->table_rows[static_cast<std::size_t>(entry_index)].lane_id;
@@ -1913,6 +2444,29 @@ void on_table_select(void* context, int entry_index) {
     }
     update_action_sensitivity(app);
     update_detail_and_status(app);
+}
+
+void on_table_activate(void* context, int entry_index) {
+    auto* app = static_cast<TodoGuiApp*>(context);
+    if (!app || app->modal_depth > 0) return;
+    if (entry_index >= 0 && static_cast<std::size_t>(entry_index) < app->table_rows.size()) {
+        app->selected_task_id = app->table_rows[static_cast<std::size_t>(entry_index)].task_id;
+        app->selected_lane_id = app->table_rows[static_cast<std::size_t>(entry_index)].lane_id;
+        cmd_edit_selected_task(app);
+    }
+}
+
+void on_table_context_menu(void* context, int entry_index, XButtonEvent* event) {
+    auto* app = static_cast<TodoGuiApp*>(context);
+    if (!app || app->modal_depth > 0 || !event) return;
+    if (entry_index >= 0 && static_cast<std::size_t>(entry_index) < app->table_rows.size()) {
+        const TaskId tid = app->table_rows[static_cast<std::size_t>(entry_index)].task_id;
+        app->selected_task_id = tid;
+        app->selected_lane_id = app->table_rows[static_cast<std::size_t>(entry_index)].lane_id;
+        update_action_sensitivity(app);
+        update_detail_and_status(app);
+        show_task_context_menu(app, tid, event);
+    }
 }
 
 void update_table_scrollbar(TodoGuiApp* app) {
@@ -1951,8 +2505,9 @@ void set_table_row_window(TodoGuiApp* app, int start) {
 
 void on_table_viewport_changed(void* context) {
     auto* app = static_cast<TodoGuiApp*>(context);
-    if (!app) return;
-    set_table_row_window(app, app->table_row_start);
+    if (!app || !app->table) return;
+    app->table_row_start = ck_table_get_virtual_row_window(app->table);
+    update_table_scrollbar(app);
 }
 
 void on_table_scroll(Widget, XtPointer client, XtPointer call) {
@@ -1965,24 +2520,92 @@ void on_table_scroll(Widget, XtPointer client, XtPointer call) {
 // --- View Rebuilders ---------------------------------------------------------
 
 void update_action_sensitivity(TodoGuiApp* app) {
-    const Boolean has_task = app->selected_task_id.has_value() ? True : False;
-    if (app->tb_edit) XtSetSensitive(app->tb_edit, has_task);
-    if (app->tb_move) XtSetSensitive(app->tb_move, has_task);
-    if (app->tb_archive) XtSetSensitive(app->tb_archive, has_task);
-    if (app->tb_delete) XtSetSensitive(app->tb_delete, has_task);
-    if (app->mi_edit) XtSetSensitive(app->mi_edit, has_task);
-    if (app->mi_move) XtSetSensitive(app->mi_move, has_task);
-    if (app->mi_move_left) XtSetSensitive(app->mi_move_left, has_task);
-    if (app->mi_move_right) XtSetSensitive(app->mi_move_right, has_task);
-    if (app->mi_move_up) XtSetSensitive(app->mi_move_up, has_task);
-    if (app->mi_move_down) XtSetSensitive(app->mi_move_down, has_task);
-    if (app->mi_archive) XtSetSensitive(app->mi_archive, has_task);
-    if (app->mi_delete) XtSetSensitive(app->mi_delete, has_task);
+    const TodoWorkspace* ws = (app && app->controller) ? app->controller->workspace() : nullptr;
+    const Board* board = active_board(app);
+    const bool has_task = app->selected_task_id.has_value();
+
+    const bool multi_board = ws && ws->snapshot().boards.size() > 1;
+    const bool multi_lane = board && board->lanes.size() > 1;
+
+    bool can_move_left = false;
+    bool can_move_right = false;
+    bool can_move_up = false;
+    bool can_move_down = false;
+
+    if (has_task && ws && board) {
+        const auto cur_lane_id = ws->lane_of(*app->selected_task_id);
+        if (cur_lane_id) {
+            int lane_idx = -1;
+            for (std::size_t i = 0; i < board->lanes.size(); ++i) {
+                if (board->lanes[i].id == *cur_lane_id) {
+                    lane_idx = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (lane_idx >= 0) {
+                can_move_left = (lane_idx > 0);
+                can_move_right = (lane_idx + 1 < static_cast<int>(board->lanes.size()));
+                const Lane& lane = board->lanes[static_cast<std::size_t>(lane_idx)];
+                if (lane.sort == SortMode::Manual) {
+                    for (std::size_t j = 0; j < lane.task_ids.size(); ++j) {
+                        if (lane.task_ids[j] == *app->selected_task_id) {
+                            can_move_up = (j > 0);
+                            can_move_down = (j + 1 < lane.task_ids.size());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const Boolean task_sens = has_task ? True : False;
+    const Boolean can_undo = !app->undo_stack.empty() ? True : False;
+    const Boolean can_redo = !app->redo_stack.empty() ? True : False;
+
+    if (app->tb_edit) XtSetSensitive(app->tb_edit, task_sens);
+    if (app->tb_move) XtSetSensitive(app->tb_move, (has_task && multi_lane) ? True : False);
+    if (app->tb_archive) XtSetSensitive(app->tb_archive, task_sens);
+    if (app->tb_delete) XtSetSensitive(app->tb_delete, task_sens);
+    if (app->tb_undo) XtSetSensitive(app->tb_undo, can_undo);
+
+    if (app->mi_merge_board) XtSetSensitive(app->mi_merge_board, multi_board ? True : False);
+    if (app->mi_archive_board) XtSetSensitive(app->mi_archive_board, multi_board ? True : False);
+    if (app->mi_merge_lane) XtSetSensitive(app->mi_merge_lane, multi_lane ? True : False);
+    if (app->mi_archive_lane) XtSetSensitive(app->mi_archive_lane, multi_lane ? True : False);
+
+    if (app->mi_undo) XtSetSensitive(app->mi_undo, can_undo);
+    if (app->mi_redo) XtSetSensitive(app->mi_redo, can_redo);
+    if (app->mi_edit) XtSetSensitive(app->mi_edit, task_sens);
+    if (app->mi_move) XtSetSensitive(app->mi_move, (has_task && multi_lane) ? True : False);
+    if (app->mi_move_left) XtSetSensitive(app->mi_move_left, can_move_left ? True : False);
+    if (app->mi_move_right) XtSetSensitive(app->mi_move_right, can_move_right ? True : False);
+    if (app->mi_move_up) XtSetSensitive(app->mi_move_up, can_move_up ? True : False);
+    if (app->mi_move_down) XtSetSensitive(app->mi_move_down, can_move_down ? True : False);
+    if (app->mi_archive) XtSetSensitive(app->mi_archive, task_sens);
+    if (app->mi_delete) XtSetSensitive(app->mi_delete, task_sens);
+}
+
+void update_filter_badge(TodoGuiApp* app) {
+    if (!app || !app->filter_count_label) return;
+    const Board* board = active_board(app);
+    const TodoWorkspace* ws = (app->controller) ? app->controller->workspace() : nullptr;
+    std::string badge;
+    if (app->filter.active() && board && ws) {
+        const TaskUrgencyCounts bc = summarize_board_tasks(*ws, board->id, app->filter, current_local_date(app));
+        badge = std::to_string(bc.visible) + "/" + std::to_string(bc.total);
+    }
+    XmString x = XmStringCreateLocalized(const_cast<char*>(badge.c_str()));
+    XtVaSetValues(app->filter_count_label, XmNlabelString, x, NULL);
+    XmStringFree(x);
 }
 
 void update_detail_and_status(TodoGuiApp* app) {
     const Board* board = active_board(app);
     const TodoWorkspace* ws = app->controller ? app->controller->workspace() : nullptr;
+    const auto today = current_local_date(app);
+
+    update_filter_badge(app);
 
     // Detail bar
     if (app->detail_label) {
@@ -1991,18 +2614,25 @@ void update_detail_and_status(TodoGuiApp* app) {
             if (const Task* t = ws->find_task(*app->selected_task_id)) {
                 const auto lid = ws->lane_of(t->id);
                 const Lane* l = lid ? ws->find_lane(*lid) : nullptr;
+                const char* pfx = priority_card_prefix(t->priority);
                 detail_txt = "#" + std::to_string(t->id.value) + " " +
-                             std::string(priority_badge(t->priority)) + " " + truncate_line(t->title, 56);
+                             (pfx[0] ? (std::string(pfx) + " ") : std::string()) +
+                             truncate_line(t->title, 56);
                 if (l) detail_txt += "  |  Lane: " + l->title;
-                if (t->due_date) detail_txt += "  |  Due: " + format_due(t->due_date, t->due_time);
-                if (!t->details.empty()) detail_txt += "  |  " + truncate_line(t->details, 52);
-                else if (!t->note.empty()) detail_txt += "  |  Note: " + truncate_line(t->note, 48);
+                if (t->due_date) {
+                    const DueStatus ds = classify_due(t->due_date, today);
+                    detail_txt += "  |  Due: " + format_due(t->due_date, t->due_time);
+                    if (ds == DueStatus::Overdue) detail_txt += " [OVERDUE]";
+                    else if (ds == DueStatus::Today) detail_txt += " [TODAY]";
+                }
+                if (!t->details.empty()) detail_txt += "  |  " + truncate_line(t->details, 46);
+                if (!t->note.empty()) detail_txt += "  |  [Note]";
             }
         }
         if (detail_txt.empty()) {
             detail_txt = (app->view_mode == ViewMode::Kanban)
-                             ? "Click a task to select, drag cards between lanes to move, double-click to edit."
-                             : "Click a column header to sort, select a row and click Edit to modify.";
+                             ? "Click a task to select, right-click for actions, drag between lanes to move, double-click or Return to edit."
+                             : "Click a column header to sort, double-click or Return to edit, right-click for actions, scroll wheel to browse.";
         }
         XmString x = XmStringCreateLocalized(const_cast<char*>(detail_txt.c_str()));
         XtVaSetValues(app->detail_label, XmNlabelString, x, NULL);
@@ -2015,13 +2645,19 @@ void update_detail_and_status(TodoGuiApp* app) {
         if (!app->status_override.empty()) {
             status = app->status_override;
         } else if (board && ws) {
-            std::size_t board_tasks = 0;
-            for (const auto& l : board->lanes) board_tasks += l.task_ids.size();
+            const TaskUrgencyCounts bc = summarize_board_tasks(*ws, board->id, app->filter, today);
             status = (app->demo_mode ? "[DEMO] " : "") + std::string("Board: ") + board->name +
-                     " (" + std::to_string(board->lanes.size()) + " lanes, " +
-                     std::to_string(board_tasks) + " tasks)";
-            if (!app->filter_query.empty()) {
-                status += "  |  Filter: \"" + app->filter_query + "\"";
+                     " (" + std::to_string(board->lanes.size()) + " lanes, ";
+            if (app->filter.active()) {
+                status += std::to_string(bc.visible) + "/" + std::to_string(bc.total) + " tasks";
+            } else {
+                status += std::to_string(bc.total) + " tasks";
+            }
+            if (bc.overdue > 0) status += " | " + std::to_string(bc.overdue) + " overdue";
+            if (bc.today > 0) status += " | " + std::to_string(bc.today) + " today";
+            status += ")";
+            if (!app->filter.query.empty()) {
+                status += "  |  Filter: \"" + app->filter.query + "\"";
             }
             if (!app->demo_mode) {
                 status += "  |  " + app->data_directory;
@@ -2038,12 +2674,14 @@ void update_detail_and_status(TodoGuiApp* app) {
 void rebuild_board_selector(TodoGuiApp* app) {
     if (!app->board_pulldown || !app->board_option_menu || !app->controller->workspace()) return;
 
-    // Destroy old pulldown children
+    // Destroy old pulldown children (copy WidgetList first because XtDestroyWidget mutates it)
     WidgetList children = nullptr;
     Cardinal num_children = 0;
     XtVaGetValues(app->board_pulldown, XmNchildren, &children, XmNnumChildren, &num_children, NULL);
-    for (Cardinal i = 0; i < num_children; ++i) {
-        XtDestroyWidget(children[i]);
+    std::vector<Widget> old_children(children, children + num_children);
+    for (Widget child : old_children) {
+        if (XtIsManaged(child)) XtUnmanageChild(child);
+        XtDestroyWidget(child);
     }
 
     const auto& boards = app->controller->workspace()->snapshot().boards;
@@ -2079,70 +2717,320 @@ void rebuild_board_selector(TodoGuiApp* app) {
     }
 }
 
-void show_lane_context_menu(TodoGuiApp* app, Widget anchor, LaneId lane_id) {
-    const Lane* lane = app->controller->workspace()->find_lane(lane_id);
-    if (!lane) return;
-    app->selected_lane_id = lane_id;
+void destroy_active_popup_menu(TodoGuiApp* app) {
+    if (!app || !app->active_popup_menu) return;
+    Widget shell = XtParent(app->active_popup_menu);
+    app->active_popup_menu = nullptr;
+    if (shell) XtDestroyWidget(shell);
+}
 
-    std::vector<std::string> actions = {
-        "Add Task to \"" + lane->title + "\"",
-        "Rename Lane...",
-        "Set Lane Color...",
-        "Set Lane Sort Order...",
-        "Merge Lane Into...",
-        "Archive Lane...",
+void show_task_context_menu(TodoGuiApp* app, TaskId task_id, XButtonEvent* event) {
+    if (!app || !event || !app->main_form || !app->controller->workspace()) return;
+    const TodoWorkspace* ws = app->controller->workspace();
+    const Task* task = ws->find_task(task_id);
+    const Board* board = active_board(app);
+    if (!task || !board) return;
+    const auto cur_lane = ws->lane_of(task_id);
+
+    destroy_active_popup_menu(app);
+
+    Arg pargs[2];
+    int pn = 0;
+    XtSetArg(pargs[pn], XmNpopupEnabled, XmPOPUP_DISABLED); ++pn;
+    Widget popup = XmCreatePopupMenu(app->main_form, const_cast<char*>("taskContextMenu"), pargs, pn);
+    app->active_popup_menu = popup;
+
+    struct TaskCtx { TodoGuiApp* app; TaskId id; };
+    auto add_task_item = [&](Widget menu, const char* name, const char* label,
+                             void (*fn)(TodoGuiApp*, TaskId)) {
+        XmString x = XmStringCreateLocalized(const_cast<char*>(label));
+        Widget btn = XtVaCreateManagedWidget(name, xmPushButtonGadgetClass, menu,
+                                             XmNlabelString, x, NULL);
+        XmStringFree(x);
+        struct Ctx { TodoGuiApp* app; TaskId id; void (*fn)(TodoGuiApp*, TaskId); };
+        auto* ctx = new Ctx{app, task_id, fn};
+        XtAddCallback(btn, XmNactivateCallback,
+                      [](Widget, XtPointer c, XtPointer) {
+                          auto* p = static_cast<Ctx*>(c);
+                          p->fn(p->app, p->id);
+                      }, ctx);
+        XtAddCallback(btn, XmNdestroyCallback,
+                      [](Widget, XtPointer c, XtPointer) { delete static_cast<Ctx*>(c); }, ctx);
+        return btn;
     };
-    const auto picked = show_choice_dialog(app, "Lane Actions",
-                                           ("Action for lane \"" + lane->title + "\":").c_str(),
-                                           actions, 0);
-    if (!picked) return;
-    switch (*picked) {
-        case 0: cmd_new_task(app, lane_id); break;
-        case 1: cmd_rename_lane(app, lane_id); break;
-        case 2: cmd_set_lane_color(app, lane_id); break;
-        case 3: cmd_set_lane_sort(app, lane_id); break;
-        case 4: cmd_merge_lane(app, lane_id); break;
-        case 5: cmd_archive_lane(app, lane_id); break;
-        default: break;
+
+    add_task_item(popup, "ctxEditTask", "Edit Task...",
+                  [](TodoGuiApp* a, TaskId tid) {
+                      a->selected_task_id = tid;
+                      cmd_edit_selected_task(a);
+                  });
+
+    // Priority submenu
+    Widget prio_sub = XmCreatePulldownMenu(popup, const_cast<char*>("ctxPrioMenu"), nullptr, 0);
+    XmString xprio = XmStringCreateLocalized(const_cast<char*>("Priority"));
+    XtVaCreateManagedWidget("ctxPrioCascade", xmCascadeButtonGadgetClass, popup,
+                            XmNlabelString, xprio, XmNsubMenuId, prio_sub, NULL);
+    XmStringFree(xprio);
+    constexpr Priority kPrios[4] = {Priority::High, Priority::Normal, Priority::Low, Priority::Idle};
+    for (Priority p : kPrios) {
+        XmString xp = XmStringCreateLocalized(const_cast<char*>(priority_label(p)));
+        Widget tb = XtVaCreateManagedWidget("ctxPrioItem", xmToggleButtonGadgetClass, prio_sub,
+                                            XmNlabelString, xp,
+                                            XmNindicatorType, XmONE_OF_MANY,
+                                            XmNset, (task->priority == p) ? True : False,
+                                            NULL);
+        XmStringFree(xp);
+        struct PrioCtx { TodoGuiApp* app; TaskId id; Priority prio; };
+        auto* pctx = new PrioCtx{app, task_id, p};
+        XtAddCallback(tb, XmNvalueChangedCallback,
+                      [](Widget, XtPointer c, XtPointer) {
+                          auto* ctx = static_cast<PrioCtx*>(c);
+                          cmd_quick_set_task_priority(ctx->app, ctx->id, ctx->prio);
+                      }, pctx);
+        XtAddCallback(tb, XmNdestroyCallback,
+                      [](Widget, XtPointer c, XtPointer) { delete static_cast<PrioCtx*>(c); }, pctx);
     }
-    (void)anchor;
+
+    // Move to Lane submenu
+    Widget lane_sub = XmCreatePulldownMenu(popup, const_cast<char*>("ctxMoveLaneMenu"), nullptr, 0);
+    XmString xmove = XmStringCreateLocalized(const_cast<char*>("Move to Lane"));
+    Widget move_cas = XtVaCreateManagedWidget("ctxMoveLaneCascade", xmCascadeButtonGadgetClass, popup,
+                                              XmNlabelString, xmove, XmNsubMenuId, lane_sub, NULL);
+    XmStringFree(xmove);
+    if (board->lanes.size() <= 1) {
+        XtSetSensitive(move_cas, False);
+    } else {
+        for (const Lane& lane : board->lanes) {
+            XmString xl = XmStringCreateLocalized(const_cast<char*>(lane.title.c_str()));
+            Widget lb = XtVaCreateManagedWidget("ctxLaneItem", xmPushButtonGadgetClass, lane_sub,
+                                                XmNlabelString, xl,
+                                                XmNsensitive, (!cur_lane || lane.id != *cur_lane) ? True : False,
+                                                NULL);
+            XmStringFree(xl);
+            struct MoveCtx { TodoGuiApp* app; TaskId tid; LaneId lid; };
+            auto* mctx = new MoveCtx{app, task_id, lane.id};
+            XtAddCallback(lb, XmNactivateCallback,
+                          [](Widget, XtPointer c, XtPointer) {
+                              auto* ctx = static_cast<MoveCtx*>(c);
+                              cmd_quick_move_task_to_lane(ctx->app, ctx->tid, ctx->lid);
+                          }, mctx);
+            XtAddCallback(lb, XmNdestroyCallback,
+                          [](Widget, XtPointer c, XtPointer) { delete static_cast<MoveCtx*>(c); }, mctx);
+        }
+    }
+
+    // Set Color submenu
+    Widget col_sub = XmCreatePulldownMenu(popup, const_cast<char*>("ctxColorMenu"), nullptr, 0);
+    XmString xcol = XmStringCreateLocalized(const_cast<char*>("Set Color"));
+    XtVaCreateManagedWidget("ctxColorCascade", xmCascadeButtonGadgetClass, popup,
+                            XmNlabelString, xcol, XmNsubMenuId, col_sub, NULL);
+    XmStringFree(xcol);
+    auto add_color_item = [&](const char* label, std::optional<TodoColor> col_val) {
+        XmString xc = XmStringCreateLocalized(const_cast<char*>(label));
+        Widget cb = XtVaCreateManagedWidget("ctxColorItem", xmToggleButtonGadgetClass, col_sub,
+                                            XmNlabelString, xc,
+                                            XmNindicatorType, XmONE_OF_MANY,
+                                            XmNset, (task->color == col_val) ? True : False,
+                                            NULL);
+        XmStringFree(xc);
+        struct ColCtx { TodoGuiApp* app; TaskId tid; std::optional<TodoColor> color; };
+        auto* cctx = new ColCtx{app, task_id, col_val};
+        XtAddCallback(cb, XmNvalueChangedCallback,
+                      [](Widget, XtPointer c, XtPointer) {
+                          auto* ctx = static_cast<ColCtx*>(c);
+                          cmd_quick_set_task_color(ctx->app, ctx->tid, ctx->color);
+                      }, cctx);
+        XtAddCallback(cb, XmNdestroyCallback,
+                      [](Widget, XtPointer c, XtPointer) { delete static_cast<ColCtx*>(c); }, cctx);
+    };
+    add_color_item("None", std::nullopt);
+    for (const auto& spec : all_color_specs()) {
+        add_color_item(spec.label, spec.color);
+    }
+
+    XtVaCreateManagedWidget("ctxTaskSep", xmSeparatorGadgetClass, popup, NULL);
+
+    add_task_item(popup, "ctxArchiveTask", "Archive Task...",
+                  [](TodoGuiApp* a, TaskId tid) {
+                      a->selected_task_id = tid;
+                      cmd_archive_selected_task(a);
+                  });
+    add_task_item(popup, "ctxDeleteTask", "Delete Task...",
+                  [](TodoGuiApp* a, TaskId tid) {
+                      a->selected_task_id = tid;
+                      cmd_delete_selected_task(a);
+                  });
+
+    XmMenuPosition(popup, event);
+    XtManageChild(popup);
+}
+
+void show_lane_popup_menu(TodoGuiApp* app, Widget anchor, LaneId lane_id, XButtonEvent* event) {
+    if (!app || !app->main_form || !app->controller->workspace()) return;
+    const Lane* lane = app->controller->workspace()->find_lane(lane_id);
+    const Board* board = active_board(app);
+    if (!lane || !board) return;
+    app->selected_lane_id = lane_id;
+    update_kanban_selection_visuals(app);
+    update_action_sensitivity(app);
+
+    destroy_active_popup_menu(app);
+
+    Arg pargs[4];
+    int pn = 0;
+    XtSetArg(pargs[pn], XmNpopupEnabled, XmPOPUP_DISABLED); ++pn;
+    XtSetArg(pargs[pn], XmNwhichButton, event ? event->button : Button1); ++pn;
+    Widget popup = XmCreatePopupMenu(app->main_form, const_cast<char*>("laneContextMenu"), pargs, pn);
+    app->active_popup_menu = popup;
+
+    auto add_lane_item = [&](const char* name, const std::string& label, bool sensitive,
+                             void (*fn)(TodoGuiApp*, LaneId)) {
+        XmString x = XmStringCreateLocalized(const_cast<char*>(label.c_str()));
+        Widget btn = XtVaCreateManagedWidget(name, xmPushButtonGadgetClass, popup,
+                                             XmNlabelString, x,
+                                             XmNsensitive, sensitive ? True : False,
+                                             NULL);
+        XmStringFree(x);
+        struct Ctx { TodoGuiApp* app; LaneId lid; void (*fn)(TodoGuiApp*, LaneId); };
+        auto* ctx = new Ctx{app, lane_id, fn};
+        XtAddCallback(btn, XmNactivateCallback,
+                      [](Widget, XtPointer c, XtPointer) {
+                          auto* p = static_cast<Ctx*>(c);
+                          p->fn(p->app, p->lid);
+                      }, ctx);
+        XtAddCallback(btn, XmNdestroyCallback,
+                      [](Widget, XtPointer c, XtPointer) { delete static_cast<Ctx*>(c); }, ctx);
+    };
+
+    const bool multi_lane = board->lanes.size() > 1;
+    add_lane_item("ctxLaneAddTask", "Add Task...", true,
+                  [](TodoGuiApp* a, LaneId lid) { cmd_new_task(a, lid); });
+    add_lane_item("ctxLaneRename", "Rename Lane...", true,
+                  [](TodoGuiApp* a, LaneId lid) { cmd_rename_lane(a, lid); });
+    add_lane_item("ctxLaneColor", "Set Lane Color...", true,
+                  [](TodoGuiApp* a, LaneId lid) { cmd_set_lane_color(a, lid); });
+    add_lane_item("ctxLaneSort", "Set Lane Sort Order...", true,
+                  [](TodoGuiApp* a, LaneId lid) { cmd_set_lane_sort(a, lid); });
+    add_lane_item("ctxLaneMerge", "Merge Lane Into...", multi_lane,
+                  [](TodoGuiApp* a, LaneId lid) { cmd_merge_lane(a, lid); });
+    XtVaCreateManagedWidget("ctxLaneSep", xmSeparatorGadgetClass, popup, NULL);
+    add_lane_item("ctxLaneArchive", "Archive Lane...", multi_lane,
+                  [](TodoGuiApp* a, LaneId lid) { cmd_archive_lane(a, lid); });
+
+    XButtonEvent synth{};
+    XButtonEvent* pos_ev = event;
+    if (!pos_ev && anchor && XtIsRealized(anchor)) {
+        Position rx = 0, ry = 0;
+        Dimension ah = 0;
+        XtTranslateCoords(anchor, 0, 0, &rx, &ry);
+        XtVaGetValues(anchor, XmNheight, &ah, NULL);
+        synth.type = ButtonPress;
+        synth.display = XtDisplay(anchor);
+        synth.window = XtWindow(anchor);
+        synth.root = RootWindowOfScreen(XtScreen(anchor));
+        synth.x_root = static_cast<int>(rx);
+        synth.y_root = static_cast<int>(ry) + static_cast<int>(ah);
+        synth.button = Button1;
+        pos_ev = &synth;
+    }
+    if (pos_ev) {
+        XmMenuPosition(popup, pos_ev);
+    }
+    XtManageChild(popup);
+}
+
+void on_lane_header_event(Widget w, XtPointer client, XEvent* event, Boolean*) {
+    struct LaneHdrCtx { TodoGuiApp* app; LaneId id; };
+    auto* ctx = static_cast<LaneHdrCtx*>(client);
+    if (!ctx || !ctx->app || ctx->app->modal_depth > 0 || !event) return;
+    if (event->type == ButtonPress && event->xbutton.button == Button3) {
+        show_lane_popup_menu(ctx->app, w, ctx->id, &event->xbutton);
+    } else if (event->type == ButtonPress && event->xbutton.button == Button1) {
+        ctx->app->selected_lane_id = ctx->id;
+        update_kanban_selection_visuals(ctx->app);
+        update_action_sensitivity(ctx->app);
+        update_detail_and_status(ctx->app);
+    }
+}
+
+void on_lane_scroll_wheel(Widget, XtPointer client, XEvent* event, Boolean*) {
+    struct LaneWheelCtx { TodoGuiApp* app; LaneId id; };
+    auto* ctx = static_cast<LaneWheelCtx*>(client);
+    if (!ctx || !ctx->app || !event || event->type != ButtonPress) return;
+    if (event->xbutton.button == Button4 || event->xbutton.button == Button5) {
+        scroll_lane_wheel(ctx->app, ctx->id, event->xbutton.button);
+    }
+}
+
+Dimension compute_kanban_lane_height(TodoGuiApp* app) {
+    Dimension min_lane_h = 440;
+    if (app && app->kanban_scroll && XtIsRealized(app->kanban_scroll)) {
+        Dimension scroll_h = 0;
+        XtVaGetValues(app->kanban_scroll, XmNheight, &scroll_h, NULL);
+        if (scroll_h > 80) {
+            // Leave room for horizontal scrollbar, kanban_row margins, and lane frame border/shadow
+            // so the outer kanban_scroll never spawns a redundant vertical scrollbar.
+            min_lane_h = static_cast<Dimension>(scroll_h - 52);
+        }
+    }
+    return min_lane_h;
+}
+
+void on_kanban_scroll_resize(Widget, XtPointer client, XEvent* event, Boolean*) {
+    auto* app = static_cast<TodoGuiApp*>(client);
+    if (!app || !event || event->type != ConfigureNotify) return;
+    const Dimension target_h = compute_kanban_lane_height(app);
+    for (auto& lv : app->lane_views) {
+        if (!lv.col_form) continue;
+        Dimension cur_h = 0;
+        XtVaGetValues(lv.col_form, XmNheight, &cur_h, NULL);
+        if (std::abs(static_cast<int>(cur_h) - static_cast<int>(target_h)) > 4) {
+            XtVaSetValues(lv.col_form, XmNheight, target_h, NULL);
+        }
+    }
 }
 
 void rebuild_kanban_view(TodoGuiApp* app) {
     if (!app->kanban_row || !app->controller->workspace()) return;
 
-    // Destroy existing lane columns
+    // Preserve current scroll positions before tearing down lane widgets
+    if (!app->lane_views.empty() && app->lane_views_board_id.value != 0) {
+        save_current_board_view_state(app);
+    }
+    if (app->scroll_restore_timer) {
+        XtRemoveTimeOut(app->scroll_restore_timer);
+        app->scroll_restore_timer = 0;
+    }
+
+    // Destroy existing lane columns (copy WidgetList first because XtDestroyWidget mutates it)
     WidgetList children = nullptr;
     Cardinal num_children = 0;
     XtVaGetValues(app->kanban_row, XmNchildren, &children, XmNnumChildren, &num_children, NULL);
-    for (Cardinal i = 0; i < num_children; ++i) {
-        XtDestroyWidget(children[i]);
+    std::vector<Widget> old_children(children, children + num_children);
+    for (Widget child : old_children) {
+        if (XtIsManaged(child)) XtUnmanageChild(child);
+        XtDestroyWidget(child);
     }
     app->lane_views.clear();
+    app->lane_views_board_id = {};
 
     const Board* board = active_board(app);
     if (!board) return;
+    app->lane_views_board_id = board->id;
     const TodoWorkspace* ws = app->controller->workspace();
     const auto today = current_local_date(app);
 
     Pixel default_bg = get_widget_bg(app->kanban_row);
     Pixel default_fg = get_widget_fg(app->kanban_row);
     Pixel sel_px = alloc_named_color(app->toplevel, "#3568c8", default_fg);
+    Pixel active_lane_px = alloc_named_color(app->toplevel, "#5d82b8", sel_px);
+    Pixel active_hdr_bg = alloc_named_color(app->toplevel, "#cfd9e8", default_bg);
     Pixel overdue_px = alloc_named_color(app->toplevel, "#c82828", default_fg);
     Pixel today_px = alloc_named_color(app->toplevel, "#9c6200", default_fg);
     Pixel high_px = alloc_named_color(app->toplevel, "#b82020", default_fg);
     Pixel muted_px = alloc_named_color(app->toplevel, "#585c62", default_fg);
 
-    // Give lane panes a full-viewport minimum height so dropping anywhere in a
-    // lane column (even empty space below cards) lands cleanly.
-    Dimension min_lane_h = 460;
-    if (app->kanban_scroll && XtIsRealized(app->kanban_scroll)) {
-        Dimension scroll_h = 0;
-        XtVaGetValues(app->kanban_scroll, XmNheight, &scroll_h, NULL);
-        if (scroll_h > 40) {
-            min_lane_h = static_cast<Dimension>(scroll_h - 24);
-        }
-    }
+    const Dimension lane_h = compute_kanban_lane_height(app);
 
     for (const Lane& lane : board->lanes) {
         const auto ordered = ws->ordered_tasks(lane.id);
@@ -2151,10 +3039,12 @@ void rebuild_kanban_view(TodoGuiApp* app) {
         std::vector<const Task*> visible_tasks;
         for (const TaskId tid : ids) {
             const Task* t = ws->find_task(tid);
-            if (t && task_matches_filter(*t, lane.title, app->filter_query)) {
+            if (t && task_matches_filter(*t, lane.title, app->filter, today)) {
                 visible_tasks.push_back(t);
             }
         }
+        const TaskUrgencyCounts lc = summarize_lane_tasks(*ws, lane.id, app->filter, today);
+        const bool is_active_lane = app->selected_lane_id && *app->selected_lane_id == lane.id;
 
         LaneColumnView lv;
         lv.lane_id = lane.id;
@@ -2164,20 +3054,20 @@ void rebuild_kanban_view(TodoGuiApp* app) {
                                            XmNshadowType, XmSHADOW_ETCHED_IN,
                                            XmNshadowThickness, 2,
                                            XmNborderWidth, 2,
-                                           XmNborderColor, default_bg,
+                                           XmNborderColor, is_active_lane ? active_lane_px : default_bg,
                                            XmNwidth, kLaneColumnWidth,
                                            NULL);
 
-        Widget col_form = XtVaCreateManagedWidget("laneForm", xmFormWidgetClass, lv.frame,
-                                                  XmNwidth, kLaneColumnWidth - 8,
-                                                  XmNheight, min_lane_h,
-                                                  XmNresizePolicy, XmRESIZE_GROW,
-                                                  XmNmarginWidth, 4,
-                                                  XmNmarginHeight, 4,
-                                                  NULL);
+        lv.col_form = XtVaCreateManagedWidget("laneForm", xmFormWidgetClass, lv.frame,
+                                              XmNwidth, kLaneColumnWidth - 8,
+                                              XmNheight, lane_h,
+                                              XmNresizePolicy, XmRESIZE_NONE,
+                                              XmNmarginWidth, 4,
+                                              XmNmarginHeight, 4,
+                                              NULL);
 
-        // Lane Header
-        Pixel hdr_bg = default_bg;
+        // Lane Header (pinned to top)
+        Pixel hdr_bg = is_active_lane ? active_hdr_bg : default_bg;
         Pixel hdr_fg = default_fg;
         if (lane.color) {
             if (const ColorSpec* spec = find_color_spec(*lane.color)) {
@@ -2185,7 +3075,7 @@ void rebuild_kanban_view(TodoGuiApp* app) {
                 hdr_fg = alloc_named_color(app->toplevel, spec->light_text ? "#ffffff" : "#181818", default_fg);
             }
         }
-        lv.header = XtVaCreateManagedWidget("laneHeader", xmFormWidgetClass, col_form,
+        lv.header = XtVaCreateManagedWidget("laneHeader", xmFormWidgetClass, lv.col_form,
                                             XmNbackground, hdr_bg,
                                             XmNtopAttachment, XmATTACH_FORM,
                                             XmNleftAttachment, XmATTACH_FORM,
@@ -2193,6 +3083,12 @@ void rebuild_kanban_view(TodoGuiApp* app) {
                                             XmNmarginWidth, 6,
                                             XmNmarginHeight, 5,
                                             NULL);
+
+        struct LaneHdrCtx { TodoGuiApp* app; LaneId id; };
+        auto* hctx = new LaneHdrCtx{app, lane.id};
+        XtAddEventHandler(lv.header, ButtonPressMask, False, on_lane_header_event, hctx);
+        XtAddCallback(lv.header, XmNdestroyCallback,
+                      [](Widget, XtPointer c, XtPointer) { delete static_cast<LaneHdrCtx*>(c); }, hctx);
 
         // Lane actions button on right of header
         XmString xdots = XmStringCreateLocalized(const_cast<char*>("..."));
@@ -2207,38 +3103,62 @@ void rebuild_kanban_view(TodoGuiApp* app) {
         XmStringFree(xdots);
         struct LaneBtnCtx { TodoGuiApp* app; LaneId id; };
         auto* lctx = new LaneBtnCtx{app, lane.id};
+        XtAddEventHandler(lane_menu_btn, ButtonPressMask, False,
+                          [](Widget w, XtPointer c, XEvent* ev, Boolean* cont) {
+                              if (!ev || ev->type != ButtonPress) return;
+                              if (ev->xbutton.button == Button1 || ev->xbutton.button == Button3) {
+                                  auto* p = static_cast<LaneBtnCtx*>(c);
+                                  show_lane_popup_menu(p->app, w, p->id, nullptr);
+                                  if (cont) *cont = False;
+                              }
+                          },
+                          lctx);
         XtAddCallback(lane_menu_btn, XmNactivateCallback,
-                      [](Widget w, XtPointer c, XtPointer) {
+                      [](Widget w, XtPointer c, XtPointer call) {
+                          auto* cb = static_cast<XmPushButtonCallbackStruct*>(call);
+                          if (cb && cb->event && cb->event->type == ButtonRelease) return;
                           auto* p = static_cast<LaneBtnCtx*>(c);
-                          show_lane_context_menu(p->app, w, p->id);
+                          show_lane_popup_menu(p->app, w, p->id, nullptr);
                       },
                       lctx);
         XtAddCallback(lane_menu_btn, XmNdestroyCallback,
                       [](Widget, XtPointer c, XtPointer) { delete static_cast<LaneBtnCtx*>(c); },
                       lctx);
 
-        std::string header_text = lane.title + " (" + std::to_string(visible_tasks.size()) + ")";
+        std::string header_text = lane.title + " (";
+        if (app->filter.active()) {
+            header_text += std::to_string(lc.visible) + "/" + std::to_string(lc.total);
+        } else {
+            header_text += std::to_string(lc.total);
+        }
+        if (lc.overdue > 0) {
+            header_text += ", " + std::to_string(lc.overdue) + " ovd";
+        } else if (lc.today > 0) {
+            header_text += ", " + std::to_string(lc.today) + " today";
+        }
+        header_text += ")";
         if (lane.sort != SortMode::Manual) {
             header_text += " [" + std::string(sort_mode_label(lane.sort)) + "]";
         }
         XmString xhdr = XmStringCreateLocalized(const_cast<char*>(header_text.c_str()));
-        XtVaCreateManagedWidget("laneTitle", xmLabelWidgetClass, lv.header,
-                                XmNlabelString, xhdr,
-                                XmNbackground, hdr_bg,
-                                XmNforeground, hdr_fg,
-                                XmNalignment, XmALIGNMENT_BEGINNING,
-                                XmNtopAttachment, XmATTACH_FORM,
-                                XmNbottomAttachment, XmATTACH_FORM,
-                                XmNleftAttachment, XmATTACH_FORM,
-                                XmNrightAttachment, XmATTACH_WIDGET,
-                                XmNrightWidget, lane_menu_btn,
-                                XmNrightOffset, 4,
-                                NULL);
+        Widget hdr_lbl = XtVaCreateManagedWidget("laneTitle", xmLabelWidgetClass, lv.header,
+                                                 XmNlabelString, xhdr,
+                                                 XmNbackground, hdr_bg,
+                                                 XmNforeground, hdr_fg,
+                                                 XmNalignment, XmALIGNMENT_BEGINNING,
+                                                 XmNtopAttachment, XmATTACH_FORM,
+                                                 XmNbottomAttachment, XmATTACH_FORM,
+                                                 XmNleftAttachment, XmATTACH_FORM,
+                                                 XmNrightAttachment, XmATTACH_WIDGET,
+                                                 XmNrightWidget, lane_menu_btn,
+                                                 XmNrightOffset, 4,
+                                                 NULL);
         XmStringFree(xhdr);
+        XtAddEventHandler(hdr_lbl, ButtonPressMask, False, on_lane_header_event, hctx);
 
-        // Bottom "+ Add Task" button (also anchors uniform lane column width)
+        // Bottom "+ Add Task" button (pinned to bottom, anchors uniform lane column width)
         XmString xadd = XmStringCreateLocalized(const_cast<char*>("+ Add Task"));
-        Widget add_btn = XtVaCreateManagedWidget("laneAddTaskBtn", xmPushButtonWidgetClass, col_form,
+        Widget add_btn = XtVaCreateManagedWidget("laneAddTaskBtn", xmPushButtonWidgetClass, lv.col_form,
                                                  XmNlabelString, xadd,
                                                  XmNwidth, kLaneColumnWidth - 16,
                                                  XmNrecomputeSize, False,
@@ -2259,26 +3179,46 @@ void rebuild_kanban_view(TodoGuiApp* app) {
                       [](Widget, XtPointer c, XtPointer) { delete static_cast<LaneBtnCtx*>(c); },
                       actx);
 
-        // Task list vertical column
-        lv.list_rc = XtVaCreateManagedWidget("laneCards", xmRowColumnWidgetClass, col_form,
+        // Per-lane vertical XmScrolledWindow (between header and "+ Add Task")
+        lv.cards_scroll = XtVaCreateManagedWidget("laneCardsScroll", xmScrolledWindowWidgetClass, lv.col_form,
+                                                  XmNscrollingPolicy, XmAUTOMATIC,
+                                                  XmNscrollBarDisplayPolicy, XmAS_NEEDED,
+                                                  XmNshadowThickness, 0,
+                                                  XmNtopAttachment, XmATTACH_WIDGET,
+                                                  XmNtopWidget, lv.header,
+                                                  XmNtopOffset, 4,
+                                                  XmNbottomAttachment, XmATTACH_WIDGET,
+                                                  XmNbottomWidget, add_btn,
+                                                  XmNbottomOffset, 6,
+                                                  XmNleftAttachment, XmATTACH_FORM,
+                                                  XmNrightAttachment, XmATTACH_FORM,
+                                                  NULL);
+        // Disable horizontal scrollbar inside individual lane columns
+        Widget lane_hsb = nullptr;
+        XtVaGetValues(lv.cards_scroll, XmNhorizontalScrollBar, &lane_hsb, NULL);
+        if (lane_hsb) {
+            XtUnmanageChild(lane_hsb);
+        }
+
+        // Task list vertical column inside per-lane scrolled window
+        lv.list_rc = XtVaCreateManagedWidget("laneCards", xmRowColumnWidgetClass, lv.cards_scroll,
                                              XmNorientation, XmVERTICAL,
                                              XmNpacking, XmPACK_TIGHT,
                                              XmNspacing, 6,
                                              XmNmarginWidth, 2,
                                              XmNmarginHeight, 4,
-                                             XmNtopAttachment, XmATTACH_WIDGET,
-                                             XmNtopWidget, lv.header,
-                                             XmNtopOffset, 4,
-                                             XmNbottomAttachment, XmATTACH_WIDGET,
-                                             XmNbottomWidget, add_btn,
-                                             XmNbottomOffset, 6,
-                                             XmNleftAttachment, XmATTACH_FORM,
-                                             XmNrightAttachment, XmATTACH_FORM,
                                              NULL);
+
+        struct LaneWheelCtx { TodoGuiApp* app; LaneId id; };
+        auto* wctx = new LaneWheelCtx{app, lane.id};
+        XtAddEventHandler(lv.cards_scroll, ButtonPressMask, False, on_lane_scroll_wheel, wctx);
+        XtAddEventHandler(lv.list_rc, ButtonPressMask, False, on_lane_scroll_wheel, wctx);
+        XtAddCallback(lv.cards_scroll, XmNdestroyCallback,
+                      [](Widget, XtPointer c, XtPointer) { delete static_cast<LaneWheelCtx*>(c); }, wctx);
 
         if (visible_tasks.empty()) {
             XmString xempty = XmStringCreateLocalized(const_cast<char*>(
-                app->filter_query.empty() ? "(No tasks)" : "(No matching tasks)"));
+                app->filter.active() ? "(No matching tasks)" : "(No tasks)"));
             XtVaCreateManagedWidget("laneEmpty", xmLabelGadgetClass, lv.list_rc,
                                     XmNlabelString, xempty,
                                     XmNforeground, muted_px,
@@ -2298,7 +3238,7 @@ void rebuild_kanban_view(TodoGuiApp* app) {
             Widget card_form = XtVaCreateManagedWidget("taskCardForm", xmFormWidgetClass, card_frame,
                                                        XmNmarginWidth, 6,
                                                        XmNmarginHeight, 5,
-                                                       XmNwidth, kLaneColumnWidth - 28,
+                                                       XmNwidth, kLaneColumnWidth - 46,
                                                        NULL);
 
             auto* ev_ctx = new CardEventCtx{app, task->id, lane.id};
@@ -2328,15 +3268,21 @@ void rebuild_kanban_view(TodoGuiApp* app) {
                 }
             }
 
-            // Title row: Priority badge + Title
-            std::string title_line = std::string(priority_badge(task->priority)) + " " +
-                                     truncate_line(task->title, 34);
-            XmString xtitle = XmStringCreateLocalized(const_cast<char*>(title_line.c_str()));
+            // Title row: Clean priority prefix (no [N] noise) + 2-line wrapped title
+            const char* pfx = priority_card_prefix(task->priority);
+            const std::string raw_title = (pfx[0] ? (std::string(pfx) + " ") : std::string()) + task->title;
+            const std::string wrapped_title = wrap_card_title(raw_title, left_anchor ? 29 : 31, 2);
+            Pixel title_fg = default_fg;
+            if (task->priority == Priority::High) title_fg = high_px;
+            else if (task->priority == Priority::Low || task->priority == Priority::Idle) title_fg = muted_px;
+
+            XmString xtitle = XmStringCreateLtoR(const_cast<char*>(wrapped_title.c_str()),
+                                                 XmFONTLIST_DEFAULT_TAG);
             Widget title_w = XtVaCreateManagedWidget(
                 "cardTitle", xmLabelWidgetClass, card_form,
                 XmNlabelString, xtitle,
                 XmNalignment, XmALIGNMENT_BEGINNING,
-                XmNforeground, (task->priority == Priority::High) ? high_px : default_fg,
+                XmNforeground, title_fg,
                 XmNtopAttachment, XmATTACH_FORM,
                 XmNleftAttachment, left_anchor ? XmATTACH_WIDGET : XmATTACH_FORM,
                 XmNleftWidget, left_anchor,
@@ -2346,27 +3292,37 @@ void rebuild_kanban_view(TodoGuiApp* app) {
             XmStringFree(xtitle);
             attach_card_drag_handlers(title_w, ev_ctx);
 
-            // Optional metadata row (due date + details/note indicator)
-            std::string meta;
+            // Optional metadata rows: due date on line 1, details + always-visible [Note] on line 2
+            std::string due_line;
             const DueStatus ds = classify_due(task->due_date, today);
             if (task->due_date) {
-                meta = "Due: " + format_due(task->due_date, task->due_time);
-                if (ds == DueStatus::Overdue) meta += " (OVERDUE)";
-                else if (ds == DueStatus::Today) meta += " (TODAY)";
+                due_line = "Due: " + format_due(task->due_date, task->due_time);
+                if (ds == DueStatus::Overdue) due_line += " [OVERDUE]";
+                else if (ds == DueStatus::Today) due_line += " [TODAY]";
             }
+            std::string info_line;
             if (!task->details.empty()) {
-                if (!meta.empty()) meta += "  |  ";
-                meta += truncate_line(task->details, 26);
-            } else if (!task->note.empty()) {
-                if (!meta.empty()) meta += "  |  ";
-                meta += "[Note]";
+                info_line = truncate_line(task->details, task->note.empty() ? 28 : 20);
+            }
+            if (!task->note.empty()) {
+                if (!info_line.empty()) info_line += " ";
+                info_line += "[Note]";
+            }
+            std::string meta;
+            if (!due_line.empty() && !info_line.empty()) {
+                meta = due_line + "\n" + info_line;
+            } else if (!due_line.empty()) {
+                meta = due_line;
+            } else {
+                meta = info_line;
             }
 
             if (!meta.empty()) {
                 Pixel meta_fg = muted_px;
                 if (ds == DueStatus::Overdue) meta_fg = overdue_px;
                 else if (ds == DueStatus::Today) meta_fg = today_px;
-                XmString xmeta = XmStringCreateLocalized(const_cast<char*>(meta.c_str()));
+                XmString xmeta = XmStringCreateLtoR(const_cast<char*>(meta.c_str()),
+                                                    XmFONTLIST_DEFAULT_TAG);
                 Widget meta_w = XtVaCreateManagedWidget(
                     "cardMeta", xmLabelWidgetClass, card_form,
                     XmNlabelString, xmeta,
@@ -2392,6 +3348,12 @@ void rebuild_kanban_view(TodoGuiApp* app) {
 
         app->lane_views.push_back(std::move(lv));
     }
+
+    // Restore saved scroll positions immediately and after layout settles
+    apply_saved_board_scroll(app);
+    if (app->app_ctx && !app->shutting_down) {
+        app->scroll_restore_timer = XtAppAddTimeOut(app->app_ctx, 10, on_scroll_restore_timer, app);
+    }
 }
 
 void rebuild_table_view(TodoGuiApp* app) {
@@ -2406,11 +3368,13 @@ void rebuild_table_view(TodoGuiApp* app) {
     }
     app->table_rows = build_board_table_rows(*app->controller->workspace(),
                                              board->id,
-                                             app->filter_query,
+                                             app->filter,
                                              current_local_date(app));
     ck_table_set_virtual_data(app->table,
                               app->table_rows.empty() ? nullptr : app->table_rows.data(),
                               static_cast<int>(app->table_rows.size()));
+    app->table_sort_column = ck_table_get_sort_column(app->table);
+    app->table_sort_direction = ck_table_get_sort_direction(app->table);
     int sel_idx = -1;
     if (app->selected_task_id) {
         for (std::size_t i = 0; i < app->table_rows.size(); ++i) {
@@ -2464,26 +3428,234 @@ void on_wm_close(Widget, XtPointer client, XtPointer) {
     XtAppSetExitFlag(app->app_ctx);
 }
 
-void on_toplevel_key(Widget, XtPointer client, XEvent* event, Boolean*) {
+void apply_filter_change(TodoGuiApp* app) {
+    if (!app) return;
+    clear_transient_status(app);
+    if (app->selected_task_id && app->controller && app->controller->workspace()) {
+        const auto* ws = app->controller->workspace();
+        const Task* t = ws->find_task(*app->selected_task_id);
+        const auto lid = t ? ws->lane_of(t->id) : std::nullopt;
+        const Lane* l = lid ? ws->find_lane(*lid) : nullptr;
+        if (!t || !l || !task_matches_filter(*t, l->title, app->filter, current_local_date(app))) {
+            app->selected_task_id = std::nullopt;
+        }
+    }
+    if (app->view_mode == ViewMode::Kanban) rebuild_kanban_view(app);
+    else rebuild_table_view(app);
+    update_action_sensitivity(app);
+    update_detail_and_status(app);
+}
+
+void cmd_clear_all_filters(TodoGuiApp* app) {
+    if (!app) return;
+    app->filter = TaskFilterOptions{};
+    if (app->chip_overdue) XmToggleButtonSetState(app->chip_overdue, False, False);
+    if (app->chip_today) XmToggleButtonSetState(app->chip_today, False, False);
+    if (app->chip_high) XmToggleButtonSetState(app->chip_high, False, False);
+    if (app->filter_field) {
+        char* raw = XmTextFieldGetString(app->filter_field);
+        const bool had_text = (raw && raw[0] != '\0');
+        if (raw) XtFree(raw);
+        if (had_text) {
+            XmTextFieldSetString(app->filter_field, const_cast<char*>(""));
+            return;  // valueChangedCallback calls apply_filter_change
+        }
+    }
+    apply_filter_change(app);
+}
+
+void on_filter_field_key(Widget, XtPointer client, XEvent* event, Boolean*) {
     auto* app = static_cast<TodoGuiApp*>(client);
-    if (!app || event->type != KeyPress) return;
+    if (!app || !event || event->type != KeyPress) return;
+    const KeySym sym = XLookupKeysym(&event->xkey, 0);
+    if (sym == XK_Escape) {
+        cmd_clear_all_filters(app);
+        Widget target = (app->view_mode == ViewMode::Kanban)
+                            ? app->kanban_scroll
+                            : (app->table ? ck_table_get_widget(app->table) : nullptr);
+        if (target) XmProcessTraversal(target, XmTRAVERSE_CURRENT);
+    }
+}
+
+void scroll_kanban_card_into_view(TodoGuiApp* app, const LaneColumnView& lv, Widget card_frame) {
+    if (!app || !lv.cards_scroll || !card_frame || !XtIsRealized(card_frame)) return;
+    Widget vsb = nullptr;
+    Widget clip = nullptr;
+    XtVaGetValues(lv.cards_scroll, XmNverticalScrollBar, &vsb, XmNclipWindow, &clip, NULL);
+    if (!vsb || !XtIsManaged(vsb) || !clip || !XtIsRealized(clip)) return;
+    Position cy = 0, cx = 0, vy = 0, vx = 0;
+    Dimension ch = 0, vh = 0;
+    XtTranslateCoords(card_frame, 0, 0, &cx, &cy);
+    XtVaGetValues(card_frame, XmNheight, &ch, NULL);
+    XtTranslateCoords(clip, 0, 0, &vx, &vy);
+    XtVaGetValues(clip, XmNheight, &vh, NULL);
+    if (static_cast<int>(cy) < static_cast<int>(vy)) {
+        (void)scroll_scrollbar_by(vsb, static_cast<int>(cy) - static_cast<int>(vy) - 8);
+    } else if (static_cast<int>(cy) + static_cast<int>(ch) > static_cast<int>(vy) + static_cast<int>(vh)) {
+        (void)scroll_scrollbar_by(vsb, (static_cast<int>(cy) + static_cast<int>(ch)) -
+                                       (static_cast<int>(vy) + static_cast<int>(vh)) + 8);
+    }
+}
+
+void scroll_kanban_lane_into_view(TodoGuiApp* app, const LaneColumnView& lv) {
+    if (!app || !app->kanban_scroll || !lv.frame || !XtIsRealized(lv.frame)) return;
+    Widget hsb = nullptr;
+    Widget clip = nullptr;
+    XtVaGetValues(app->kanban_scroll, XmNhorizontalScrollBar, &hsb, XmNclipWindow, &clip, NULL);
+    if (!hsb || !XtIsManaged(hsb) || !clip || !XtIsRealized(clip)) return;
+    Position lx = 0, ly = 0, vx = 0, vy = 0;
+    Dimension lw = 0, vw = 0;
+    XtTranslateCoords(lv.frame, 0, 0, &lx, &ly);
+    XtVaGetValues(lv.frame, XmNwidth, &lw, NULL);
+    XtTranslateCoords(clip, 0, 0, &vx, &vy);
+    XtVaGetValues(clip, XmNwidth, &vw, NULL);
+    if (static_cast<int>(lx) < static_cast<int>(vx)) {
+        (void)scroll_scrollbar_by(hsb, static_cast<int>(lx) - static_cast<int>(vx) - 8);
+    } else if (static_cast<int>(lx) + static_cast<int>(lw) > static_cast<int>(vx) + static_cast<int>(vw)) {
+        (void)scroll_scrollbar_by(hsb, (static_cast<int>(lx) + static_cast<int>(lw)) -
+                                       (static_cast<int>(vx) + static_cast<int>(vw)) + 8);
+    }
+}
+
+bool handle_global_key_event(TodoGuiApp* app, XEvent* event) {
+    if (!app || !event || event->type != KeyPress || app->modal_depth > 0) return false;
+    Widget target_w = XtWindowToWidget(event->xany.display, event->xany.window);
+    if (!target_w) return false;
+    bool under_main_window = false;
+    for (Widget cur = target_w; cur != nullptr; cur = XtParent(cur)) {
+        if (XmIsMenuShell(cur) || XmIsDialogShell(cur)) return false;
+        if (cur == app->toplevel) {
+            under_main_window = true;
+            break;
+        }
+    }
+    if (!under_main_window) return false;
+    if (app->active_popup_menu && XtIsManaged(app->active_popup_menu)) return false;
+
     const KeySym sym = XLookupKeysym(&event->xkey, 0);
     if (sym == XK_Escape && app->drag.dragging) {
         end_drag_visuals(app);
-        app->status_override = "Drag cancelled.";
-        update_detail_and_status(app);
+        set_transient_status(app, "Drag cancelled.");
+        return true;
     }
+
+    // Do not intercept typing/navigation keys when focus is in the filter text field.
+    if (app->filter_field && XmGetFocusWidget(app->toplevel) == app->filter_field) {
+        return false;
+    }
+
+    // Let Motif menu accelerators handle Ctrl/Alt shortcuts.
+    if (event->xkey.state & (ControlMask | Mod1Mask)) {
+        return false;
+    }
+
+    if (sym == XK_Return || sym == XK_KP_Enter) {
+        if (app->selected_task_id) {
+            cmd_edit_selected_task(app);
+            return true;
+        }
+        return false;
+    }
+    if (sym == XK_Delete) {
+        if (app->selected_task_id) {
+            cmd_delete_selected_task(app);
+            return true;
+        }
+        return false;
+    }
+
+    if (app->view_mode == ViewMode::Kanban) {
+        if (app->lane_views.empty()) return false;
+        if (sym != XK_Up && sym != XK_Down && sym != XK_Left && sym != XK_Right) return false;
+        int cur_lane_idx = 0;
+        int cur_card_idx = -1;
+        for (std::size_t i = 0; i < app->lane_views.size(); ++i) {
+            if (app->selected_lane_id && app->lane_views[i].lane_id == *app->selected_lane_id) {
+                cur_lane_idx = static_cast<int>(i);
+            }
+            if (app->selected_task_id) {
+                for (std::size_t j = 0; j < app->lane_views[i].cards.size(); ++j) {
+                    if (app->lane_views[i].cards[j].task_id == *app->selected_task_id) {
+                        cur_lane_idx = static_cast<int>(i);
+                        cur_card_idx = static_cast<int>(j);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (sym == XK_Up || sym == XK_Down) {
+            const auto& lv = app->lane_views[static_cast<std::size_t>(cur_lane_idx)];
+            if (lv.cards.empty()) return true;
+            int next_card = cur_card_idx;
+            if (next_card < 0) next_card = 0;
+            else next_card += (sym == XK_Down ? 1 : -1);
+            next_card = std::clamp(next_card, 0, static_cast<int>(lv.cards.size()) - 1);
+            app->selected_lane_id = lv.lane_id;
+            app->selected_task_id = lv.cards[static_cast<std::size_t>(next_card)].task_id;
+            update_kanban_selection_visuals(app);
+            scroll_kanban_card_into_view(app, lv, lv.cards[static_cast<std::size_t>(next_card)].frame);
+            update_action_sensitivity(app);
+            update_detail_and_status(app);
+            return true;
+        } else if (sym == XK_Left || sym == XK_Right) {
+            const int next_lane = std::clamp(cur_lane_idx + (sym == XK_Right ? 1 : -1),
+                                             0, static_cast<int>(app->lane_views.size()) - 1);
+            const auto& lv = app->lane_views[static_cast<std::size_t>(next_lane)];
+            app->selected_lane_id = lv.lane_id;
+            if (!lv.cards.empty()) {
+                const int row = (cur_card_idx >= 0)
+                                    ? std::min(cur_card_idx, static_cast<int>(lv.cards.size()) - 1)
+                                    : 0;
+                app->selected_task_id = lv.cards[static_cast<std::size_t>(row)].task_id;
+                scroll_kanban_card_into_view(app, lv, lv.cards[static_cast<std::size_t>(row)].frame);
+            } else {
+                app->selected_task_id = std::nullopt;
+            }
+            scroll_kanban_lane_into_view(app, lv);
+            update_kanban_selection_visuals(app);
+            update_action_sensitivity(app);
+            update_detail_and_status(app);
+            return true;
+        }
+    } else if (app->view_mode == ViewMode::Table && app->table && !app->table_rows.empty()) {
+        if (sym == XK_Up || sym == XK_Down) {
+            const int total = static_cast<int>(app->table_rows.size());
+            const int cur_entry = ck_table_get_virtual_selected_entry(app->table);
+            int display_row = (cur_entry >= 0) ? ck_table_find_virtual_display_row(app->table, cur_entry) : -1;
+            if (display_row < 0) display_row = 0;
+            else display_row = std::clamp(display_row + (sym == XK_Down ? 1 : -1), 0, total - 1);
+
+            const int next_entry = ck_table_get_virtual_entry_at_display_row(app->table, display_row);
+            if (next_entry >= 0) {
+                ck_table_set_virtual_selected_entry(app->table, next_entry);
+                on_table_select(app, next_entry);
+                const int page = std::max(1, ck_table_get_virtual_row_page_size(app->table));
+                if (display_row < app->table_row_start) {
+                    set_table_row_window(app, display_row);
+                } else if (display_row >= app->table_row_start + page) {
+                    set_table_row_window(app, display_row - page + 1);
+                }
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 // --- UI Construction ---------------------------------------------------------
 
 Widget add_menu_btn(Widget menu, const char* name, const char* label,
+                    KeySym mnemonic,
                     const char* accel, const char* accel_text,
                     XtCallbackProc cb, XtPointer client) {
     XmString xlbl = XmStringCreateLocalized(const_cast<char*>(label));
     Widget btn = XtVaCreateManagedWidget(name, xmPushButtonGadgetClass, menu,
                                          XmNlabelString, xlbl, NULL);
     XmStringFree(xlbl);
+    if (mnemonic != 0) {
+        XtVaSetValues(btn, XmNmnemonic, mnemonic, NULL);
+    }
     if (accel && accel_text) {
         XmString xacc = XmStringCreateLocalized(const_cast<char*>(accel_text));
         XtVaSetValues(btn, XmNaccelerator, const_cast<char*>(accel),
@@ -2491,6 +3663,31 @@ Widget add_menu_btn(Widget menu, const char* name, const char* label,
         XmStringFree(xacc);
     }
     if (cb) XtAddCallback(btn, XmNactivateCallback, cb, client);
+    return btn;
+}
+
+Widget add_menu_radio_toggle(Widget menu, const char* name, const char* label,
+                             KeySym mnemonic,
+                             const char* accel, const char* accel_text,
+                             Boolean initial_set,
+                             XtCallbackProc cb, XtPointer client) {
+    XmString xlbl = XmStringCreateLocalized(const_cast<char*>(label));
+    Widget btn = XtVaCreateManagedWidget(name, xmToggleButtonGadgetClass, menu,
+                                         XmNlabelString, xlbl,
+                                         XmNindicatorType, XmONE_OF_MANY,
+                                         XmNset, initial_set,
+                                         NULL);
+    XmStringFree(xlbl);
+    if (mnemonic != 0) {
+        XtVaSetValues(btn, XmNmnemonic, mnemonic, NULL);
+    }
+    if (accel && accel_text) {
+        XmString xacc = XmStringCreateLocalized(const_cast<char*>(accel_text));
+        XtVaSetValues(btn, XmNaccelerator, const_cast<char*>(accel),
+                      XmNacceleratorText, xacc, NULL);
+        XmStringFree(xacc);
+    }
+    if (cb) XtAddCallback(btn, XmNvalueChangedCallback, cb, client);
     return btn;
 }
 
@@ -2511,13 +3708,31 @@ Widget add_tool_btn(Widget bar, const char* name, const char* label,
     return btn;
 }
 
+Widget add_filter_chip(Widget bar, const char* name, const char* label,
+                       Pixel select_px, XtCallbackProc cb, XtPointer client) {
+    XmString xms = XmStringCreateLocalized(const_cast<char*>(label));
+    Widget btn = XtVaCreateManagedWidget(name, xmToggleButtonWidgetClass, bar,
+                                         XmNlabelString, xms,
+                                         XmNindicatorOn, XmINDICATOR_NONE,
+                                         XmNfillOnSelect, True,
+                                         XmNselectColor, select_px,
+                                         XmNshadowThickness, 2,
+                                         XmNset, False,
+                                         XmNmarginWidth, 6,
+                                         XmNmarginHeight, 2,
+                                         NULL);
+    XmStringFree(xms);
+    if (cb) XtAddCallback(btn, XmNvalueChangedCallback, cb, client);
+    return btn;
+}
+
 void build_ui(TodoGuiApp* app) {
     const std::string win_title = app->demo_mode ? "CK Todo [Demo]" : "CK Todo";
     XtVaSetValues(app->toplevel,
                   XmNtitle, const_cast<char*>(win_title.c_str()),
                   XmNiconName, const_cast<char*>("CK Todo"),
-                  XmNwidth, 1080,
-                  XmNheight, 680,
+                  XmNwidth, 1200,
+                  XmNheight, 720,
                   XmNdeleteResponse, XmDO_NOTHING,
                   NULL);
 
@@ -2537,13 +3752,13 @@ void build_ui(TodoGuiApp* app) {
     Widget file_menu = XmCreatePulldownMenu(mbar, const_cast<char*>("fileMenu"), nullptr, 0);
     XmString s_file = XmStringCreateLocalized(const_cast<char*>("File"));
     XtVaCreateManagedWidget("fileCascade", xmCascadeButtonGadgetClass, mbar,
-                            XmNlabelString, s_file, XmNsubMenuId, file_menu, NULL);
+                            XmNlabelString, s_file, XmNmnemonic, 'F', XmNsubMenuId, file_menu, NULL);
     XmStringFree(s_file);
-    add_menu_btn(file_menu, "newTask", "New Task...", "Ctrl<Key>n", "Ctrl+N",
+    add_menu_btn(file_menu, "newTask", "New Task...", 'N', "Ctrl<Key>n", "Ctrl+N",
                  [](Widget, XtPointer c, XtPointer) { cmd_new_task(static_cast<TodoGuiApp*>(c)); }, app);
-    add_menu_btn(file_menu, "reload", "Reload Workspace", "Ctrl<Key>r", "Ctrl+R",
+    add_menu_btn(file_menu, "reload", "Reload Workspace", 'R', "Ctrl<Key>r", "Ctrl+R",
                  [](Widget, XtPointer c, XtPointer) { cmd_reload(static_cast<TodoGuiApp*>(c), true); }, app);
-    add_menu_btn(file_menu, "wsInfo", "Workspace Info...", nullptr, nullptr,
+    add_menu_btn(file_menu, "wsInfo", "Workspace Info...", 'I', nullptr, nullptr,
                  [](Widget, XtPointer c, XtPointer) {
                      auto* a = static_cast<TodoGuiApp*>(c);
                      const auto* ws = a->controller->workspace();
@@ -2556,102 +3771,106 @@ void build_ui(TodoGuiApp* app) {
                      show_message_dialog(a, XmDIALOG_INFORMATION, "Workspace Info", info);
                  }, app);
     XtVaCreateManagedWidget("fsep1", xmSeparatorGadgetClass, file_menu, NULL);
-    add_menu_btn(file_menu, "exit", "Exit", "Ctrl<Key>q", "Ctrl+Q", on_wm_close, app);
+    add_menu_btn(file_menu, "exit", "Exit", 'x', "Ctrl<Key>q", "Ctrl+Q", on_wm_close, app);
 
     // Board menu
     Widget board_menu = XmCreatePulldownMenu(mbar, const_cast<char*>("boardMenu"), nullptr, 0);
     XmString s_board = XmStringCreateLocalized(const_cast<char*>("Board"));
     XtVaCreateManagedWidget("boardCascade", xmCascadeButtonGadgetClass, mbar,
-                            XmNlabelString, s_board, XmNsubMenuId, board_menu, NULL);
+                            XmNlabelString, s_board, XmNmnemonic, 'B', XmNsubMenuId, board_menu, NULL);
     XmStringFree(s_board);
-    add_menu_btn(board_menu, "newBoard", "New Board...", nullptr, nullptr,
+    add_menu_btn(board_menu, "newBoard", "New Board...", 'N', nullptr, nullptr,
                  [](Widget, XtPointer c, XtPointer) { cmd_new_board(static_cast<TodoGuiApp*>(c)); }, app);
-    add_menu_btn(board_menu, "renameBoard", "Rename Board...", nullptr, nullptr,
+    add_menu_btn(board_menu, "renameBoard", "Rename Board...", 'R', nullptr, nullptr,
                  [](Widget, XtPointer c, XtPointer) { cmd_rename_board(static_cast<TodoGuiApp*>(c)); }, app);
-    add_menu_btn(board_menu, "mergeBoard", "Merge Board Into...", nullptr, nullptr,
-                 [](Widget, XtPointer c, XtPointer) { cmd_merge_board(static_cast<TodoGuiApp*>(c)); }, app);
+    app->mi_merge_board = add_menu_btn(board_menu, "mergeBoard", "Merge Board Into...", 'M', nullptr, nullptr,
+                                       [](Widget, XtPointer c, XtPointer) { cmd_merge_board(static_cast<TodoGuiApp*>(c)); }, app);
     XtVaCreateManagedWidget("bsep1", xmSeparatorGadgetClass, board_menu, NULL);
-    add_menu_btn(board_menu, "archiveBoard", "Archive Board...", nullptr, nullptr,
-                 [](Widget, XtPointer c, XtPointer) { cmd_archive_board(static_cast<TodoGuiApp*>(c)); }, app);
+    app->mi_archive_board = add_menu_btn(board_menu, "archiveBoard", "Archive Board...", 'A', nullptr, nullptr,
+                                         [](Widget, XtPointer c, XtPointer) { cmd_archive_board(static_cast<TodoGuiApp*>(c)); }, app);
 
     // Lane menu
     Widget lane_menu = XmCreatePulldownMenu(mbar, const_cast<char*>("laneMenu"), nullptr, 0);
     XmString s_lane = XmStringCreateLocalized(const_cast<char*>("Lane"));
     XtVaCreateManagedWidget("laneCascade", xmCascadeButtonGadgetClass, mbar,
-                            XmNlabelString, s_lane, XmNsubMenuId, lane_menu, NULL);
+                            XmNlabelString, s_lane, XmNmnemonic, 'L', XmNsubMenuId, lane_menu, NULL);
     XmStringFree(s_lane);
-    add_menu_btn(lane_menu, "addLane", "Add Lane...", nullptr, nullptr,
+    add_menu_btn(lane_menu, "addLane", "Add Lane...", 'A', nullptr, nullptr,
                  [](Widget, XtPointer c, XtPointer) { cmd_add_lane(static_cast<TodoGuiApp*>(c)); }, app);
-    add_menu_btn(lane_menu, "renameLane", "Rename Lane...", nullptr, nullptr,
+    add_menu_btn(lane_menu, "renameLane", "Rename Lane...", 'R', nullptr, nullptr,
                  [](Widget, XtPointer c, XtPointer) { cmd_rename_lane(static_cast<TodoGuiApp*>(c)); }, app);
-    add_menu_btn(lane_menu, "laneColor", "Set Lane Color...", nullptr, nullptr,
+    add_menu_btn(lane_menu, "laneColor", "Set Lane Color...", 'C', nullptr, nullptr,
                  [](Widget, XtPointer c, XtPointer) { cmd_set_lane_color(static_cast<TodoGuiApp*>(c)); }, app);
-    add_menu_btn(lane_menu, "laneSort", "Set Lane Sort Order...", nullptr, nullptr,
+    add_menu_btn(lane_menu, "laneSort", "Set Lane Sort Order...", 'S', nullptr, nullptr,
                  [](Widget, XtPointer c, XtPointer) { cmd_set_lane_sort(static_cast<TodoGuiApp*>(c)); }, app);
-    add_menu_btn(lane_menu, "mergeLane", "Merge Lane Into...", nullptr, nullptr,
-                 [](Widget, XtPointer c, XtPointer) { cmd_merge_lane(static_cast<TodoGuiApp*>(c)); }, app);
+    app->mi_merge_lane = add_menu_btn(lane_menu, "mergeLane", "Merge Lane Into...", 'M', nullptr, nullptr,
+                                      [](Widget, XtPointer c, XtPointer) { cmd_merge_lane(static_cast<TodoGuiApp*>(c)); }, app);
     XtVaCreateManagedWidget("lsep1", xmSeparatorGadgetClass, lane_menu, NULL);
-    add_menu_btn(lane_menu, "archiveLane", "Archive Lane...", nullptr, nullptr,
-                 [](Widget, XtPointer c, XtPointer) { cmd_archive_lane(static_cast<TodoGuiApp*>(c)); }, app);
+    app->mi_archive_lane = add_menu_btn(lane_menu, "archiveLane", "Archive Lane...", 'v', nullptr, nullptr,
+                                        [](Widget, XtPointer c, XtPointer) { cmd_archive_lane(static_cast<TodoGuiApp*>(c)); }, app);
 
     // Task menu
     Widget task_menu = XmCreatePulldownMenu(mbar, const_cast<char*>("taskMenu"), nullptr, 0);
     XmString s_task = XmStringCreateLocalized(const_cast<char*>("Task"));
     XtVaCreateManagedWidget("taskCascade", xmCascadeButtonGadgetClass, mbar,
-                            XmNlabelString, s_task, XmNsubMenuId, task_menu, NULL);
+                            XmNlabelString, s_task, XmNmnemonic, 'T', XmNsubMenuId, task_menu, NULL);
     XmStringFree(s_task);
-    app->mi_edit = add_menu_btn(task_menu, "editTask", "Edit Task...", "Ctrl<Key>e", "Ctrl+E",
+    app->mi_undo = add_menu_btn(task_menu, "undoAction", "Undo", 'U', "Ctrl<Key>z", "Ctrl+Z",
+                                [](Widget, XtPointer c, XtPointer) { cmd_undo(static_cast<TodoGuiApp*>(c)); }, app);
+    app->mi_redo = add_menu_btn(task_menu, "redoAction", "Redo", 'o', "Ctrl Shift<Key>z", "Ctrl+Shift+Z",
+                                [](Widget, XtPointer c, XtPointer) { cmd_redo(static_cast<TodoGuiApp*>(c)); }, app);
+    XtVaCreateManagedWidget("tsep0", xmSeparatorGadgetClass, task_menu, NULL);
+    app->mi_edit = add_menu_btn(task_menu, "editTask", "Edit Task...", 'E', "Ctrl<Key>e", "Ctrl+E",
                                 [](Widget, XtPointer c, XtPointer) { cmd_edit_selected_task(static_cast<TodoGuiApp*>(c)); }, app);
-    app->mi_move = add_menu_btn(task_menu, "moveTask", "Move to Lane...", "Ctrl<Key>m", "Ctrl+M",
+    app->mi_move = add_menu_btn(task_menu, "moveTask", "Move to Lane...", 'M', "Ctrl<Key>m", "Ctrl+M",
                                 [](Widget, XtPointer c, XtPointer) { cmd_move_selected_task(static_cast<TodoGuiApp*>(c)); }, app);
     XtVaCreateManagedWidget("tsep1", xmSeparatorGadgetClass, task_menu, NULL);
-    app->mi_move_left = add_menu_btn(task_menu, "moveLeft", "Move to Previous Lane", "Alt<Key>Left", "Alt+Left",
+    app->mi_move_left = add_menu_btn(task_menu, "moveLeft", "Move to Previous Lane", 'P', "Alt<Key>Left", "Alt+Left",
                                      [](Widget, XtPointer c, XtPointer) { cmd_move_task_relative_lane(static_cast<TodoGuiApp*>(c), -1); }, app);
-    app->mi_move_right = add_menu_btn(task_menu, "moveRight", "Move to Next Lane", "Alt<Key>Right", "Alt+Right",
+    app->mi_move_right = add_menu_btn(task_menu, "moveRight", "Move to Next Lane", 'N', "Alt<Key>Right", "Alt+Right",
                                       [](Widget, XtPointer c, XtPointer) { cmd_move_task_relative_lane(static_cast<TodoGuiApp*>(c), 1); }, app);
-    app->mi_move_up = add_menu_btn(task_menu, "moveUp", "Move Up in Lane", "Alt<Key>Up", "Alt+Up",
+    app->mi_move_up = add_menu_btn(task_menu, "moveUp", "Move Up in Lane", 'p', "Alt<Key>Up", "Alt+Up",
                                    [](Widget, XtPointer c, XtPointer) { cmd_move_task_vertical(static_cast<TodoGuiApp*>(c), -1); }, app);
-    app->mi_move_down = add_menu_btn(task_menu, "moveDown", "Move Down in Lane", "Alt<Key>Down", "Alt+Down",
+    app->mi_move_down = add_menu_btn(task_menu, "moveDown", "Move Down in Lane", 'w', "Alt<Key>Down", "Alt+Down",
                                      [](Widget, XtPointer c, XtPointer) { cmd_move_task_vertical(static_cast<TodoGuiApp*>(c), 1); }, app);
     XtVaCreateManagedWidget("tsep2", xmSeparatorGadgetClass, task_menu, NULL);
-    app->mi_archive = add_menu_btn(task_menu, "archiveTask", "Archive Task...", nullptr, nullptr,
+    app->mi_archive = add_menu_btn(task_menu, "archiveTask", "Archive Task...", 'A', nullptr, nullptr,
                                    [](Widget, XtPointer c, XtPointer) { cmd_archive_selected_task(static_cast<TodoGuiApp*>(c)); }, app);
-    app->mi_delete = add_menu_btn(task_menu, "deleteTask", "Delete Task...", nullptr, nullptr,
+    app->mi_delete = add_menu_btn(task_menu, "deleteTask", "Delete Task...", 'D', nullptr, nullptr,
                                   [](Widget, XtPointer c, XtPointer) { cmd_delete_selected_task(static_cast<TodoGuiApp*>(c)); }, app);
 
     // View menu
     Widget view_menu = XmCreatePulldownMenu(mbar, const_cast<char*>("viewMenu"), nullptr, 0);
     XmString s_view = XmStringCreateLocalized(const_cast<char*>("View"));
     XtVaCreateManagedWidget("viewCascade", xmCascadeButtonGadgetClass, mbar,
-                            XmNlabelString, s_view, XmNsubMenuId, view_menu, NULL);
+                            XmNlabelString, s_view, XmNmnemonic, 'V', XmNsubMenuId, view_menu, NULL);
     XmStringFree(s_view);
-    add_menu_btn(view_menu, "viewKanban", "Kanban Board", "Ctrl<Key>1", "Ctrl+1",
-                 [](Widget, XtPointer c, XtPointer) { cmd_set_view_mode(static_cast<TodoGuiApp*>(c), ViewMode::Kanban); }, app);
-    add_menu_btn(view_menu, "viewTable", "Sortable Table", "Ctrl<Key>2", "Ctrl+2",
-                 [](Widget, XtPointer c, XtPointer) { cmd_set_view_mode(static_cast<TodoGuiApp*>(c), ViewMode::Table); }, app);
+    app->mi_view_kanban = add_menu_radio_toggle(
+        view_menu, "viewKanban", "Kanban Board", 'K', "Ctrl<Key>1", "Ctrl+1", True,
+        [](Widget, XtPointer c, XtPointer) { cmd_set_view_mode(static_cast<TodoGuiApp*>(c), ViewMode::Kanban); }, app);
+    app->mi_view_table = add_menu_radio_toggle(
+        view_menu, "viewTable", "Sortable Table", 'T', "Ctrl<Key>2", "Ctrl+2", False,
+        [](Widget, XtPointer c, XtPointer) { cmd_set_view_mode(static_cast<TodoGuiApp*>(c), ViewMode::Table); }, app);
     XtVaCreateManagedWidget("vsep1", xmSeparatorGadgetClass, view_menu, NULL);
-    add_menu_btn(view_menu, "focusFilter", "Focus Filter", "Ctrl<Key>f", "Ctrl+F",
+    add_menu_btn(view_menu, "focusFilter", "Focus Filter", 'F', "Ctrl<Key>f", "Ctrl+F",
                  [](Widget, XtPointer c, XtPointer) {
                      auto* a = static_cast<TodoGuiApp*>(c);
                      if (a->filter_field) XmProcessTraversal(a->filter_field, XmTRAVERSE_CURRENT);
                  }, app);
-    add_menu_btn(view_menu, "clearFilter", "Clear Filter", nullptr, nullptr,
-                 [](Widget, XtPointer c, XtPointer) {
-                     auto* a = static_cast<TodoGuiApp*>(c);
-                     if (a->filter_field) XmTextFieldSetString(a->filter_field, const_cast<char*>(""));
-                 }, app);
+    add_menu_btn(view_menu, "clearFilter", "Clear Filter", 'C', nullptr, nullptr,
+                 [](Widget, XtPointer c, XtPointer) { cmd_clear_all_filters(static_cast<TodoGuiApp*>(c)); }, app);
 
     // Help menu
     Widget help_menu = XmCreatePulldownMenu(mbar, const_cast<char*>("helpMenu"), nullptr, 0);
     XmString s_help = XmStringCreateLocalized(const_cast<char*>("Help"));
     Widget hcas = XtVaCreateManagedWidget("helpCascade", xmCascadeButtonGadgetClass, mbar,
-                                          XmNlabelString, s_help, XmNsubMenuId, help_menu, NULL);
+                                          XmNlabelString, s_help, XmNmnemonic, 'H', XmNsubMenuId, help_menu, NULL);
     XmStringFree(s_help);
     XtVaSetValues(mbar, XmNmenuHelpWidget, hcas, NULL);
-    add_menu_btn(help_menu, "about", "About CK Todo...", nullptr, nullptr,
+    add_menu_btn(help_menu, "about", "About CK Todo...", 'A', nullptr, nullptr,
                  [](Widget, XtPointer c, XtPointer) { cmd_show_about(static_cast<TodoGuiApp*>(c)); }, app);
 
-    // --- Toolbar (matching ck-view / ck-pdf / ck-browser toolbar conventions) ---
+    // --- Toolbar ---
     app->toolbar_frame = XmCreateFrame(app->main_form, const_cast<char*>("toolbarFrame"), nullptr, 0);
     XtVaSetValues(app->toolbar_frame,
                   XmNshadowType, XmSHADOW_ETCHED_OUT,
@@ -2666,8 +3885,8 @@ void build_ui(TodoGuiApp* app) {
     XtVaSetValues(tbar,
                   XmNorientation, XmHORIZONTAL,
                   XmNpacking, XmPACK_TIGHT,
-                  XmNspacing, 4,
-                  XmNmarginWidth, 6,
+                  XmNspacing, 3,
+                  XmNmarginWidth, 5,
                   XmNmarginHeight, 3,
                   NULL);
 
@@ -2684,16 +3903,19 @@ void build_ui(TodoGuiApp* app) {
 
     XtVaCreateManagedWidget("tbSep1", xmSeparatorGadgetClass, tbar, XmNorientation, XmVERTICAL, NULL);
 
-    add_tool_btn(tbar, "tbNewTask", "New Task", "tab-new", "New Task (Ctrl+N)",
+    // Accurate icons for New, Move, Reload; crisp text buttons for Edit, Archive, Delete, Undo
+    add_tool_btn(tbar, "tbNewTask", "New", "tab-new", "New Task (Ctrl+N)",
                  [](Widget, XtPointer c, XtPointer) { cmd_new_task(static_cast<TodoGuiApp*>(c)); }, app);
-    app->tb_edit = add_tool_btn(tbar, "tbEditTask", "Edit", "document-open", "Edit Selected Task (Ctrl+E)",
+    app->tb_edit = add_tool_btn(tbar, "tbEditTask", "Edit", nullptr, "Edit Selected Task (Ctrl+E)",
                                 [](Widget, XtPointer c, XtPointer) { cmd_edit_selected_task(static_cast<TodoGuiApp*>(c)); }, app);
     app->tb_move = add_tool_btn(tbar, "tbMoveTask", "Move", "go-next", "Move Selected Task to Lane (Ctrl+M)",
                                 [](Widget, XtPointer c, XtPointer) { cmd_move_selected_task(static_cast<TodoGuiApp*>(c)); }, app);
-    app->tb_archive = add_tool_btn(tbar, "tbArchiveTask", "Archive", "document-save", "Archive Selected Task",
+    app->tb_archive = add_tool_btn(tbar, "tbArchiveTask", "Archive", nullptr, "Archive Selected Task",
                                    [](Widget, XtPointer c, XtPointer) { cmd_archive_selected_task(static_cast<TodoGuiApp*>(c)); }, app);
-    app->tb_delete = add_tool_btn(tbar, "tbDeleteTask", "Delete", "window-close", "Delete Selected Task",
+    app->tb_delete = add_tool_btn(tbar, "tbDeleteTask", "Delete", nullptr, "Delete Selected Task",
                                   [](Widget, XtPointer c, XtPointer) { cmd_delete_selected_task(static_cast<TodoGuiApp*>(c)); }, app);
+    app->tb_undo = add_tool_btn(tbar, "tbUndo", "Undo", nullptr, "Undo (Ctrl+Z)",
+                                [](Widget, XtPointer c, XtPointer) { cmd_undo(static_cast<TodoGuiApp*>(c)); }, app);
 
     XtVaCreateManagedWidget("tbSep2", xmSeparatorGadgetClass, tbar, XmNorientation, XmVERTICAL, NULL);
 
@@ -2707,7 +3929,7 @@ void build_ui(TodoGuiApp* app) {
                                                    XmNselectColor, toggle_sel_px,
                                                    XmNshadowThickness, 2,
                                                    XmNset, True,
-                                                   XmNmarginWidth, 8,
+                                                   XmNmarginWidth, 7,
                                                    XmNmarginHeight, 3,
                                                    NULL);
     XmStringFree(xkan);
@@ -2724,7 +3946,7 @@ void build_ui(TodoGuiApp* app) {
                                                   XmNselectColor, toggle_sel_px,
                                                   XmNshadowThickness, 2,
                                                   XmNset, False,
-                                                  XmNmarginWidth, 8,
+                                                  XmNmarginWidth, 7,
                                                   XmNmarginHeight, 3,
                                                   NULL);
     XmStringFree(xtbl);
@@ -2738,41 +3960,58 @@ void build_ui(TodoGuiApp* app) {
 
     XtVaCreateManagedWidget("tbSep3", xmSeparatorGadgetClass, tbar, XmNorientation, XmVERTICAL, NULL);
 
-    // Filter input
+    // Filter input + quick-filter chips + live match badge
     XmString xfilt = XmStringCreateLocalized(const_cast<char*>("Filter:"));
     XtVaCreateManagedWidget("tbFilterLbl", xmLabelGadgetClass, tbar, XmNlabelString, xfilt, NULL);
     XmStringFree(xfilt);
     app->filter_field = XtVaCreateManagedWidget("tbFilterField", xmTextFieldWidgetClass, tbar,
-                                                XmNcolumns, 16,
+                                                XmNcolumns, 12,
                                                 XmNmarginHeight, 2,
                                                 NULL);
+    XtAddEventHandler(app->filter_field, KeyPressMask, False, on_filter_field_key, app);
     XtAddCallback(app->filter_field, XmNvalueChangedCallback,
                   [](Widget w, XtPointer c, XtPointer) {
                       auto* a = static_cast<TodoGuiApp*>(c);
                       char* raw = XmTextFieldGetString(w);
-                      a->filter_query = raw ? trim_copy(raw) : "";
+                      a->filter.query = raw ? trim_copy(raw) : "";
                       if (raw) XtFree(raw);
-                      a->status_override.clear();
-                      if (a->selected_task_id && a->controller && a->controller->workspace()) {
-                          const auto* ws = a->controller->workspace();
-                          const Task* t = ws->find_task(*a->selected_task_id);
-                          const auto lid = t ? ws->lane_of(t->id) : std::nullopt;
-                          const Lane* l = lid ? ws->find_lane(*lid) : nullptr;
-                          if (!t || !l || !task_matches_filter(*t, l->title, a->filter_query)) {
-                              a->selected_task_id = std::nullopt;
-                          }
-                      }
-                      if (a->view_mode == ViewMode::Kanban) rebuild_kanban_view(a);
-                      else rebuild_table_view(a);
-                      update_action_sensitivity(a);
-                      update_detail_and_status(a);
+                      apply_filter_change(a);
                   }, app);
 
+    Pixel chip_overdue_px = alloc_named_color(app->toplevel, "#e6a6a6", toggle_sel_px);
+    Pixel chip_today_px = alloc_named_color(app->toplevel, "#e6cf99", toggle_sel_px);
+    app->chip_overdue = add_filter_chip(
+        tbar, "tbChipOverdue", "Overdue", chip_overdue_px,
+        [](Widget w, XtPointer c, XtPointer) {
+            auto* a = static_cast<TodoGuiApp*>(c);
+            a->filter.only_overdue = (XmToggleButtonGetState(w) == True);
+            apply_filter_change(a);
+        }, app);
+    app->chip_today = add_filter_chip(
+        tbar, "tbChipToday", "Today", chip_today_px,
+        [](Widget w, XtPointer c, XtPointer) {
+            auto* a = static_cast<TodoGuiApp*>(c);
+            a->filter.only_today = (XmToggleButtonGetState(w) == True);
+            apply_filter_change(a);
+        }, app);
+    app->chip_high = add_filter_chip(
+        tbar, "tbChipHigh", "High", chip_overdue_px,
+        [](Widget w, XtPointer c, XtPointer) {
+            auto* a = static_cast<TodoGuiApp*>(c);
+            a->filter.only_high = (XmToggleButtonGetState(w) == True);
+            apply_filter_change(a);
+        }, app);
+
+    XmString xempty_badge = XmStringCreateLocalized(const_cast<char*>(""));
+    app->filter_count_label = XtVaCreateManagedWidget(
+        "tbFilterCount", xmLabelGadgetClass, tbar,
+        XmNlabelString, xempty_badge,
+        XmNforeground, alloc_named_color(app->toplevel, "#3568c8", get_widget_fg(tbar)),
+        NULL);
+    XmStringFree(xempty_badge);
+
     add_tool_btn(tbar, "tbClearFilter", "Clear", nullptr, "Clear Filter",
-                 [](Widget, XtPointer c, XtPointer) {
-                     auto* a = static_cast<TodoGuiApp*>(c);
-                     if (a->filter_field) XmTextFieldSetString(a->filter_field, const_cast<char*>(""));
-                 }, app);
+                 [](Widget, XtPointer c, XtPointer) { cmd_clear_all_filters(static_cast<TodoGuiApp*>(c)); }, app);
 
     XtManageChild(tbar);
 
@@ -2831,7 +4070,7 @@ void build_ui(TodoGuiApp* app) {
                   NULL);
     XtManageChild(app->content_form);
 
-    // Kanban scrolled area
+    // Kanban scrolled area (outer horizontal scroll across lane columns)
     app->kanban_scroll = XtVaCreateManagedWidget("kanbanScroll", xmScrolledWindowWidgetClass, app->content_form,
                                                  XmNscrollingPolicy, XmAUTOMATIC,
                                                  XmNscrollBarDisplayPolicy, XmAS_NEEDED,
@@ -2840,6 +4079,14 @@ void build_ui(TodoGuiApp* app) {
                                                  XmNleftAttachment, XmATTACH_FORM,
                                                  XmNrightAttachment, XmATTACH_FORM,
                                                  NULL);
+    // Outer kanban_scroll handles horizontal scrolling across lanes; each lane
+    // manages its own vertical scrolling independently.
+    Widget kanban_vsb = nullptr;
+    XtVaGetValues(app->kanban_scroll, XmNverticalScrollBar, &kanban_vsb, NULL);
+    if (kanban_vsb) {
+        XtUnmanageChild(kanban_vsb);
+    }
+    XtAddEventHandler(app->kanban_scroll, StructureNotifyMask, False, on_kanban_scroll_resize, app);
     app->kanban_row = XtVaCreateManagedWidget("kanbanRow", xmRowColumnWidgetClass, app->kanban_scroll,
                                               XmNorientation, XmHORIZONTAL,
                                               XmNpacking, XmPACK_TIGHT,
@@ -2895,14 +4142,16 @@ void build_ui(TodoGuiApp* app) {
         ck_table_set_virtual_callbacks(app->table, table_cell_text, table_cell_number, table_sort_compare, app);
         ck_table_set_virtual_viewport_changed_callback(app->table, on_table_viewport_changed, app);
         ck_table_set_virtual_selection_callback(app->table, on_table_select, app);
+        ck_table_set_virtual_activate_callback(app->table, on_table_activate, app);
+        ck_table_set_virtual_context_callback(app->table, on_table_context_menu, app);
+        ck_table_set_virtual_cell_color_callback(app->table, table_cell_color, app);
     }
 
-    // WM protocols & key handlers
+    // WM protocols
     Atom wm_del = XmInternAtom(XtDisplay(app->toplevel), const_cast<char*>("WM_DELETE_WINDOW"), False);
     XmAddWMProtocolCallback(app->toplevel, wm_del, on_wm_close, app);
     Atom wm_save = XmInternAtom(XtDisplay(app->toplevel), const_cast<char*>("WM_SAVE_YOURSELF"), False);
     XmAddWMProtocolCallback(app->toplevel, wm_save, on_save_session, app);
-    XtAddEventHandler(app->toplevel, KeyPressMask, False, on_toplevel_key, app);
 }
 
 bool prompt_initial_workspace(TodoGuiApp* app) {
@@ -3083,9 +4332,19 @@ int main(int argc, char** argv) {
     update_detail_and_status(&app);
 
     app.poll_timer = XtAppAddTimeOut(app.app_ctx, kPollIntervalMs, on_poll_timer, &app);
-    XtAppMainLoop(app.app_ctx);
+    while (!XtAppGetExitFlag(app.app_ctx) && !app.shutting_down) {
+        XEvent ev;
+        XtAppNextEvent(app.app_ctx, &ev);
+        if (!handle_global_key_event(&app, &ev)) {
+            XtDispatchEvent(&ev);
+        }
+    }
 
     if (app.poll_timer) XtRemoveTimeOut(app.poll_timer);
+    if (app.status_timer) XtRemoveTimeOut(app.status_timer);
+    if (app.scroll_restore_timer) XtRemoveTimeOut(app.scroll_restore_timer);
+    if (app.drag.autoscroll_timer) XtRemoveTimeOut(app.drag.autoscroll_timer);
+    destroy_active_popup_menu(&app);
     if (app.drag.drag_cursor != 0) XFreeCursor(XtDisplay(app.toplevel), app.drag.drag_cursor);
     if (app.table) ck_table_destroy(app.table);
     session_data_free(app.session_data);

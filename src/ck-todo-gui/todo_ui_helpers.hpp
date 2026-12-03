@@ -45,7 +45,26 @@ struct TableRowItem {
     std::optional<TodoColor> color;
     std::string color_text;
     std::string modified_at;
+    std::string modified_display;
     std::string modified_by;
+};
+
+struct TaskFilterOptions {
+    std::string query;
+    bool only_overdue = false;
+    bool only_today = false;
+    bool only_high = false;
+
+    bool active() const noexcept {
+        return !query.empty() || only_overdue || only_today || only_high;
+    }
+};
+
+struct TaskUrgencyCounts {
+    std::size_t visible = 0;
+    std::size_t total = 0;
+    std::size_t overdue = 0;
+    std::size_t today = 0;
 };
 
 struct ColorSpec {
@@ -60,9 +79,14 @@ const std::vector<ColorSpec>& all_color_specs();
 const ColorSpec* find_color_spec(TodoColor color);
 const char* priority_label(Priority p) noexcept;
 const char* priority_badge(Priority p) noexcept;
+const char* priority_card_prefix(Priority p) noexcept;
 const char* sort_mode_label(SortMode s) noexcept;
 std::string format_due(const std::optional<IsoDate>& date,
                        const std::optional<IsoTime>& time);
+std::string format_modified_display(std::string_view iso_utc);
+std::string wrap_card_title(std::string_view title,
+                            std::size_t line_chars = 32,
+                            std::size_t max_lines = 2);
 DueStatus classify_due(const std::optional<IsoDate>& date,
                        const std::optional<IsoDate>& today);
 
@@ -70,9 +94,29 @@ bool task_matches_filter(const Task& task,
                          std::string_view lane_title,
                          std::string_view filter_query);
 
+bool task_matches_filter(const Task& task,
+                         std::string_view lane_title,
+                         const TaskFilterOptions& options,
+                         const std::optional<IsoDate>& today);
+
+TaskUrgencyCounts summarize_lane_tasks(const TodoWorkspace& workspace,
+                                       LaneId lane_id,
+                                       const TaskFilterOptions& options,
+                                       const std::optional<IsoDate>& today);
+
+TaskUrgencyCounts summarize_board_tasks(const TodoWorkspace& workspace,
+                                        BoardId board_id,
+                                        const TaskFilterOptions& options,
+                                        const std::optional<IsoDate>& today);
+
 std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
                                                  BoardId board_id,
                                                  std::string_view filter_query,
+                                                 const std::optional<IsoDate>& today);
+
+std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
+                                                 BoardId board_id,
+                                                 const TaskFilterOptions& options,
                                                  const std::optional<IsoDate>& today);
 
 int compare_table_rows(const TableRowItem& a,

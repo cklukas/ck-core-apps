@@ -83,6 +83,65 @@ static void flush(XtAppContext app)
     for (int i = 0; i < 50 && XtAppPending(app); ++i) XtAppProcessEvent(app, XtIMAll);
 }
 
+typedef struct {
+    int activate_count;
+    int last_activated;
+    int context_count;
+    int last_context_entry;
+    int viewport_count;
+    Pixel accent_pixel;
+} InteractionState;
+
+static void on_test_activate(void *ctx, int entry_index)
+{
+    InteractionState *st = (InteractionState *)ctx;
+    st->activate_count++;
+    st->last_activated = entry_index;
+}
+
+static void on_test_context(void *ctx, int entry_index, XButtonEvent *ev)
+{
+    InteractionState *st = (InteractionState *)ctx;
+    assert(ev != NULL);
+    st->context_count++;
+    st->last_context_entry = entry_index;
+}
+
+static void on_test_viewport(void *ctx)
+{
+    InteractionState *st = (InteractionState *)ctx;
+    st->viewport_count++;
+}
+
+static Boolean on_test_cell_color(void *ctx, const void *entries, int row, int col, Pixel *out_fg)
+{
+    (void)entries;
+    InteractionState *st = (InteractionState *)ctx;
+    if (row == 1 && col == 0) {
+        *out_fg = st->accent_pixel;
+        return True;
+    }
+    return False;
+}
+
+static void dispatch_button_press(Widget w, unsigned int button, Time ts)
+{
+    XEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = ButtonPress;
+    ev.xbutton.display = XtDisplay(w);
+    ev.xbutton.window = XtWindow(w);
+    ev.xbutton.root = RootWindowOfScreen(XtScreen(w));
+    ev.xbutton.time = ts;
+    ev.xbutton.button = button;
+    ev.xbutton.x = 5;
+    ev.xbutton.y = 5;
+    ev.xbutton.x_root = 50;
+    ev.xbutton.y_root = 50;
+    ev.xbutton.same_screen = True;
+    XtDispatchEvent(&ev);
+}
+
 int main(int argc, char **argv)
 {
     if (!getenv("DISPLAY") || !*getenv("DISPLAY")) {
@@ -237,6 +296,94 @@ int main(int argc, char **argv)
     XtVaGetValues(c1, XmNwidth, &gw1, NULL);
     assert(gw0 > 0 && gw1 > gw0 * 2);
     gridlayout_destroy(gl);
+
+    /* Verify virtual CkTable double-click activation, Button3 context callback,
+     * Button4/Button5 wheel scrolling, and per-cell foreground color callback. */
+    static int many_entries[40];
+    InteractionState ist;
+    memset(&ist, 0, sizeof(ist));
+    ist.last_activated = -1;
+    ist.last_context_entry = -1;
+    {
+        XColor exact, screen;
+        Colormap cm = DefaultColormapOfScreen(XtScreen(top));
+        if (XAllocNamedColor(XtDisplay(top), cm, "#c82828", &screen, &exact)) {
+            ist.accent_pixel = screen.pixel;
+        } else {
+            ist.accent_pixel = BlackPixelOfScreen(XtScreen(top));
+        }
+    }
+
+    CkTable *it = ck_table_create_virtual(form, "interactTable", cols, 2);
+    assert(it);
+    Widget itw = ck_table_get_widget(it);
+    XtVaSetValues(itw, XmNtopAttachment, XmATTACH_FORM, XmNbottomAttachment, XmATTACH_FORM,
+                  XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, NULL);
+    XtManageChild(itw);
+    ck_table_set_virtual_callbacks(it, cell_text, NULL, NULL, NULL);
+    ck_table_set_virtual_viewport_changed_callback(it, on_test_viewport, &ist);
+    ck_table_set_virtual_activate_callback(it, on_test_activate, &ist);
+    ck_table_set_virtual_context_callback(it, on_test_context, &ist);
+    ck_table_set_virtual_cell_color_callback(it, on_test_cell_color, &ist);
+    ck_table_set_virtual_data(it, many_entries, 40);
+    flush(app);
+    ck_table_set_virtual_data(it, many_entries, 40);
+    flush(app);
+
+    /* Per-cell foreground color applied to row 1 col 0, default on row 0 col 0 */
+    Widget r0w = find_row_of(itw, "r0c0");
+    Widget r1w = find_row_of(itw, "r1c0");
+    assert(r0w && r1w);
+    WidgetList r0kids = NULL, r1kids = NULL;
+    XtVaGetValues(r0w, XmNchildren, &r0kids, NULL);
+    XtVaGetValues(r1w, XmNchildren, &r1kids, NULL);
+    Pixel fg0 = 0, fg1 = 0;
+    XtVaGetValues(r0kids[0], XmNforeground, &fg0, NULL);
+    XtVaGetValues(r1kids[0], XmNforeground, &fg1, NULL);
+    assert(fg1 == ist.accent_pixel);
+    if (fg0 != ist.accent_pixel) {
+        assert(fg0 != fg1);
+    }
+
+    /* Double-click activation: single click does not activate; 2nd click within 400ms does */
+    dispatch_button_press(r1w, Button1, 1000);
+    assert(ist.activate_count == 0);
+    assert(ck_table_get_virtual_selected_entry(it) == 1);
+    dispatch_button_press(r1w, Button1, 1200);
+    assert(ist.activate_count == 1);
+    assert(ist.last_activated == 1);
+    /* Click > 400ms later does not fire activate again */
+    dispatch_button_press(r1w, Button1, 2000);
+    assert(ist.activate_count == 1);
+
+    /* Button3 right-click selects row, invokes context callback, and clears pending double-click */
+    dispatch_button_press(r1w, Button1, 2500);
+    dispatch_button_press(r0w, Button3, 2600);
+    assert(ck_table_get_virtual_selected_entry(it) == 0);
+    assert(ist.context_count == 1);
+    assert(ist.last_context_entry == 0);
+    dispatch_button_press(r1w, Button1, 2700);
+    assert(ist.activate_count == 1);
+
+    /* Reloading virtual data clears pending double-click state */
+    ck_table_set_virtual_data(it, many_entries, 40);
+    flush(app);
+    dispatch_button_press(r1w, Button1, 2800);
+    assert(ist.activate_count == 1);
+
+    /* Button5 wheel down scrolls by 3 rows and notifies viewport callback */
+    int vp_before = ist.viewport_count;
+    assert(ck_table_get_virtual_row_window(it) == 0);
+    dispatch_button_press(r0w, Button5, 3000);
+    assert(ck_table_get_virtual_row_window(it) == 3);
+    assert(ist.viewport_count == vp_before + 1);
+
+    /* Button4 wheel up scrolls back to 0 and notifies viewport callback */
+    dispatch_button_press(r0w, Button4, 3100);
+    assert(ck_table_get_virtual_row_window(it) == 0);
+    assert(ist.viewport_count == vp_before + 2);
+
+    ck_table_destroy(it);
 
     printf("ck_table_selection_test: all checks passed!\n");
     return 0;

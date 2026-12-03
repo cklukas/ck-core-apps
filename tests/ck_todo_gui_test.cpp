@@ -364,7 +364,129 @@ void test_ui_helpers_sorting_filtering_and_dnd() {
     assert(!compute_manual_drop_before({}, TaskId{1}, 50).has_value());
     assert(!compute_manual_drop_before({{TaskId{1}, 100, 40}}, TaskId{1}, 50).has_value());
 
-    std::cout << "  [ok] UI helpers (filtering, table sorting, DnD hit-testing)\n";
+    // Timestamp display formatting (raw modified_at kept for sorting)
+    assert(format_modified_display("2026-12-03T21:05:00Z") == "2026-12-03 21:05");
+    assert(format_modified_display("2026-01-09 08:30:12") == "2026-01-09 08:30");
+    assert(format_modified_display("invalid") == "invalid");
+    assert(format_modified_display("").empty());
+    assert(r_over->modified_display == "2026-08-25 12:00");
+
+    // Clean priority card prefixes (no [N] noise on Normal)
+    assert(std::string(priority_card_prefix(Priority::High)) == "[HIGH]");
+    assert(std::string(priority_card_prefix(Priority::Normal)).empty());
+    assert(std::string(priority_card_prefix(Priority::Low)) == "[Low]");
+    assert(std::string(priority_card_prefix(Priority::Idle)) == "[Idle]");
+
+    // 2-line card title wrapping & ellipsis
+    assert(wrap_card_title("Short title", 30, 2) == "Short title");
+    assert(wrap_card_title("  Line1\nLine2  ", 30, 2) == "Line1 Line2");
+    {
+        const std::string wrapped = wrap_card_title(
+            "Implement per-lane vertical scrolling and drag auto-scroll", 28, 2);
+        const std::size_t nl = wrapped.find('\n');
+        assert(nl != std::string::npos);
+        assert(wrapped.find('\n', nl + 1) == std::string::npos);
+        assert(wrapped.size() >= 3 && wrapped.substr(wrapped.size() - 3) == "...");
+    }
+    assert(wrap_card_title("", 30, 2).empty());
+
+    // Quick-filter options & urgency summaries
+    TaskDraft today_d;
+    today_d.title = "Due Today Beta";
+    today_d.priority = Priority::Normal;
+    today_d.due_date = IsoDate{"2026-08-25"};
+    const auto t_today = ws.add_task(lid, today_d, stamp);
+    assert(t_today);
+
+    {
+        TaskFilterOptions f_over;
+        f_over.only_overdue = true;
+        const auto rows = build_board_table_rows(ws, bid, f_over, today);
+        assert(rows.size() == 1 && rows[0].task_id == *t_over.value);
+
+        TaskFilterOptions f_today;
+        f_today.only_today = true;
+        const auto rows_t = build_board_table_rows(ws, bid, f_today, today);
+        assert(rows_t.size() == 1 && rows_t[0].task_id == *t_today.value);
+
+        // Union of Overdue + Today chips
+        TaskFilterOptions f_both;
+        f_both.only_overdue = true;
+        f_both.only_today = true;
+        const auto rows_b = build_board_table_rows(ws, bid, f_both, today);
+        assert(rows_b.size() == 2);
+
+        // Intersection with High priority
+        f_both.only_high = true;
+        const auto rows_bh = build_board_table_rows(ws, bid, f_both, today);
+        assert(rows_bh.size() == 1 && rows_bh[0].task_id == *t_over.value);
+
+        // Urgency summaries (unfiltered and filtered)
+        const TaskUrgencyCounts lane_all = summarize_lane_tasks(ws, lid, TaskFilterOptions{}, today);
+        assert(lane_all.visible == lane_all.total);
+        assert(lane_all.overdue == 1);
+        assert(lane_all.today == 1);
+
+        const TaskUrgencyCounts board_filt = summarize_board_tasks(ws, bid, f_over, today);
+        assert(board_filt.visible == 1);
+        assert(board_filt.total >= 3);
+        assert(board_filt.overdue == 1);
+        assert(board_filt.today == 0);
+    }
+
+    std::cout << "  [ok] UI helpers (filtering, wrapping, formatting, urgency, table sorting, DnD)\n";
+}
+
+void test_restore_workspace_undo_redo_and_conflict() {
+    const fs::path root = make_temp_test_dir();
+    const fs::path data_dir = root / "undo-ws";
+
+    FixedCalendarClock clock(CalendarReading{
+        IsoTimestamp{"2026-12-03T12:00:00Z"},
+        IsoDate{"2026-12-03"},
+        IsoTime{"12:00"},
+    });
+
+    PosixTodoRepository repo1(data_dir.string());
+    TodoController ctrl1(repo1, clock, "gui");
+    assert(ctrl1.open());
+    assert(ctrl1.create(InitialWorkspace::Guided));
+
+    const TodoWorkspace snap0 = *ctrl1.workspace();
+    const LaneId lane1 = snap0.snapshot().boards.front().lanes.front().id;
+
+    TaskDraft d;
+    d.title = "Undoable Task";
+    const auto added = ctrl1.add_task(lane1, d);
+    assert(added);
+    const TodoWorkspace snap1 = *ctrl1.workspace();
+    assert(ctrl1.workspace()->find_task(*added.value) != nullptr);
+
+    // Undo via restore_workspace
+    const auto undone = ctrl1.restore_workspace(snap0);
+    assert(undone && undone.value->changed);
+    assert(ctrl1.workspace()->find_task(*added.value) == nullptr);
+
+    // Redo via restore_workspace
+    const auto redone = ctrl1.restore_workspace(snap1);
+    assert(redone && redone.value->changed);
+    assert(ctrl1.workspace()->find_task(*added.value) != nullptr);
+
+    // External concurrent edit causes restore_workspace to fail with Conflict
+    PosixTodoRepository repo2(data_dir.string());
+    TodoController ctrl2(repo2, clock, "tui");
+    assert(ctrl2.open());
+    TaskDraft d_ext;
+    d_ext.title = "External TUI Edit";
+    assert(ctrl2.add_task(lane1, d_ext));
+
+    const auto stale_undo = ctrl1.restore_workspace(snap0);
+    assert(!stale_undo);
+    assert(stale_undo.error.code == ControllerErrorCode::Conflict);
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    std::cout << "  [ok] TodoController::restore_workspace (Undo/Redo + optimistic conflict)\n";
 }
 
 }  // namespace
@@ -375,6 +497,7 @@ int main() {
     test_posix_coexistence_backups_and_archives();
     test_cli_arguments();
     test_ui_helpers_sorting_filtering_and_dnd();
+    test_restore_workspace_undo_redo_and_conflict();
     std::cout << "ck_todo_gui_test: all checks passed!\n";
     return 0;
 }

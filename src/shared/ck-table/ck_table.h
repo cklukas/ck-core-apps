@@ -38,6 +38,13 @@ typedef int (*CkTableSortCompareFn)(void *context,
 
 typedef void (*CkTableViewportChangedFn)(void *context);
 typedef void (*CkTableVirtualSelectFn)(void *context, int entry_index);
+typedef void (*CkTableVirtualActivateFn)(void *context, int entry_index);
+typedef void (*CkTableVirtualContextFn)(void *context, int entry_index, XButtonEvent *event);
+typedef Boolean (*CkTableCellColorFn)(void *context,
+                                      const void *entries,
+                                      int row,
+                                      int column,
+                                      Pixel *out_fg);
 
 CkTable *ck_table_create_standard(Widget parent, const char *name,
                                  const TableColumnDef *columns,
@@ -82,7 +89,10 @@ void ck_table_set_virtual_callbacks(CkTable *table,
                                     void *context);
 void ck_table_set_virtual_data(CkTable *table, const void *entries, int count);
 void ck_table_set_virtual_row_window(CkTable *table, int start);
+int ck_table_get_virtual_row_window(const CkTable *table);
 int ck_table_get_virtual_row_page_size(const CkTable *table);
+int ck_table_get_sort_column(const CkTable *table);
+TableSortDirection ck_table_get_sort_direction(const CkTable *table);
 void ck_table_set_virtual_row_spacing(CkTable *table, int pixels);
 void ck_table_set_virtual_viewport_changed_callback(CkTable *table,
                                                     CkTableViewportChangedFn callback,
@@ -90,8 +100,19 @@ void ck_table_set_virtual_viewport_changed_callback(CkTable *table,
 void ck_table_set_virtual_selection_callback(CkTable *table,
                                              CkTableVirtualSelectFn callback,
                                              void *context);
+void ck_table_set_virtual_activate_callback(CkTable *table,
+                                            CkTableVirtualActivateFn callback,
+                                            void *context);
+void ck_table_set_virtual_context_callback(CkTable *table,
+                                           CkTableVirtualContextFn callback,
+                                           void *context);
+void ck_table_set_virtual_cell_color_callback(CkTable *table,
+                                              CkTableCellColorFn callback,
+                                              void *context);
 void ck_table_set_virtual_selected_entry(CkTable *table, int entry_index);
 int ck_table_get_virtual_selected_entry(const CkTable *table);
+int ck_table_get_virtual_entry_at_display_row(const CkTable *table, int display_row);
+int ck_table_find_virtual_display_row(const CkTable *table, int entry_index);
 
 #ifdef __cplusplus
 }

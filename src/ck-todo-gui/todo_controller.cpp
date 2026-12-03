@@ -238,6 +238,15 @@ ControllerResult<Mutation> TodoController::archive_board(BoardId board_id) {
                             *reading.value);
 }
 
+ControllerResult<Mutation> TodoController::restore_workspace(TodoWorkspace target) {
+    const auto reading = mutation_reading();
+    if (!reading) return ControllerResult<Mutation>::failure(reading.error);
+    auto validated = TodoWorkspace::from_snapshot(target.snapshot());
+    if (!validated) return ControllerResult<Mutation>::failure(model_error(std::move(validated.error)));
+    const bool changed = (validated.value->snapshot() != workspace_->snapshot());
+    return complete(std::move(*validated.value), ModelResult<Mutation>::success(Mutation{changed}), *reading.value);
+}
+
 ControllerResult<CalendarReading> TodoController::read_calendar() const {
     if (!valid_identity(identity_)) {
         return ControllerResult<CalendarReading>::failure(

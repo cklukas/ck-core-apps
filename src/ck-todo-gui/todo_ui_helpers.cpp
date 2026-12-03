@@ -83,6 +83,16 @@ const char* priority_badge(Priority p) noexcept {
     return "[N]";
 }
 
+const char* priority_card_prefix(Priority p) noexcept {
+    switch (p) {
+        case Priority::High: return "[HIGH]";
+        case Priority::Normal: return "";
+        case Priority::Low: return "[Low]";
+        case Priority::Idle: return "[Idle]";
+    }
+    return "";
+}
+
 const char* sort_mode_label(SortMode s) noexcept {
     switch (s) {
         case SortMode::Manual: return "Manual";
@@ -100,6 +110,123 @@ std::string format_due(const std::optional<IsoDate>& date,
     if (!date) return {};
     if (time) return date->value + " " + time->value;
     return date->value;
+}
+
+std::string format_modified_display(std::string_view iso_utc) {
+    // Convert "YYYY-MM-DDTHH:MM:SSZ" -> "YYYY-MM-DD HH:MM" deterministically.
+    if (iso_utc.size() >= 16 &&
+        iso_utc[4] == '-' && iso_utc[7] == '-' &&
+        (iso_utc[10] == 'T' || iso_utc[10] == ' ') &&
+        iso_utc[13] == ':') {
+        std::string out(iso_utc.substr(0, 16));
+        out[10] = ' ';
+        return out;
+    }
+    return std::string(iso_utc);
+}
+
+namespace {
+
+std::size_t utf8_char_bytes(std::string_view s, std::size_t pos) {
+    if (pos >= s.size()) return 0;
+    const unsigned char c = static_cast<unsigned char>(s[pos]);
+    std::size_t len = 1;
+    if ((c & 0xE0U) == 0xC0U) len = 2;
+    else if ((c & 0xF0U) == 0xE0U) len = 3;
+    else if ((c & 0xF8U) == 0xF0U) len = 4;
+    if (pos + len > s.size()) return s.size() - pos;
+    return len;
+}
+
+}  // namespace
+
+std::string wrap_card_title(std::string_view title,
+                            std::size_t line_chars,
+                            std::size_t max_lines) {
+    if (line_chars == 0 || max_lines == 0) return {};
+    // Normalize whitespace/newlines to single spaces.
+    std::string norm;
+    norm.reserve(title.size());
+    bool prev_space = true;
+    for (const char c : title) {
+        if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
+            if (!prev_space) {
+                norm.push_back(' ');
+                prev_space = true;
+            }
+        } else {
+            norm.push_back(c);
+            prev_space = false;
+        }
+    }
+    while (!norm.empty() && norm.back() == ' ') norm.pop_back();
+    if (norm.empty()) return {};
+
+    std::vector<std::string> lines;
+    lines.reserve(max_lines);
+    std::size_t pos = 0;
+
+    while (pos < norm.size() && lines.size() < max_lines) {
+        while (pos < norm.size() && norm[pos] == ' ') ++pos;
+        if (pos >= norm.size()) break;
+
+        const bool is_last_line = (lines.size() + 1 == max_lines);
+        // Walk up to line_chars UTF-8 scalars.
+        std::size_t cur = pos;
+        std::size_t count = 0;
+        std::size_t last_space_byte = std::string::npos;
+        std::size_t last_space_count = 0;
+        std::size_t ellipsis_cut = pos;
+
+        while (cur < norm.size() && count < line_chars) {
+            if (norm[cur] == ' ') {
+                last_space_byte = cur;
+                last_space_count = count;
+            }
+            const std::size_t step = utf8_char_bytes(norm, cur);
+            cur += step;
+            ++count;
+            if (line_chars > 3 && count <= line_chars - 3) {
+                ellipsis_cut = cur;
+            }
+        }
+
+        if (cur >= norm.size()) {
+            // Everything fits on this line.
+            lines.push_back(norm.substr(pos));
+            pos = norm.size();
+            break;
+        }
+
+        if (is_last_line) {
+            std::size_t cut = (line_chars > 3) ? ellipsis_cut : cur;
+            while (cut > pos && norm[cut - 1] == ' ') --cut;
+            std::string line = norm.substr(pos, cut - pos);
+            line += "...";
+            lines.push_back(std::move(line));
+            pos = norm.size();
+            break;
+        }
+
+        // Not the last line: break at a word boundary if available past 1/3 of line_chars.
+        std::size_t break_pos = cur;
+        if (norm[cur] == ' ') {
+            break_pos = cur;
+        } else if (last_space_byte != std::string::npos && last_space_count >= line_chars / 3) {
+            break_pos = last_space_byte;
+        }
+        std::string line = norm.substr(pos, break_pos - pos);
+        while (!line.empty() && line.back() == ' ') line.pop_back();
+        lines.push_back(std::move(line));
+        pos = break_pos;
+    }
+
+    std::string out;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (i > 0) out.push_back('\n');
+        out += lines[i];
+    }
+    return out;
 }
 
 DueStatus classify_due(const std::optional<IsoDate>& date,
@@ -131,9 +258,71 @@ bool task_matches_filter(const Task& task,
     return false;
 }
 
+bool task_matches_filter(const Task& task,
+                         std::string_view lane_title,
+                         const TaskFilterOptions& options,
+                         const std::optional<IsoDate>& today) {
+    if (options.only_high && task.priority != Priority::High) {
+        return false;
+    }
+    if (options.only_overdue || options.only_today) {
+        const DueStatus ds = classify_due(task.due_date, today);
+        const bool match_due = (options.only_overdue && ds == DueStatus::Overdue) ||
+                               (options.only_today && ds == DueStatus::Today);
+        if (!match_due) return false;
+    }
+    return task_matches_filter(task, lane_title, options.query);
+}
+
+TaskUrgencyCounts summarize_lane_tasks(const TodoWorkspace& workspace,
+                                       LaneId lane_id,
+                                       const TaskFilterOptions& options,
+                                       const std::optional<IsoDate>& today) {
+    TaskUrgencyCounts counts;
+    const Lane* lane = workspace.find_lane(lane_id);
+    if (!lane) return counts;
+    for (const TaskId tid : lane->task_ids) {
+        const Task* task = workspace.find_task(tid);
+        if (!task) continue;
+        ++counts.total;
+        if (!task_matches_filter(*task, lane->title, options, today)) continue;
+        ++counts.visible;
+        const DueStatus ds = classify_due(task->due_date, today);
+        if (ds == DueStatus::Overdue) ++counts.overdue;
+        else if (ds == DueStatus::Today) ++counts.today;
+    }
+    return counts;
+}
+
+TaskUrgencyCounts summarize_board_tasks(const TodoWorkspace& workspace,
+                                        BoardId board_id,
+                                        const TaskFilterOptions& options,
+                                        const std::optional<IsoDate>& today) {
+    TaskUrgencyCounts counts;
+    const Board* board = workspace.find_board(board_id);
+    if (!board) return counts;
+    for (const Lane& lane : board->lanes) {
+        const TaskUrgencyCounts lc = summarize_lane_tasks(workspace, lane.id, options, today);
+        counts.visible += lc.visible;
+        counts.total += lc.total;
+        counts.overdue += lc.overdue;
+        counts.today += lc.today;
+    }
+    return counts;
+}
+
 std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
                                                  BoardId board_id,
                                                  std::string_view filter_query,
+                                                 const std::optional<IsoDate>& today) {
+    TaskFilterOptions opts;
+    opts.query = std::string(filter_query);
+    return build_board_table_rows(workspace, board_id, opts, today);
+}
+
+std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
+                                                 BoardId board_id,
+                                                 const TaskFilterOptions& options,
                                                  const std::optional<IsoDate>& today) {
     std::vector<TableRowItem> rows;
     const Board* board = workspace.find_board(board_id);
@@ -145,7 +334,7 @@ std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
         for (const TaskId tid : ids) {
             const Task* task = workspace.find_task(tid);
             if (!task) continue;
-            if (!task_matches_filter(*task, lane.title, filter_query)) continue;
+            if (!task_matches_filter(*task, lane.title, options, today)) continue;
             TableRowItem item;
             item.task_id = task->id;
             item.lane_id = lane.id;
@@ -167,6 +356,7 @@ std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
                 }
             }
             item.modified_at = task->modified_at.value;
+            item.modified_display = format_modified_display(task->modified_at.value);
             item.modified_by = task->modified_by;
             rows.push_back(std::move(item));
         }

@@ -40,6 +40,8 @@ typedef struct {
     Widget row_form;
     Widget *cells;
     char **cell_text;
+    Pixel *cell_fg;
+    Pixel default_fg;
     int row_id;
     int entry_index;
     Boolean selected;
@@ -82,6 +84,18 @@ struct CkTable {
 
     CkTableVirtualSelectFn select_callback;
     void *select_context;
+
+    CkTableVirtualActivateFn activate_callback;
+    void *activate_context;
+
+    CkTableVirtualContextFn context_callback;
+    void *context_context;
+
+    CkTableCellColorFn cell_color_fn;
+    void *cell_color_context;
+
+    int last_click_entry;
+    Time last_click_time;
 
     char *table_name;
     int standard_selected_row;
@@ -321,15 +335,46 @@ static void ck_table_virtual_apply_row_selection(CkTableVirtualRow *row, Boolean
     }
 }
 
+static void ck_table_virtual_handle_wheel(CkTable *table, unsigned int button)
+{
+    if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return;
+    int delta = (button == Button4) ? -3 : (button == Button5 ? 3 : 0);
+    if (delta == 0) return;
+    int prev = table->row_start;
+    ck_table_set_virtual_row_window(table, prev + delta);
+    if (table->row_start != prev && table->viewport_callback) {
+        table->viewport_callback(table->viewport_context);
+    }
+}
+
+static void ck_table_virtual_on_wheel_press(Widget widget,
+                                            XtPointer client,
+                                            XEvent *event,
+                                            Boolean *continue_to_dispatch)
+{
+    (void)widget;
+    (void)continue_to_dispatch;
+    if (!event || event->type != ButtonPress) return;
+    if (event->xbutton.button == Button4 || event->xbutton.button == Button5) {
+        ck_table_virtual_handle_wheel((CkTable *)client, event->xbutton.button);
+    }
+}
+
 static void ck_table_virtual_on_row_press(Widget widget,
                                           XtPointer client,
                                           XEvent *event,
                                           Boolean *continue_to_dispatch)
 {
     (void)continue_to_dispatch;
-    if (!event || event->type != ButtonPress || event->xbutton.button != Button1) return;
+    if (!event || event->type != ButtonPress) return;
     CkTable *table = (CkTable *)client;
-    if (!table || !table->rows) return;
+    if (!table) return;
+    if (event->xbutton.button == Button4 || event->xbutton.button == Button5) {
+        ck_table_virtual_handle_wheel(table, event->xbutton.button);
+        return;
+    }
+    if (event->xbutton.button != Button1 && event->xbutton.button != Button3) return;
+    if (!table->rows) return;
     int clicked_entry = -1;
     for (int i = 0; i < table->rows_alloc; ++i) {
         if (table->rows[i].row_form == widget && XtIsManaged(widget)) {
@@ -338,6 +383,23 @@ static void ck_table_virtual_on_row_press(Widget widget,
         }
     }
     if (clicked_entry < 0 || clicked_entry >= table->row_count) return;
+
+    Boolean is_double = False;
+    if (event->xbutton.button == Button1) {
+        if (table->last_click_entry == clicked_entry &&
+            (event->xbutton.time - table->last_click_time) <= 400U) {
+            is_double = True;
+            table->last_click_entry = -1;
+            table->last_click_time = 0;
+        } else {
+            table->last_click_entry = clicked_entry;
+            table->last_click_time = event->xbutton.time;
+        }
+    } else {
+        table->last_click_entry = -1;
+        table->last_click_time = 0;
+    }
+
     table->selected_entry_index = clicked_entry;
     for (int i = 0; i < table->rows_alloc; ++i) {
         if (!table->rows[i].row_form || !XtIsManaged(table->rows[i].row_form)) continue;
@@ -346,6 +408,13 @@ static void ck_table_virtual_on_row_press(Widget widget,
     }
     if (table->select_callback) {
         table->select_callback(table->select_context, clicked_entry);
+    }
+    if (event->xbutton.button == Button3) {
+        if (table->context_callback) {
+            table->context_callback(table->context_context, clicked_entry, &event->xbutton);
+        }
+    } else if (is_double && table->activate_callback) {
+        table->activate_callback(table->activate_context, clicked_entry);
     }
 }
 
@@ -360,10 +429,25 @@ static void ck_table_virtual_update_row(CkTable *table, CkTableVirtualRow *row, 
         const char *value = ck_table_virtual_get_text(table, entry_index, col, buffer, sizeof(buffer));
         if (!value) value = "";
         const char *current = row->cell_text[col] ? row->cell_text[col] : "";
-        if (strcmp(current, value) == 0) continue;
-        free(row->cell_text[col]);
-        row->cell_text[col] = strdup(value);
-        ck_table_set_label_text(row->cells[col], value);
+        if (strcmp(current, value) != 0) {
+            free(row->cell_text[col]);
+            row->cell_text[col] = strdup(value);
+            ck_table_set_label_text(row->cells[col], value);
+        }
+        if (row->cell_fg && row->cells[col]) {
+            Pixel target_fg = row->default_fg;
+            if (table->cell_color_fn) {
+                Pixel custom_fg = target_fg;
+                if (table->cell_color_fn(table->cell_color_context, table->entries,
+                                         entry_index, col, &custom_fg)) {
+                    target_fg = custom_fg;
+                }
+            }
+            if (row->cell_fg[col] != target_fg) {
+                row->cell_fg[col] = target_fg;
+                XtVaSetValues(row->cells[col], XmNforeground, target_fg, NULL);
+            }
+        }
     }
 }
 
@@ -397,7 +481,9 @@ static void ck_table_virtual_refresh_rows(CkTable *table)
                               ck_table_virtual_on_row_press, (XtPointer)table);
             row->cells = (Widget *)calloc(table->column_count, sizeof(Widget));
             row->cell_text = (char **)calloc(table->column_count, sizeof(char *));
-            if (!row->cells || !row->cell_text) continue;
+            row->cell_fg = (Pixel *)calloc(table->column_count, sizeof(Pixel));
+            if (!row->cells || !row->cell_text || !row->cell_fg) continue;
+            XtVaGetValues(row->row_form, XmNforeground, &row->default_fg, NULL);
             for (int col = 0; col < table->column_count; ++col) {
                 Widget cell = XmCreateLabelGadget(row->row_form, "ckTableCell", NULL, 0);
                 XtVaSetValues(cell,
@@ -411,6 +497,10 @@ static void ck_table_virtual_refresh_rows(CkTable *table)
                               NULL);
                 gridlayout_add_cell(table->grid, row->row_id, col, cell, 1);
                 row->cells[col] = cell;
+                if (col == 0) {
+                    XtVaGetValues(cell, XmNforeground, &row->default_fg, NULL);
+                }
+                row->cell_fg[col] = row->default_fg;
             }
             XtUnmanageChild(row->row_form);
         }
@@ -449,6 +539,7 @@ static void ck_table_virtual_release_rows(CkTable *table)
             free(table->rows[i].cell_text ? table->rows[i].cell_text[col] : NULL);
         }
         free(table->rows[i].cell_text);
+        free(table->rows[i].cell_fg);
         free(table->rows[i].cells);
         if (table->rows[i].row_form && XtIsManaged(table->rows[i].row_form)) {
             XtUnmanageChild(table->rows[i].row_form);
@@ -1142,6 +1233,8 @@ CkTable *ck_table_create_virtual(Widget parent, const char *name,
     table->sort_direction = TABLE_SORT_NONE;
     table->sort_column = -1;
     table->selected_entry_index = -1;
+    table->last_click_entry = -1;
+    table->last_click_time = 0;
 
     Arg scroll_args[8];
     int sn = 0;
@@ -1176,8 +1269,14 @@ CkTable *ck_table_create_virtual(Widget parent, const char *name,
         gridlayout_set_row_spacing(grid, 4);
         Widget grid_widget = gridlayout_get_widget(grid);
         XtVaSetValues(scroll, XmNworkWindow, grid_widget, NULL);
+        if (grid_widget) {
+            XtAddEventHandler(grid_widget, ButtonPressMask, False,
+                              ck_table_virtual_on_wheel_press, (XtPointer)table);
+        }
         ck_table_virtual_create_header(table);
     }
+    XtAddEventHandler(scroll, ButtonPressMask, False,
+                      ck_table_virtual_on_wheel_press, (XtPointer)table);
     XtAddEventHandler(scroll, StructureNotifyMask, False,
                       ck_table_virtual_scroll_resize_cb, (XtPointer)table);
     XtAddEventHandler(scroll, StructureNotifyMask, False,
@@ -1375,6 +1474,8 @@ void ck_table_set_virtual_data(CkTable *table, const void *entries, int count)
     if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return;
     table->entries = entries;
     table->row_count = (entries && count > 0) ? count : 0;
+    table->last_click_entry = -1;
+    table->last_click_time = 0;
     if (table->row_order) {
         free(table->row_order);
         table->row_order = NULL;
@@ -1406,10 +1507,28 @@ void ck_table_set_virtual_row_window(CkTable *table, int start)
     ck_table_sync_a11y(table);
 }
 
+int ck_table_get_virtual_row_window(const CkTable *table)
+{
+    if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return 0;
+    return table->row_start;
+}
+
 int ck_table_get_virtual_row_page_size(const CkTable *table)
 {
     if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return 0;
     return table->row_page_size;
+}
+
+int ck_table_get_sort_column(const CkTable *table)
+{
+    if (!table) return -1;
+    return table->sort_column;
+}
+
+TableSortDirection ck_table_get_sort_direction(const CkTable *table)
+{
+    if (!table) return TABLE_SORT_NONE;
+    return table->sort_direction;
 }
 
 void ck_table_set_virtual_row_spacing(CkTable *table, int pixels)
@@ -1436,6 +1555,36 @@ void ck_table_set_virtual_selection_callback(CkTable *table,
     table->select_context = context;
 }
 
+void ck_table_set_virtual_activate_callback(CkTable *table,
+                                            CkTableVirtualActivateFn callback,
+                                            void *context)
+{
+    if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return;
+    table->activate_callback = callback;
+    table->activate_context = context;
+}
+
+void ck_table_set_virtual_context_callback(CkTable *table,
+                                           CkTableVirtualContextFn callback,
+                                           void *context)
+{
+    if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return;
+    table->context_callback = callback;
+    table->context_context = context;
+}
+
+void ck_table_set_virtual_cell_color_callback(CkTable *table,
+                                              CkTableCellColorFn callback,
+                                              void *context)
+{
+    if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return;
+    table->cell_color_fn = callback;
+    table->cell_color_context = context;
+    if (table->entries && table->row_count > 0) {
+        ck_table_virtual_refresh_rows(table);
+    }
+}
+
 void ck_table_set_virtual_selected_entry(CkTable *table, int entry_index)
 {
     if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return;
@@ -1457,4 +1606,22 @@ int ck_table_get_virtual_selected_entry(const CkTable *table)
 {
     if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return -1;
     return table->selected_entry_index;
+}
+
+int ck_table_get_virtual_entry_at_display_row(const CkTable *table, int display_row)
+{
+    if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return -1;
+    if (display_row < 0 || display_row >= table->row_count) return -1;
+    return table->row_order ? table->row_order[display_row] : display_row;
+}
+
+int ck_table_find_virtual_display_row(const CkTable *table, int entry_index)
+{
+    if (!table || table->mode != CK_TABLE_MODE_VIRTUAL) return -1;
+    if (entry_index < 0 || entry_index >= table->row_count) return -1;
+    if (!table->row_order) return entry_index;
+    for (int i = 0; i < table->row_count; ++i) {
+        if (table->row_order[i] == entry_index) return i;
+    }
+    return -1;
 }

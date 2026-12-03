@@ -95,6 +95,8 @@ public:
     ControllerResult<Mutation> archive_lane(LaneId lane_id);
     ControllerResult<Mutation> archive_board(BoardId board_id);
 
+    ControllerResult<Mutation> restore_workspace(TodoWorkspace target);
+
 private:
     ControllerResult<CalendarReading> read_calendar() const;
     ControllerResult<CalendarReading> mutation_reading() const;

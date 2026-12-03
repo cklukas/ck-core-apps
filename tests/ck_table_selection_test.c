@@ -5,6 +5,7 @@
  * painted with pixel 0 (black) and hid the black cell text.  Needs an X
  * display; prints SKIP and succeeds without one. */
 #include "../src/shared/ck-table/ck_table.h"
+#include "../src/shared/gridlayout/gridlayout.h"
 
 #include <Xm/Xm.h>
 #include <Xm/Form.h>
@@ -20,6 +21,34 @@ static const char *cell_text(void *ctx, const void *entries, int row, int column
     (void)ctx; (void)entries;
     snprintf(buf, len, "r%dc%d", row, column);
     return buf;
+}
+
+typedef struct {
+    const char *label;
+    int key; /* 0 = empty, should always sort to end */
+} SortEntry;
+
+static const char *sort_cell_text(void *ctx, const void *entries, int row, int column,
+                                  char *buf, size_t len)
+{
+    (void)ctx;
+    const SortEntry *se = (const SortEntry *)entries;
+    if (column == 0) return se[row].label;
+    snprintf(buf, len, "%d", se[row].key);
+    return buf;
+}
+
+static int sort_compare_empty_last(void *ctx, const void *entries,
+                                   int left, int right, int col,
+                                   TableSortDirection dir)
+{
+    (void)ctx; (void)col;
+    const SortEntry *se = (const SortEntry *)entries;
+    int a = se[left].key;
+    int b = se[right].key;
+    if ((a == 0) != (b == 0)) return a == 0 ? 1 : -1;
+    int cmp = (a < b) ? -1 : (a > b ? 1 : 0);
+    return (dir == TABLE_SORT_DESCENDING) ? -cmp : cmp;
 }
 
 /* Find the XmForm holding the label gadget whose text is `want`. */
@@ -115,6 +144,100 @@ int main(int argc, char **argv)
     assert(sel_bg == xsel || sel_bg == xts);
 
     ck_table_destroy(t);
+
+    /* Verify proportional column weights produce wider columns as requested. */
+    static const TableColumnDef wcols[] = {
+        {"id", "ID", TABLE_ALIGN_RIGHT, True, True, 10},
+        {"title", "Title", TABLE_ALIGN_LEFT, False, True, 40},
+    };
+    CkTable *wt = ck_table_create_virtual(form, "weightedTable", wcols, 2);
+    assert(wt);
+    Widget wtw = ck_table_get_widget(wt);
+    XtVaSetValues(wtw, XmNtopAttachment, XmATTACH_FORM, XmNbottomAttachment, XmATTACH_FORM,
+                  XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, NULL);
+    XtManageChild(wtw);
+    ck_table_set_virtual_callbacks(wt, cell_text, NULL, NULL, NULL);
+    ck_table_set_virtual_data(wt, entries, 2);
+    flush(app);
+    ck_table_set_virtual_data(wt, entries, 2);
+    flush(app);
+    Widget wrow = find_row_of(wtw, "r0c0");
+    assert(wrow);
+    WidgetList wkids = NULL;
+    Cardinal wn = 0;
+    XtVaGetValues(wrow, XmNchildren, &wkids, XmNnumChildren, &wn, NULL);
+    assert(wn >= 2);
+    Dimension w0 = 0, w1 = 0;
+    XtVaGetValues(wkids[0], XmNwidth, &w0, NULL);
+    XtVaGetValues(wkids[1], XmNwidth, &w1, NULL);
+    assert(w0 > 0 && w1 > w0 * 2);
+    ck_table_destroy(wt);
+
+    /* Verify custom virtual compare_fn owns sort direction (no double negation)
+     * and can keep empty keys at the end for both ascending and descending. */
+    static const SortEntry sentries[] = {
+        {"empty", 0},
+        {"low", 10},
+        {"high", 30},
+    };
+    CkTable *st = ck_table_create_virtual(form, "sortedTable", wcols, 2);
+    assert(st);
+    Widget stw = ck_table_get_widget(st);
+    XtVaSetValues(stw, XmNtopAttachment, XmATTACH_FORM, XmNbottomAttachment, XmATTACH_FORM,
+                  XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, NULL);
+    XtManageChild(stw);
+    ck_table_set_virtual_callbacks(st, sort_cell_text, NULL, sort_compare_empty_last, NULL);
+    ck_table_set_virtual_data(st, sentries, 3);
+    flush(app);
+    ck_table_set_virtual_data(st, sentries, 3);
+    flush(app);
+
+    ck_table_sort_by_column(st, 0, TABLE_SORT_ASCENDING);
+    flush(app);
+    Widget r_low = find_row_of(stw, "low");
+    Widget r_high = find_row_of(stw, "high");
+    Widget r_empty = find_row_of(stw, "empty");
+    assert(r_low && r_high && r_empty);
+    Position y_low = 0, y_high = 0, y_empty = 0;
+    XtVaGetValues(r_low, XmNy, &y_low, NULL);
+    XtVaGetValues(r_high, XmNy, &y_high, NULL);
+    XtVaGetValues(r_empty, XmNy, &y_empty, NULL);
+    assert(y_low < y_high && y_high < y_empty);
+
+    ck_table_sort_by_column(st, 0, TABLE_SORT_DESCENDING);
+    flush(app);
+    r_low = find_row_of(stw, "low");
+    r_high = find_row_of(stw, "high");
+    r_empty = find_row_of(stw, "empty");
+    assert(r_low && r_high && r_empty);
+    XtVaGetValues(r_low, XmNy, &y_low, NULL);
+    XtVaGetValues(r_high, XmNy, &y_high, NULL);
+    XtVaGetValues(r_empty, XmNy, &y_empty, NULL);
+    assert(y_high < y_low && y_low < y_empty);
+    ck_table_destroy(st);
+
+    /* Verify gridlayout_set_column_weights updates existing rows/cells safely. */
+    GridLayout *gl = gridlayout_create(form, "postWeightGrid", 2);
+    assert(gl);
+    Widget glw = gridlayout_get_widget(gl);
+    XtVaSetValues(glw, XmNtopAttachment, XmATTACH_FORM, XmNbottomAttachment, XmATTACH_FORM,
+                  XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, NULL);
+    int r0 = gridlayout_add_row(gl);
+    Widget rf = gridlayout_get_row_form(gl, r0);
+    Widget c0 = XmCreateLabelGadget(rf, "c0", NULL, 0);
+    Widget c1 = XmCreateLabelGadget(rf, "c1", NULL, 0);
+    gridlayout_add_cell(gl, r0, 0, c0, 1);
+    gridlayout_add_cell(gl, r0, 1, c1, 1);
+    flush(app);
+    static const int late_weights[] = {10, 40};
+    gridlayout_set_column_weights(gl, late_weights, 2);
+    flush(app);
+    Dimension gw0 = 0, gw1 = 0;
+    XtVaGetValues(c0, XmNwidth, &gw0, NULL);
+    XtVaGetValues(c1, XmNwidth, &gw1, NULL);
+    assert(gw0 > 0 && gw1 > gw0 * 2);
+    gridlayout_destroy(gl);
+
     printf("ck_table_selection_test: all checks passed!\n");
     return 0;
 }

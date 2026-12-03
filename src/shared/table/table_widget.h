@@ -21,7 +21,7 @@ typedef struct {
     TableAlignment alignment;
     Boolean numeric;
     Boolean sortable;
-    int width; /* optional hint; currently unused */
+    int width; /* optional proportional column weight (virtual table); 0 = equal */
 } TableColumnDef;
 
 typedef struct TableWidget TableWidget;

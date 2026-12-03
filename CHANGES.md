@@ -2,6 +2,11 @@
 
 ## 2026-12-03
 
+- Add **`ck-todo-gui`**, a native Motif / CK Core CDE graphical counterpart to `ckUtilities` `ck-todo` (`src/ck-todo-gui/*`, `tests/ck_todo_gui_test.cpp`, `Makefile`, `docs/tools/ck-todo-gui.md`, `docs/apps.md`, `ckdocs.yml`):
+  - Reads and writes the exact same UTF-8 JSON workspace (`todo.json` schema v2) in `$XDG_CONFIG_HOME/ck-utilities/todo` (fallback `~/.config/ck-utilities/todo`, override `--data-dir PATH`, plus `--board NAME` and `--demo`), preserving daily pre-mutation backups (`backup/YYYY-MM-DD.json`), internal schema v1 archive records (`archive/YYYY-MM-DDTHH-MM-SS--task-<id>.json`), atomic temp-file + `fsync` + `rename` writes, and optimistic concurrency with live 2-second external-change reload so `ck-todo-gui` and `ck-todo` coexist safely.
+  - Provides both a **Kanban Board** view (with fluent pointer drag-and-drop of task cards across lane panes and intra-lane Manual reordering, floating drag ghost, and live drop-target highlighting) and a **Sortable Table** view backed by the shared virtual `CkTable` widget.
+  - Adds a standard CK Core icon toolbar (`ck_toolbar_apply_icon`) with board switcher, task actions (`New Task`, `Edit`, `Move`, `Archive`, `Delete`), `Kanban`/`Table` toggles, `Reload`, and live case-insensitive filtering, plus full Board/Lane/Task menus, CDE session persistence, and automated unit tests (`ck-todo-gui-test` in `make check`).
+
 - Fix the **`ck-admin`** window opening too narrow at 200% scale (`src/ck-admin/ck-admin.c`, `src/ck-admin/ck-admin-backend.c`, `tests/ck_admin_test.c`, `docs/tools/ck-admin.md`):
   - The window had a fixed width of 700 pixels, so at 192 DPI the tab row ended in a clipped "Firm…" tab, **Users** was unreachable and the firmware status lines were cut off. It now opens at the size of its content, with every tab and label visible at 96 and 192 DPI, and at most nine tenths of the screen on small displays.
   - The category labels on **Default Applications** ("Web Brow…") no longer get cut off at larger scales, because the selection menus line up after the widest label instead of at a fixed 156-pixel offset, and **Apply Default Applications** no longer stretches to fill the tab's height.

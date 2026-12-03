@@ -2,7 +2,7 @@
 
 **Native Motif desktop tools, live companions and games for CK Core CDE**
 
-CK Core Apps builds 26 native Motif programs for the
+CK Core Apps builds 27 native Motif programs for the
 [CK Core CDE](https://github.com/cklukas/ck-core-cde) desktop. They run in both
 CDE sessions, **CDE (Wayland)** (`dtwm-wayland`) and **CDE (X11 / XLibre)**
 (`dtwm`), and are built against **CK Core Motif ABI 9** (`libXm.so.9`).
@@ -20,6 +20,7 @@ program. In short:
   - `ck-polkit-agent`: administrator password prompts.
   - `ck-pkg-install`: application installer.
   - `ck-tasks`: system monitor with process and `systemd` service actions.
+  - `ck-todo-gui`: Kanban board and sortable table task manager compatible with `ck-todo`.
   - `ck-mixer`: PipeWire/PulseAudio and ALSA volume, microphone and Bluetooth audio control.
   - `ck-grab`: screenshots and region capture to the clipboard.
   - `ck-view`: image viewer.

@@ -71,6 +71,7 @@ $(BUILD_DIR)/cef-wrapper/%.o: $(CEF_WRAPPER_SRC_DIR)/%.cc
 PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-load \
             $(BIN_DIR)/ck-tasks \
+            $(BIN_DIR)/ck-todo-gui \
             $(BIN_DIR)/ck-mixer \
             $(BIN_DIR)/ck-sound \
             $(BIN_DIR)/ck-midi \
@@ -95,7 +96,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-plasma-1 \
             $(if $(VIDEO_LIBS),$(BIN_DIR)/ck-video,)
 
-.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-audio-assets uninstall-audio-assets install-video-assets uninstall-video-assets install-browser check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-mixer ck-sound ck-midi ck-audio ck-video ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-audio-assets uninstall-audio-assets install-video-assets uninstall-video-assets install-browser check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-todo-gui ck-mixer ck-sound ck-midi ck-audio ck-video ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -182,7 +183,7 @@ GRAB_PW_LIBS := $(shell pkg-config --libs libpipewire-0.3 2>/dev/null)
 GRAB_REC_FLAGS := $(if $(GRAB_AV_LIBS),-DCK_HAVE_AVCODEC $(GRAB_AV_CFLAGS),) $(if $(GRAB_PW_LIBS),-DCK_HAVE_PIPEWIRE $(GRAB_PW_CFLAGS),)
 GRAB_REC_LIBS := $(GRAB_AV_LIBS) $(GRAB_PW_LIBS) -lpthread
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-table-selection-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET) $(WL_VIDEO_PDF_TEST_TARGET)
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-todo-gui-test $(BUILD_DIR)/ck-table-selection-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET) $(WL_VIDEO_PDF_TEST_TARGET)
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -196,6 +197,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 		DBUS_SESSION_BUS_ADDRESS="" $(BUILD_DIR)/ck-tasks-test; \
 	fi
 	$(BUILD_DIR)/ck-table-selection-test
+	$(BUILD_DIR)/ck-todo-gui-test
 	$(BUILD_DIR)/ck-launch-test
 	$(BUILD_DIR)/ck-calc-test
 	$(BUILD_DIR)/ck-calc-dd-test
@@ -408,6 +410,7 @@ $(BUILD_DIR)/ck-video-test: tests/ck_video_test.c $(CK_VIDEO_CORE_SRCS) $(CK_VID
 ck-about: $(BIN_DIR)/ck-about
 ck-load: $(BIN_DIR)/ck-load
 ck-tasks: $(BIN_DIR)/ck-tasks
+ck-todo-gui: $(BIN_DIR)/ck-todo-gui
 ck-mixer: $(BIN_DIR)/ck-mixer
 ck-sound: $(BIN_DIR)/ck-sound
 ck-midi: $(BIN_DIR)/ck-midi
@@ -874,6 +877,53 @@ $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/bookmark_manager.cpp -o $(BUILD_DIR)/ck-browser-bookmark_manager.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/ui_builder.cpp -o $(BUILD_DIR)/ck-browser-ui_builder.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) src/ck-browser/ck-browser.cpp $(BUILD_DIR)/ck-browser-about_dialog.o $(BUILD_DIR)/ck-browser-session_utils.o $(BUILD_DIR)/ck-browser-config_utils.o $(BUILD_DIR)/ck-browser-toolbar_icons.o $(BUILD_DIR)/ck-browser-x11_env.o $(BUILD_DIR)/ck-browser-download_utils.o $(BUILD_DIR)/ck-browser-permission_store.o $(BUILD_DIR)/ck-browser-zoom_store.o $(BUILD_DIR)/ck-browser-error_pages.o $(BUILD_DIR)/ck-browser-content_blocker.o $(BUILD_DIR)/ck-browser-ipc_server.o $(BUILD_DIR)/ck-browser-history_manager.o $(BUILD_DIR)/ck-browser-wayland_input.o $(BUILD_DIR)/ck-browser-wayland_surface.o $(BROWSER_WL_OBJS) $(BUILD_DIR)/ck-browser-history_ui.o $(BUILD_DIR)/ck-browser-preferences_dialog.o $(BUILD_DIR)/ck-browser-browser_dialogs.o $(BUILD_DIR)/ck-browser-browser_app.o $(BUILD_DIR)/ck-browser-tab_manager.o $(BUILD_DIR)/ck-browser-bookmark_manager.o $(BUILD_DIR)/ck-browser-ui_builder.o $(CEF_WRAPPER_LIB) -o $@ $(CDE_LDFLAGS) $(CEF_LDFLAGS) $(CEF_RPATH) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) $(BROWSER_WL_LIBS) $(CEF_LIBS)
+
+# ck-todo-gui (Kanban + sortable table GUI counterpart to ck-todo)
+CK_TODO_CORE_SRCS := src/ck-todo-gui/todo_model.cpp \
+                     src/ck-todo-gui/todo_codec.cpp \
+                     src/ck-todo-gui/system_calendar_clock.cpp \
+                     src/ck-todo-gui/memory_todo_repository.cpp \
+                     src/ck-todo-gui/posix_todo_repository.cpp \
+                     src/ck-todo-gui/todo_controller.cpp \
+                     src/ck-todo-gui/todo_host.cpp \
+                     src/ck-todo-gui/todo_ui_helpers.cpp
+CK_TODO_CORE_HDRS := src/ck-todo-gui/todo_utf8.hpp \
+                     src/ck-todo-gui/todo_model.hpp \
+                     src/ck-todo-gui/todo_codec.hpp \
+                     src/ck-todo-gui/calendar_clock.hpp \
+                     src/ck-todo-gui/todo_repository.hpp \
+                     src/ck-todo-gui/memory_todo_repository.hpp \
+                     src/ck-todo-gui/posix_todo_repository.hpp \
+                     src/ck-todo-gui/todo_controller.hpp \
+                     src/ck-todo-gui/todo_host.hpp \
+                     src/ck-todo-gui/todo_ui_helpers.hpp
+
+$(BUILD_DIR)/ck-todo-gui-test: tests/ck_todo_gui_test.cpp $(CK_TODO_CORE_SRCS) $(CK_TODO_CORE_HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) tests/ck_todo_gui_test.cpp $(CK_TODO_CORE_SRCS) -o $@
+
+$(BIN_DIR)/ck-todo-gui: src/ck-todo-gui/ck-todo-gui.cpp $(CK_TODO_CORE_SRCS) $(CK_TODO_CORE_HDRS) \
+                        src/shared/about_dialog.c src/shared/about_dialog.h \
+                        src/shared/session_utils.c src/shared/session_utils.h \
+                        src/shared/toolbar_icons.c src/shared/toolbar_icons.h \
+                        src/shared/ck-table/ck_table.c src/shared/ck-table/ck_table.h \
+                        src/shared/table/table_widget.c src/shared/table/table_widget.h \
+                        src/shared/gridlayout/gridlayout.c src/shared/gridlayout/gridlayout.h | $(BIN_DIR)
+	@mkdir -p $(BUILD_DIR)/ck-todo-gui
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/about_dialog.c -o $(BUILD_DIR)/ck-todo-gui/about_dialog.o
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/session_utils.c -o $(BUILD_DIR)/ck-todo-gui/session_utils.o
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(CAIRO_CFLAGS) $(TOOLBAR_ICON_CFLAGS) -c src/shared/toolbar_icons.c -o $(BUILD_DIR)/ck-todo-gui/toolbar_icons.o
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/ck-table/ck_table.c -o $(BUILD_DIR)/ck-todo-gui/ck_table.o
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/table/table_widget.c -o $(BUILD_DIR)/ck-todo-gui/table_widget.o
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/gridlayout/gridlayout.c -o $(BUILD_DIR)/ck-todo-gui/gridlayout.o
+	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) src/ck-todo-gui/ck-todo-gui.cpp $(CK_TODO_CORE_SRCS) \
+		$(BUILD_DIR)/ck-todo-gui/about_dialog.o \
+		$(BUILD_DIR)/ck-todo-gui/session_utils.o \
+		$(BUILD_DIR)/ck-todo-gui/toolbar_icons.o \
+		$(BUILD_DIR)/ck-todo-gui/ck_table.o \
+		$(BUILD_DIR)/ck-todo-gui/table_widget.o \
+		$(BUILD_DIR)/ck-todo-gui/gridlayout.o \
+		-o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) -lm
 
 # ck-nibbles (Motif/X11 game, with CDE session dependency)
 $(BIN_DIR)/ck-nibbles: src/games/ck-nibbles/ck-nibbles.c src/shared/about_dialog.c src/shared/about_dialog.h src/shared/session_utils.c src/shared/session_utils.h | $(BIN_DIR)

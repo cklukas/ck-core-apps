@@ -53,6 +53,7 @@ nav:
       - docs/tools/ck-audio.md
       - docs/tools/ck-video.md
       - docs/tools/ck-tasks.md
+      - docs/tools/ck-todo-gui.md
       - docs/tools/ck-magnifier.md
   - title: Companions
     pages:

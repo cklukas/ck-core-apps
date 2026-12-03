@@ -1,0 +1,380 @@
+// Copyright (c) 2026 C. Klukas. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+#include "../src/ck-todo-gui/calendar_clock.hpp"
+#include "../src/ck-todo-gui/memory_todo_repository.hpp"
+#include "../src/ck-todo-gui/posix_todo_repository.hpp"
+#include "../src/ck-todo-gui/todo_codec.hpp"
+#include "../src/ck-todo-gui/todo_controller.hpp"
+#include "../src/ck-todo-gui/todo_host.hpp"
+#include "../src/ck-todo-gui/todo_model.hpp"
+#include "../src/ck-todo-gui/todo_ui_helpers.hpp"
+
+namespace fs = std::filesystem;
+using namespace ck::todo;
+
+namespace {
+
+std::string read_file_bytes(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    assert(in.good());
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+fs::path make_temp_test_dir() {
+    const char* tmpdir = std::getenv("TMPDIR");
+    fs::path base = (tmpdir && tmpdir[0] != '\0') ? fs::path(tmpdir) : fs::current_path();
+    fs::path dir = base / ("ck-todo-gui-test-" + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    assert(fs::create_directories(dir));
+    return dir;
+}
+
+void test_codec_and_validation() {
+    const AuditStamp stamp{IsoTimestamp{"2026-08-25T12:00:00Z"}, "alice"};
+    const auto guided = TodoWorkspace::guided(stamp);
+    assert(guided);
+
+    const auto encoded = encode_workspace(*guided.value);
+    assert(encoded);
+    assert(encoded.value->find("\"schema_version\": 2") != std::string::npos);
+    assert(encoded.value->find("\"last_board_id\"") != std::string::npos);
+    assert(encoded.value->find("\"next_task_id\"") != std::string::npos);
+
+    const auto decoded = decode_workspace(*encoded.value);
+    assert(decoded);
+    assert(decoded.value->snapshot() == guided.value->snapshot());
+
+    // Duplicate JSON key rejection
+    const std::string dup_json =
+        "{\"schema_version\":2,\"schema_version\":2,\"last_board_id\":1,"
+        "\"next_board_id\":2,\"next_lane_id\":2,\"next_task_id\":1,"
+        "\"boards\":[{\"id\":1,\"name\":\"Main\",\"lanes\":[{\"id\":1,\"title\":\"Todo\",\"color\":null,\"sort\":\"manual\",\"task_ids\":[]}]}],"
+        "\"tasks\":[]}";
+    const auto dup_res = decode_workspace(dup_json);
+    assert(!dup_res);
+    assert(dup_res.error.code == TodoCodecErrorCode::DuplicateField);
+
+    // Invalid UTF-8 rejection
+    std::string bad_utf8 = *encoded.value;
+    const std::size_t pos = bad_utf8.find("\"name\": \"");
+    assert(pos != std::string::npos);
+    bad_utf8[pos + 9] = static_cast<char>(0xFF);
+    const auto utf8_res = decode_workspace(bad_utf8);
+    assert(!utf8_res);
+    assert(utf8_res.error.code == TodoCodecErrorCode::InvalidUtf8);
+
+    // Date validation (non-leap vs leap year)
+    assert(!is_valid(IsoDate{"2026-02-29"}));
+    assert(is_valid(IsoDate{"2028-02-29"}));
+    assert(is_valid(IsoTime{"23:59"}));
+    assert(!is_valid(IsoTime{"24:00"}));
+
+    // due_time without due_date rejected by model
+    TodoWorkspace ws = *guided.value;
+    const LaneId first_lane = ws.snapshot().boards.front().lanes.front().id;
+    TaskDraft bad_draft;
+    bad_draft.title = "Has time only";
+    bad_draft.due_time = IsoTime{"09:30"};
+    const auto bad_add = ws.add_task(first_lane, bad_draft, stamp);
+    assert(!bad_add);
+    assert(bad_add.error.code == ModelErrorCode::InvalidValue);
+
+    std::cout << "  [ok] codec & model validation\n";
+}
+
+void test_posix_coexistence_backups_and_archives() {
+    const fs::path root = make_temp_test_dir();
+    const fs::path data_dir = root / "workspace";
+
+    FixedCalendarClock clock(CalendarReading{
+        IsoTimestamp{"2026-08-25T10:00:00Z"},
+        IsoDate{"2026-08-25"},
+        IsoTime{"10:00"},
+    });
+
+    PosixTodoRepository repo1(data_dir.string());
+    TodoController ctrl1(repo1, clock, "gui-user");
+
+    // Directory is created lazily: should not exist before first commit
+    assert(!fs::exists(data_dir));
+    const auto open_missing = ctrl1.open();
+    assert(open_missing && *open_missing.value == WorkspaceOpenState::Missing);
+    assert(!fs::exists(data_dir));
+
+    // Create guided workspace
+    const auto created = ctrl1.create(InitialWorkspace::Guided);
+    assert(created && created.value->changed);
+    assert(fs::exists(data_dir / "todo.json"));
+    const std::string initial_bytes = read_file_bytes(data_dir / "todo.json");
+    assert(!fs::exists(data_dir / "backup" / "2026-08-25.json"));
+
+    // First mutation on 2026-08-25 creates daily backup with exact pre-mutation bytes
+    const LaneId lane1 = ctrl1.workspace()->snapshot().boards.front().lanes.front().id;
+    TaskDraft d1;
+    d1.title = "Write ck-todo-gui tests";
+    d1.details = "Verify coexistence with ck-todo";
+    d1.priority = Priority::High;
+    d1.due_date = IsoDate{"2026-08-26"};
+    d1.due_time = IsoTime{"15:30"};
+    d1.color = TodoColor::Blue;
+    const auto added1 = ctrl1.add_task(lane1, d1);
+    assert(added1);
+    assert(fs::exists(data_dir / "backup" / "2026-08-25.json"));
+    assert(read_file_bytes(data_dir / "backup" / "2026-08-25.json") == initial_bytes);
+
+    // Second mutation on same day must NOT overwrite daily backup
+    TaskDraft d2;
+    d2.title = "Second task same day";
+    const auto added2 = ctrl1.add_task(lane1, d2);
+    assert(added2);
+    assert(read_file_bytes(data_dir / "backup" / "2026-08-25.json") == initial_bytes);
+
+    // Simulate concurrent ck-todo process opening and mutating the same directory
+    PosixTodoRepository repo_tui(data_dir.string());
+    TodoController ctrl_tui(repo_tui, clock, "tui-user");
+    const auto tui_open = ctrl_tui.open();
+    assert(tui_open && *tui_open.value == WorkspaceOpenState::Loaded);
+
+    TaskDraft d_tui;
+    d_tui.title = "Added from ck-todo TUI";
+    const auto tui_added = ctrl_tui.add_task(lane1, d_tui);
+    assert(tui_added);
+
+    // ctrl1 now has a stale revision: attempting a mutation MUST fail with Conflict
+    TaskDraft d_stale;
+    d_stale.title = "Stale GUI write";
+    const auto conflict_res = ctrl1.add_task(lane1, d_stale);
+    assert(!conflict_res);
+    assert(conflict_res.error.code == ControllerErrorCode::Conflict);
+
+    // Reload picks up the external TUI task cleanly
+    const auto reloaded = ctrl1.reload_if_changed();
+    assert(reloaded && reloaded.value->changed);
+    assert(ctrl1.workspace()->find_task(*tui_added.value) != nullptr);
+    assert(ctrl1.workspace()->find_task(*tui_added.value)->title == "Added from ck-todo TUI");
+
+    // Advance clock to next day and archive a task
+    clock.set(CalendarReading{
+        IsoTimestamp{"2026-08-26T09:15:30Z"},
+        IsoDate{"2026-08-26"},
+        IsoTime{"09:15"},
+    });
+    const auto arch_res = ctrl1.archive_task(*added1.value);
+    assert(arch_res && arch_res.value->changed);
+    assert(ctrl1.workspace()->find_task(*added1.value) == nullptr);
+
+    // Next-day backup was created
+    assert(fs::exists(data_dir / "backup" / "2026-08-26.json"));
+
+    // Archive file matches exact ck-todo naming & schema_version 1
+    const fs::path arch_file = data_dir / "archive" /
+                               ("2026-08-26T09-15-30--task-" + std::to_string(added1.value->value) + ".json");
+    assert(fs::exists(arch_file));
+    const std::string arch_json = read_file_bytes(arch_file);
+    assert(arch_json.find("\"schema_version\": 1") != std::string::npos);
+    assert(arch_json.find("\"archived_at\": \"2026-08-26T09:15:30Z\"") != std::string::npos);
+    assert(arch_json.find("\"archived_by\": \"gui-user\"") != std::string::npos);
+    assert(arch_json.find("\"Write ck-todo-gui tests\"") != std::string::npos);
+
+    // Drag-and-drop move between lanes (and commit)
+    const auto& lanes = ctrl1.workspace()->snapshot().boards.front().lanes;
+    assert(lanes.size() >= 2);
+    const LaneId lane2 = lanes[1].id;
+    const auto begun = ctrl1.begin_task_move(*added2.value);
+    assert(begun);
+    const auto staged = ctrl1.stage_task_move(*begun.value, lane2, std::nullopt);
+    assert(staged);
+    const auto moved = ctrl1.commit_task_move(*staged.value);
+    assert(moved && moved.value->changed);
+    assert(ctrl1.workspace()->lane_of(*added2.value) == lane2);
+
+    // Intra-lane manual reorder: add another task to lane2 and move it before added2
+    TaskDraft d3;
+    d3.title = "Reorder candidate";
+    const auto added3 = ctrl1.add_task(lane2, d3);
+    assert(added3);
+    {
+        const auto b = ctrl1.begin_task_move(*added3.value);
+        assert(b);
+        const auto s = ctrl1.stage_task_move(*b.value, lane2, *added2.value);
+        assert(s);
+        const auto c = ctrl1.commit_task_move(*s.value);
+        assert(c && c.value->changed);
+        const Lane* l2 = ctrl1.workspace()->find_lane(lane2);
+        assert(l2);
+        std::size_t idx3 = l2->task_ids.size();
+        std::size_t idx2 = l2->task_ids.size();
+        for (std::size_t i = 0; i < l2->task_ids.size(); ++i) {
+            if (l2->task_ids[i] == *added3.value) idx3 = i;
+            if (l2->task_ids[i] == *added2.value) idx2 = i;
+        }
+        assert(idx3 < idx2);
+    }
+
+    // Archive idempotency and conflict detection
+    {
+        ArchivedTask arch_rec;
+        arch_rec.archived = AuditStamp{IsoTimestamp{"2026-08-26T09:15:30Z"}, "gui-user"};
+        arch_rec.origin_board_id = BoardId{1};
+        arch_rec.origin_board_name = "main";
+        arch_rec.origin_lane_id = lane1;
+        arch_rec.origin_lane_title = "To Do";
+        arch_rec.task.id = *added1.value;
+        arch_rec.task.title = "Conflicting different title";
+        arch_rec.task.priority = Priority::Normal;
+        arch_rec.task.created_at = IsoTimestamp{"2026-08-25T10:00:00Z"};
+        arch_rec.task.created_by = "gui-user";
+        arch_rec.task.modified_at = IsoTimestamp{"2026-08-25T10:00:00Z"};
+        arch_rec.task.modified_by = "gui-user";
+        const auto conflict_arch = repo1.store_archive(arch_rec);
+        assert(!conflict_arch);
+        assert(conflict_arch.error.code == RepositoryErrorCode::ArchiveConflict);
+    }
+
+    // Corrupted todo.json returns InvalidData
+    {
+        const fs::path bad_dir = root / "corrupt";
+        assert(fs::create_directories(bad_dir));
+        {
+            std::ofstream out(bad_dir / "todo.json", std::ios::binary);
+            out << "{not valid json";
+        }
+        PosixTodoRepository bad_repo(bad_dir.string());
+        const auto bad_load = bad_repo.load();
+        assert(!bad_load);
+        assert(bad_load.error.code == RepositoryErrorCode::InvalidData);
+    }
+
+    // XDG_CONFIG_HOME resolution
+    {
+        const char* prev_xdg = std::getenv("XDG_CONFIG_HOME");
+        std::string saved_xdg = prev_xdg ? prev_xdg : "";
+        const bool had_xdg = (prev_xdg != nullptr);
+        ::setenv("XDG_CONFIG_HOME", "/custom/xdg/root/", 1);
+        assert(resolve_default_data_directory() == "/custom/xdg/root/ck-utilities/todo");
+        if (had_xdg) ::setenv("XDG_CONFIG_HOME", saved_xdg.c_str(), 1);
+        else ::unsetenv("XDG_CONFIG_HOME");
+    }
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    std::cout << "  [ok] POSIX repository coexistence, backups, archives & moves\n";
+}
+
+void test_cli_arguments() {
+    {
+        const auto r = parse_todo_arguments({"--data-dir", "/tmp/x", "--board", "Work"});
+        assert(r);
+        assert(!r.value->demo);
+        assert(r.value->data_directory == "/tmp/x");
+        assert(r.value->board_name == "Work");
+    }
+    {
+        const auto r = parse_todo_arguments({"--demo", "--data-dir", "/tmp/x"});
+        assert(!r);
+    }
+    {
+        const auto r = parse_todo_arguments({"--help"});
+        assert(r && r.value->show_help);
+    }
+    {
+        const auto r = parse_todo_arguments({"--version"});
+        assert(r && r.value->show_version);
+    }
+    std::cout << "  [ok] CLI argument parsing\n";
+}
+
+void test_ui_helpers_sorting_filtering_and_dnd() {
+    const AuditStamp stamp{IsoTimestamp{"2026-08-25T12:00:00Z"}, "tester"};
+    auto ws_res = TodoWorkspace::guided(stamp);
+    assert(ws_res);
+    TodoWorkspace ws = std::move(*ws_res.value);
+    const BoardId bid = ws.snapshot().boards.front().id;
+    const LaneId lid = ws.snapshot().boards.front().lanes.front().id;
+
+    TaskDraft overdue_d;
+    overdue_d.title = "Overdue Alpha";
+    overdue_d.priority = Priority::High;
+    overdue_d.due_date = IsoDate{"2026-08-20"};
+    overdue_d.color = TodoColor::Red;
+    const auto t_over = ws.add_task(lid, overdue_d, stamp);
+    assert(t_over);
+
+    TaskDraft nodue_d;
+    nodue_d.title = "No Due Zeta";
+    nodue_d.priority = Priority::Idle;
+    nodue_d.note = "Secret keyword banana";
+    const auto t_nodue = ws.add_task(lid, nodue_d, stamp);
+    assert(t_nodue);
+
+    const IsoDate today{"2026-08-25"};
+    assert(classify_due(IsoDate{"2026-08-20"}, today) == DueStatus::Overdue);
+    assert(classify_due(IsoDate{"2026-08-25"}, today) == DueStatus::Today);
+    assert(classify_due(IsoDate{"2026-08-26"}, today) == DueStatus::Upcoming);
+    assert(classify_due(std::nullopt, today) == DueStatus::None);
+
+    // Filter matching note text case-insensitively
+    const auto filtered = build_board_table_rows(ws, bid, "BANANA", today);
+    assert(filtered.size() == 1);
+    assert(filtered[0].task_id == *t_nodue.value);
+
+    // Sorting by Due keeps empty due dates last in both asc and desc
+    const auto all_rows = build_board_table_rows(ws, bid, "", today);
+    const TableRowItem* r_over = nullptr;
+    const TableRowItem* r_nodue = nullptr;
+    for (const auto& r : all_rows) {
+        if (r.task_id == *t_over.value) r_over = &r;
+        if (r.task_id == *t_nodue.value) r_nodue = &r;
+    }
+    assert(r_over && r_nodue);
+    assert(compare_table_rows(*r_over, *r_nodue, TableColumn::Due, true) < 0);
+    assert(compare_table_rows(*r_over, *r_nodue, TableColumn::Due, false) < 0);
+    assert(compare_table_rows(*r_over, *r_nodue, TableColumn::Priority, true) < 0);
+    assert(compare_table_rows(*r_over, *r_nodue, TableColumn::Priority, false) > 0);
+
+    // Manual drag-and-drop insertion anchor math
+    const std::vector<DropCardBox> boxes = {
+        {TaskId{1}, 100, 40},  // midpoint 120
+        {TaskId{2}, 150, 40},  // midpoint 170
+        {TaskId{3}, 200, 40},  // midpoint 220
+    };
+    // Dragging task 99 from another lane:
+    assert(compute_manual_drop_before(boxes, TaskId{99}, 110) == TaskId{1});
+    assert(compute_manual_drop_before(boxes, TaskId{99}, 130) == TaskId{2});
+    assert(compute_manual_drop_before(boxes, TaskId{99}, 190) == TaskId{3});
+    assert(!compute_manual_drop_before(boxes, TaskId{99}, 250).has_value());
+    // Dragging task 1 within same lane skips task 1 itself:
+    assert(compute_manual_drop_before(boxes, TaskId{1}, 110) == TaskId{2});
+    // Empty lane and single-card lane:
+    assert(!compute_manual_drop_before({}, TaskId{1}, 50).has_value());
+    assert(!compute_manual_drop_before({{TaskId{1}, 100, 40}}, TaskId{1}, 50).has_value());
+
+    std::cout << "  [ok] UI helpers (filtering, table sorting, DnD hit-testing)\n";
+}
+
+}  // namespace
+
+int main() {
+    std::cout << "Running ck-todo-gui tests...\n";
+    test_codec_and_validation();
+    test_posix_coexistence_backups_and_archives();
+    test_cli_arguments();
+    test_ui_helpers_sorting_filtering_and_dnd();
+    std::cout << "ck_todo_gui_test: all checks passed!\n";
+    return 0;
+}

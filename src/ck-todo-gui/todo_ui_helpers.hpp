@@ -1,0 +1,96 @@
+// Copyright (c) 2026 C. Klukas. All rights reserved.
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "todo_model.hpp"
+
+namespace ck::todo {
+
+enum class DueStatus : std::uint8_t {
+    None,
+    Overdue,
+    Today,
+    Upcoming,
+};
+
+enum class TableColumn : int {
+    Id = 0,
+    Title = 1,
+    Lane = 2,
+    Priority = 3,
+    Due = 4,
+    Color = 5,
+    Modified = 6,
+    ModifiedBy = 7,
+    Count = 8,
+};
+
+struct TableRowItem {
+    TaskId task_id;
+    LaneId lane_id;
+    std::string id_text;
+    std::string title;
+    std::string lane_title;
+    Priority priority = Priority::Normal;
+    std::string priority_text;
+    std::string due_text;
+    std::string due_sort_key;
+    DueStatus due_status = DueStatus::None;
+    std::optional<TodoColor> color;
+    std::string color_text;
+    std::string modified_at;
+    std::string modified_by;
+};
+
+struct ColorSpec {
+    TodoColor color;
+    const char* json_name;
+    const char* label;
+    const char* hex_rgb;
+    bool light_text;
+};
+
+const std::vector<ColorSpec>& all_color_specs();
+const ColorSpec* find_color_spec(TodoColor color);
+const char* priority_label(Priority p) noexcept;
+const char* priority_badge(Priority p) noexcept;
+const char* sort_mode_label(SortMode s) noexcept;
+std::string format_due(const std::optional<IsoDate>& date,
+                       const std::optional<IsoTime>& time);
+DueStatus classify_due(const std::optional<IsoDate>& date,
+                       const std::optional<IsoDate>& today);
+
+bool task_matches_filter(const Task& task,
+                         std::string_view lane_title,
+                         std::string_view filter_query);
+
+std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
+                                                 BoardId board_id,
+                                                 std::string_view filter_query,
+                                                 const std::optional<IsoDate>& today);
+
+int compare_table_rows(const TableRowItem& a,
+                       const TableRowItem& b,
+                       TableColumn column,
+                       bool ascending);
+
+struct DropCardBox {
+    TaskId task_id;
+    int y_top = 0;
+    int height = 0;
+};
+
+// Given a pointer Y coordinate (in the same coordinate space as cards) and the
+// list of cards in a Manual-sorted lane, returns the TaskId before which the
+// dragged task should be inserted (or std::nullopt to append at the end).
+std::optional<TaskId> compute_manual_drop_before(const std::vector<DropCardBox>& cards,
+                                                 TaskId dragged_task_id,
+                                                 int pointer_y);
+
+}  // namespace ck::todo

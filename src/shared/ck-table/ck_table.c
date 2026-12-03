@@ -257,8 +257,8 @@ static int ck_table_virtual_compare_rows(const void *a, const void *b)
             if (!sb) sb = "";
             cmp = strcoll(sa, sb);
         }
+        if (table->sort_direction == TABLE_SORT_DESCENDING) cmp = -cmp;
     }
-    if (table->sort_direction == TABLE_SORT_DESCENDING) cmp = -cmp;
     if (cmp == 0) cmp = ia - ib;
     return cmp;
 }
@@ -1156,6 +1156,23 @@ CkTable *ck_table_create_virtual(Widget parent, const char *name,
     GridLayout *grid = gridlayout_create(scroll, "ckTableGrid", column_count);
     if (grid) {
         table->grid = grid;
+        Boolean has_weights = False;
+        for (int i = 0; i < column_count; ++i) {
+            if (columns[i].width > 0) {
+                has_weights = True;
+                break;
+            }
+        }
+        if (has_weights) {
+            int *weights = (int *)calloc((size_t)column_count, sizeof(int));
+            if (weights) {
+                for (int i = 0; i < column_count; ++i) {
+                    weights[i] = columns[i].width > 0 ? columns[i].width : 10;
+                }
+                gridlayout_set_column_weights(grid, weights, column_count);
+                free(weights);
+            }
+        }
         gridlayout_set_row_spacing(grid, 4);
         Widget grid_widget = gridlayout_get_widget(grid);
         XtVaSetValues(scroll, XmNworkWindow, grid_widget, NULL);

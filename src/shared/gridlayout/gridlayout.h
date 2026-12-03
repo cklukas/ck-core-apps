@@ -6,6 +6,7 @@
 typedef struct GridLayout GridLayout;
 
 GridLayout *gridlayout_create(Widget parent, const char *name, int columns);
+void gridlayout_set_column_weights(GridLayout *layout, const int *weights, int count);
 void gridlayout_destroy(GridLayout *layout);
 Widget gridlayout_get_widget(GridLayout *layout);
 

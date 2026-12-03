@@ -6,7 +6,7 @@ description: Complete directory of desktop utilities, live companions, browser, 
 
 # Application catalogue
 
-`ck-core-apps` builds **26 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
+`ck-core-apps` builds **27 native Motif programs** grouped into desktop tools, live desktop companions, and games/demos. Select any binary below for its full CLI options, keyboard shortcuts, configuration paths, and session behavior.
 
 ## Desktop tools
 
@@ -28,6 +28,7 @@ description: Complete directory of desktop utilities, live companions, browser, 
 | [`ck-audio`](tools/ck-audio.md) | Winamp-inspired native Motif audio & MIDI player (`.mp3`, `.flac`, `.ogg`, `.opus`, `.wav`, `.m4a`, `.mid`, `.m3u`, `.pls`) with collapsible 10-band graphic equalizer, playlist editor, smooth equal-power crossfading, real-time spectrum/oscilloscope LCD, dynamic desktop icons, and a bundled 10-track public-domain J.S. Bach demo playlist. | `~/.config/ck-core/ck-audio.{conf,m3u}` + CDE session |
 | [`ck-video`](tools/ck-video.md) | Single-instance FFmpeg multimedia video player (`.mp4`, `.mkv`, `.webm`, `.mov`, `.avi`) with 100% edge-to-edge center-cropped live minimized desktop icons, on-demand HD–4K seamless Plasma demo with atmospheric audio, subtitles, and PNG frame capture. | `~/.config/ck-core/ck-video.conf` + CDE session |
 | [`ck-tasks`](tools/ck-tasks.md) | Actionable multi-tab system monitor with process `SIGTERM`/`SIGKILL`/`renice`, live Cairo CPU/RAM/per-core history plots, `/proc/net/dev` RX/TX throughput meters, `systemd` service Start/Stop/Restart, and AT-SPI2 `CkTable` semantic table access. | CDE session (`geometry`, active tab) |
+| [`ck-todo-gui`](tools/ck-todo-gui.md) | Native Motif Kanban board (with fluent pane-to-pane drag-and-drop) and sortable `CkTable` GUI counterpart to `ck-todo`, sharing `todo.json` (schema v2), daily backups, internal archives, and optimistic concurrency. | `$XDG_CONFIG_HOME/ck-utilities/todo` + CDE session |
 | [`ck-magnifier`](tools/ck-magnifier.md) | Full-screen cursor-tracking X11 screen magnifier (`100%`–`400%`) using `XComposite` off-screen window pixmaps and click-through `XFixes` input shapes (`Super+=` / `Super+-` / `Super+0`). | Singleton X11 IPC (`_CK_MAGNIFIER_OWNER`, `_CK_MAGNIFIER_ZOOM`) |
 
 | Sound & MIDI (`ck-sound`) | MIDI Player (`ck-midi`) |

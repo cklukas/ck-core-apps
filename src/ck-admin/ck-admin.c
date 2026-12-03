@@ -1219,6 +1219,23 @@ static Widget create_tab_page(const char *name, const char *tab_title) {
     return page;
 }
 
+/* The realized shell has the content's preferred size. Keep it within the
+ * screen so small displays still get a usable window; the form then lays
+ * the tabs out in the space that remains. */
+static void fit_initial_size_to_screen(void) {
+    Screen *scr = XtScreen(g_adm.toplevel);
+    Dimension w = 0, h = 0;
+    XtVaGetValues(g_adm.toplevel, XmNwidth, &w, XmNheight, &h, NULL);
+    int max_w = WidthOfScreen(scr) * 9 / 10;
+    int max_h = HeightOfScreen(scr) * 9 / 10;
+    int new_w = (int)w > max_w ? max_w : (int)w;
+    int new_h = (int)h > max_h ? max_h : (int)h;
+    if (new_w > 0 && new_h > 0 && (new_w != (int)w || new_h != (int)h)) {
+        XtVaSetValues(g_adm.toplevel, XmNwidth, (Dimension)new_w,
+                      XmNheight, (Dimension)new_h, NULL);
+    }
+}
+
 static void build_admin_ui(void) {
     g_adm.main_win = XtVaCreateManagedWidget("adminMainWin", xmMainWindowWidgetClass,
                                              g_adm.toplevel, NULL);
@@ -1246,9 +1263,11 @@ static void build_admin_ui(void) {
     XtVaSetValues(mbar, XmNmenuHelpWidget, help_cas, NULL);
     add_menu_btn(help_pd, "About System Administration...", about_admin_cb, NULL);
 
+    /* No fixed width: the form takes the preferred size of the tab stack
+     * (tab row and every page) and the status line, so the window opens
+     * wide enough at any font size and display scale. */
     Widget work = XtVaCreateManagedWidget(
-        "adminWorkForm", xmFormWidgetClass, g_adm.main_win,
-        XmNwidth, 700, NULL
+        "adminWorkForm", xmFormWidgetClass, g_adm.main_win, NULL
     );
     XtVaSetValues(g_adm.main_win, XmNmenuBar, mbar, XmNworkWindow, work, NULL);
 
@@ -1302,6 +1321,7 @@ static void build_admin_ui(void) {
     );
 
     Widget prev_anchor = def_sep1;
+    Widget cat_lbls[CK_DEFAULT_COUNT];
     for (int c = 0; c < CK_DEFAULT_COUNT; ++c) {
         g_adm.def_pulldowns[c] = XmCreatePulldownMenu(p0, "defPD", NULL, 0);
         Arg oa[10];
@@ -1319,14 +1339,11 @@ static void build_admin_ui(void) {
         char lbl_txt[64];
         snprintf(lbl_txt, sizeof(lbl_txt), "%s:", ck_admin_category_label((CkDefaultAppCategory)c));
         XmString lxs = XmStringCreateLocalized(lbl_txt);
-        XtVaCreateManagedWidget(
+        cat_lbls[c] = XtVaCreateManagedWidget(
             "defCatLbl", xmLabelWidgetClass, p0,
             XmNlabelString, lxs,
             XmNalignment, XmALIGNMENT_BEGINNING,
             XmNleftAttachment, XmATTACH_FORM,
-            XmNrightAttachment, XmATTACH_WIDGET,
-            XmNrightWidget, g_adm.def_opt_menus[c],
-            XmNrightOffset, 8,
             XmNtopAttachment, XmATTACH_OPPOSITE_WIDGET,
             XmNtopWidget, g_adm.def_opt_menus[c],
             XmNbottomAttachment, XmATTACH_OPPOSITE_WIDGET,
@@ -1335,6 +1352,19 @@ static void build_admin_ui(void) {
         );
         XmStringFree(lxs);
         prev_anchor = g_adm.def_opt_menus[c];
+    }
+    /* Line the option menus up after the widest category label, measured
+     * in the actual font, so the labels are not cut off at larger scales. */
+    Dimension cat_w = 0;
+    for (int c = 0; c < CK_DEFAULT_COUNT; ++c) {
+        Dimension w = 0;
+        XtVaGetValues(cat_lbls[c], XmNwidth, &w, NULL);
+        if (w > cat_w) cat_w = w;
+    }
+    if (cat_w > 0) {
+        for (int c = 0; c < CK_DEFAULT_COUNT; ++c) {
+            XtVaSetValues(g_adm.def_opt_menus[c], XmNleftOffset, (int)cat_w + 12, NULL);
+        }
     }
 
     Widget def_sep2 = XtVaCreateManagedWidget(
@@ -1352,8 +1382,6 @@ static void build_admin_ui(void) {
         XmNtopAttachment, XmATTACH_WIDGET,
         XmNtopWidget, def_sep2,
         XmNtopOffset, 8,
-        XmNbottomAttachment, XmATTACH_FORM,
-        XmNbottomOffset, 4,
         XmNleftAttachment, XmATTACH_FORM,
         NULL
     );
@@ -1681,8 +1709,11 @@ int main(int argc, char **argv) {
     ck_admin_model_load_all(&g_adm.model);
     build_admin_ui();
 
+    XtSetMappedWhenManaged(g_adm.toplevel, False);
     XtRealizeWidget(g_adm.toplevel);
+    fit_initial_size_to_screen();
     session_apply_geometry(g_adm.toplevel, g_adm.session_data, "x", "y", "w", "h");
+    XtMapWidget(g_adm.toplevel);
 
     XClassHint ch = {
         .res_name = (char *)"ck-admin",

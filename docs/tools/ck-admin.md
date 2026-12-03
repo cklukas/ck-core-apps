@@ -17,6 +17,16 @@ description: Native Motif XmTabStack console for XDG Default Applications (mimea
 | **Firmware Updates** | `firmware` | `org.freedesktop.fwupd` (`/` on `org.freedesktop.fwupd`) | Queries `DaemonVersion`, enumerates hardware firmware devices (`GetDevices`) and available releases (`GetReleases`), highlights field-updatable components with pending firmware updates, and triggers metadata refresh (`RefreshMetadata`). |
 | **Users** | `users` | `org.freedesktop.Accounts` (accountsservice) | Lists the human user accounts (system accounts are hidden) with full name, account type, lock and automatic-login state, home folder, shell and last login. **Add User...** creates a Standard or Administrator account, **Set Password...** changes a password, **Delete User...** removes an account and optionally its home folder, and the full name, **Administrator**, **Account locked** and **Log in automatically** settings are edited in place. |
 
+## Window size
+
+The window opens at the size its content needs: the full tab row with all four
+tabs, and the widest label, status line and control row of any tab, measured
+in the current font at the current display scale. On the **Default
+Applications** tab the selection menus line up after the widest category
+label. On a screen too small for that size the window opens at nine tenths of
+the screen width and height instead. A size saved with `-session` takes
+precedence.
+
 ## Users
 
 The **Users** tab needs the `accountsservice` daemon, which Ubuntu and Debian

@@ -522,9 +522,16 @@ int main(void) {
         assert(model.firmware.device_count == 1);
         assert(model.firmware.updates_count == 1);
         assert(strcmp(model.firmware.devices[0].available_version, "GXA7801Q") == 0);
+        /* Plain ASCII separators: the em dash used before rendered as
+         * "—0" with some Xft fonts. */
+        assert(strcmp(model.firmware.status_msg,
+                      "fwupd 2.0.4-cktest: 1 hardware device(s) enumerated, "
+                      "1 firmware update(s) available.") == 0);
 
         assert(ck_admin_firmware_refresh(&model.firmware, err, sizeof(err)));
         assert(strcmp(model.firmware.devices[0].available_version, "GXA7902Q") == 0);
+        assert(strcmp(model.firmware.status_msg,
+                      "Metadata refreshed: fwupd 2.0.4-cktest (1 device(s), 1 update(s)).") == 0);
 
         char json[8192];
         ck_admin_format_summary_json(&model, "firmware", json, sizeof(json));

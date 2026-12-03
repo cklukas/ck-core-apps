@@ -842,7 +842,7 @@ void ck_admin_firmware_load(CkFirmwareState *state) {
     dbus_error_free(&err);
     if (!conn) {
         safe_copy(state->status_msg, sizeof(state->status_msg),
-                  "D-Bus unavailable — cannot contact org.freedesktop.fwupd");
+                  "D-Bus unavailable: cannot contact org.freedesktop.fwupd");
         return;
     }
 
@@ -957,7 +957,7 @@ void ck_admin_firmware_load(CkFirmwareState *state) {
                   "fwupd service (org.freedesktop.fwupd) is not active on this machine.");
     } else {
         snprintf(state->status_msg, sizeof(state->status_msg),
-                 "fwupd %s — %d hardware device(s) enumerated, %d firmware update(s) available.",
+                 "fwupd %s: %d hardware device(s) enumerated, %d firmware update(s) available.",
                  state->daemon_version[0] ? state->daemon_version : "active",
                  state->device_count, state->updates_count);
     }
@@ -1004,7 +1004,7 @@ bool ck_admin_firmware_refresh(CkFirmwareState *state, char *err_buf, size_t err
         ck_admin_firmware_load(state);
         if (ok) {
             snprintf(state->status_msg, sizeof(state->status_msg),
-                     "Metadata refreshed — fwupd %s (%d device(s), %d update(s)).",
+                     "Metadata refreshed: fwupd %s (%d device(s), %d update(s)).",
                      state->daemon_version[0] ? state->daemon_version : "active",
                      state->device_count, state->updates_count);
         }

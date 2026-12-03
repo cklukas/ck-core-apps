@@ -40,8 +40,9 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
   - `CefKeyboardHandler` intercepts browser shortcuts even when focus is inside the embedded Chromium viewport.
 - **Downloads Manager & native Motif web dialogs:**
   - Auto-saves downloads to `~/Downloads` (with `file (1).ext` collision numbering) or prompts via `XmFileSelectionDialog` when configured in Preferences.
-  - **Downloads Manager (`Ctrl+J`)**: Lists active and completed downloads with **Pause / Resume**, **Cancel**, **Open File**, and **Clear Completed**.
-  - Native Motif dialogs for JavaScript `alert` / `confirm` / `prompt` / `beforeunload`, `<input type="file">` file choosers, HTTP Basic/Digest authentication (masked password), and site permission requests with a **"Remember for this site"** option.
+  - **Downloads Manager (`Ctrl+J`)**: Lists active and completed downloads (with a `"No downloads yet."` empty state) with **Pause / Resume**, **Cancel**, **Open File**, **Show in Folder** (`dtfile` with `xdg-open` fallback), and **Clear Completed**.
+  - Native Motif dialogs for JavaScript `alert` / `confirm` / `prompt` / `beforeunload`, `<input type="file">` file choosers, HTTP Basic/Digest authentication (masked password), and site permission requests with a **"Remember for this site"** option. All secondary dialogs wire `Enter` (default action), `Esc` (cancel/close), and `WM_DELETE_WINDOW` consistently.
+  - **Unicode & international URL display:** Shares an Xft Unicode `XmRenderTable` across tabs, the address bar, status bar, Bookmarks Bar, Bookmark Manager, History Manager, Downloads Manager, and autocomplete lists, and decodes valid non-ASCII UTF-8 percent-encoded URL paths and queries for readable display while preserving raw URLs for navigation and copy.
 - **Browsing History (`Ctrl+H`) & Preferences (`Edit → Preferences...`):**
   - Searchable History Manager backed by `ck-browser-history.tsv` with Open, Open in New Tab, Delete, and Clear History.
   - Tabbed Preferences dialog (**General**, **Search**, **Downloads**, **Privacy**) persisted in `ck-browser.conf`, including clearing history, saved site permissions, and cookies.
@@ -89,7 +90,8 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
 Because the binary CEF distribution is large, it is fetched on demand outside Git before building `ck-browser`:
 
 ```sh
-./download_cef.sh          # downloads latest stable linux64 or linuxarm64 CEF into third_party/cef/
+./download_cef.sh                      # downloads latest stable linux64 or linuxarm64 CEF into third_party/cef/ (SHA-1 verified, with SwiftShader Vulkan libs)
+./download_cef.sh --version 156.0.33   # optional: pin a specific CEF or Chromium version (or set CEF_VERSION)
 make -j6 ck-browser \
   MOTIF_PREFIX=/opt/ck-core-motif \
   CDE_PREFIX=/opt/ck-core-cde \

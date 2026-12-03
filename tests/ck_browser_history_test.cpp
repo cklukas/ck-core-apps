@@ -36,6 +36,33 @@ int main()
     assert(ck_browser_build_search_url("https://duckduckgo.com/?q=%s", "hello world & more") ==
            "https://duckduckgo.com/?q=hello+world+%26+more");
 
+    /* Readable UTF-8 URL display decoding */
+    assert(ck_browser_format_url_for_display(
+               "https://ru.wikipedia.org/wiki/%D0%97%D0%B0%D0%B3%D0%BB%D0%B0%D0%B2%D0%BD%D0%B0%D1%8F_%D1%81%D1%82%D1%80%D0%B0%D0%BD%D0%B8%D1%86%D0%B0") ==
+           "https://ru.wikipedia.org/wiki/\xD0\x97\xD0\xB0\xD0\xB3\xD0\xBB\xD0\xB0\xD0\xB2\xD0\xBD\xD0\xB0\xD1\x8F_\xD1\x81\xD1\x82\xD1\x80\xD0\xB0\xD0\xBD\xD0\xB8\xD1\x86\xD0\xB0");
+    /* CJK 3-byte UTF-8 and query param with preserved ASCII %20 / %26 */
+    assert(ck_browser_format_url_for_display(
+               "https://ja.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC?q=a%20b%26c") ==
+           "https://ja.wikipedia.org/wiki/\xE6\x97\xA5\xE6\x9C\xAC?q=a%20b%26c");
+    /* Invalid UTF-8 bytes and truncated sequences remain percent-encoded */
+    assert(ck_browser_format_url_for_display("https://example.org/%FF%FE/%D0") ==
+           "https://example.org/%FF%FE/%D0");
+    /* Bidi override (U+202E = E2 80 AE) remains percent-encoded */
+    assert(ck_browser_format_url_for_display("https://example.org/%E2%80%AEtest") ==
+           "https://example.org/%E2%80%AEtest");
+    /* Non-authority schemes (data:) and plain URLs remain untouched */
+    assert(ck_browser_format_url_for_display("data:text/plain,%D0%97") ==
+           "data:text/plain,%D0%97");
+    assert(ck_browser_format_url_for_display("https://example.org/plain") ==
+           "https://example.org/plain");
+    /* 4-byte UTF-8 emoji, file:// UTF-8 paths, overlong/surrogate/out-of-range rejection */
+    assert(ck_browser_format_url_for_display("https://example.org/%F0%9F%98%80") ==
+           "https://example.org/\xF0\x9F\x98\x80");
+    assert(ck_browser_format_url_for_display("file:///tmp/%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82.html") ==
+           "file:///tmp/\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82.html");
+    assert(ck_browser_format_url_for_display("https://example.org/%C0%AF/%E0%80%AF/%ED%A0%80/%F4%90%80%80") ==
+           "https://example.org/%C0%AF/%E0%80%AF/%ED%A0%80/%F4%90%80%80");
+
     /* History persistence, dedup, cap, search, remove, clear */
     const char *tmp_base = getenv("TMPDIR");
     if (!tmp_base || !tmp_base[0]) tmp_base = ".";

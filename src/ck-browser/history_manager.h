@@ -28,6 +28,9 @@ bool ck_browser_input_is_url(const std::string &input);
 /* URL-encodes query and substitutes %s in url_template. */
 std::string ck_browser_build_search_url(const std::string &url_template, const std::string &query);
 
+/* Decodes valid non-ASCII UTF-8 percent-encoded sequences in path/query/fragment for readable display. */
+std::string ck_browser_format_url_for_display(const std::string &url);
+
 class HistoryManager {
 public:
     explicit HistoryManager(const std::string &storage_path = "", size_t max_entries = 5000);

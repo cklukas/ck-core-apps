@@ -2229,6 +2229,9 @@ std::string BrowserApp::build_cache_path(const std::string &suffix) const
     return cache_path;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((no_stack_protector))
+#endif
 int BrowserApp::run_cef_preflight(int argc, char *argv[], CefRefPtr<CefApp> cef_app, BrowserPreflightState *state) const
 {
     if (!state) return -1;
@@ -2260,7 +2263,14 @@ int BrowserApp::run_cef_preflight(int argc, char *argv[], CefRefPtr<CefApp> cef_
     int exit_code = CefExecuteProcess(main_args, cef_app, nullptr);
     fprintf(stderr, "[ck-browser] cef_execute_process result=%d\n", exit_code);
     if (exit_code >= 0) {
-        return exit_code;
+        /*
+         * Chromium's --change-stack-guard-on-fork rotates the glibc TLS stack
+         * canary inside forked zygote children while our outer C++ frames are
+         * already live. Terminate immediately via _exit() rather than
+         * unwinding stack frames whose saved canary no longer matches.
+         */
+        fflush(NULL);
+        _exit(exit_code);
     }
 
     state->has_startup_url = parse_startup_url_arg(argc, argv, &state->startup_url);

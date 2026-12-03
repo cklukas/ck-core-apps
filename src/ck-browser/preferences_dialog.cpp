@@ -99,7 +99,7 @@ static void on_prefs_dl_browse_ok(Widget w, XtPointer cd, XtPointer call)
         XmTextFieldSetString(ctx->dl_dir_field, dir);
     }
     if (dir) XtFree(dir);
-    XtDestroyWidget(w);
+    ck_browser_destroy_dialog_widget(w);
 }
 
 static void on_prefs_dl_browse(Widget w, XtPointer cd, XtPointer call)
@@ -115,7 +115,10 @@ static void on_prefs_dl_browse(Widget w, XtPointer cd, XtPointer call)
                   NULL);
     XmStringFree(title);
     XtAddCallback(dlg, XmNokCallback, on_prefs_dl_browse_ok, ctx);
-    XtAddCallback(dlg, XmNcancelCallback, (XtCallbackProc)XtDestroyWidget, dlg);
+    XtAddCallback(dlg, XmNcancelCallback, ck_browser_destroy_dialog_cb, dlg);
+    ck_browser_configure_dialog(dlg,
+                                XmFileSelectionBoxGetChild(dlg, XmDIALOG_OK_BUTTON),
+                                XmFileSelectionBoxGetChild(dlg, XmDIALOG_CANCEL_BUTTON));
     XtManageChild(dlg);
 }
 
@@ -245,14 +248,14 @@ static void on_prefs_apply_and_close(Widget w, XtPointer cd, XtPointer call)
     BrowserApp::instance().reload_privacy_settings();
 
     set_status_label_text("Preferences saved");
-    if (ctx->dialog) XtDestroyWidget(ctx->dialog);
+    if (ctx->dialog) ck_browser_destroy_dialog_widget(ctx->dialog);
 }
 
 static void on_prefs_cancel(Widget w, XtPointer cd, XtPointer call)
 {
     (void)w; (void)call;
     PrefsCtx *ctx = (PrefsCtx *)cd;
-    if (ctx && ctx->dialog) XtDestroyWidget(ctx->dialog);
+    if (ctx && ctx->dialog) ck_browser_destroy_dialog_widget(ctx->dialog);
 }
 
 static void on_prefs_destroy(Widget w, XtPointer cd, XtPointer call)
@@ -677,6 +680,7 @@ void ck_browser_show_preferences_dialog(Widget toplevel, const PreferencesCallba
                                             XmNrightAttachment, XmATTACH_FORM,
                                             NULL);
 
+    ck_browser_configure_dialog(form, ok_btn, cancel_btn);
     XtManageChild(form);
 }
 
@@ -794,6 +798,7 @@ void ck_browser_show_ssl_certificate_dialog(Widget toplevel, BrowserTab *tab)
     XtSetArg(targs[tn], XmNscrollHorizontal, False); tn++;
     XtSetArg(targs[tn], XmNvalue, const_cast<char *>(text.c_str())); tn++;
     Widget txt = XmCreateScrolledText(form, const_cast<char *>("sslCertText"), targs, tn);
+    ck_browser_apply_unicode_font(txt);
     XtManageChild(txt);
     g_ssl_cert_text = txt;
 
@@ -810,5 +815,6 @@ void ck_browser_show_ssl_certificate_dialog(Widget toplevel, BrowserTab *tab)
                   XmNbottomOffset, 10,
                   NULL);
 
+    ck_browser_configure_dialog(form, close_btn, close_btn);
     XtManageChild(form);
 }

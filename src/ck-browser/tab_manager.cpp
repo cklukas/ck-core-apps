@@ -1,5 +1,6 @@
 #include "tab_manager.h"
 #include "bookmark_manager.h"
+#include "history_manager.h"
 #include "zoom_store.h"
 
 #include <Xm/DrawingA.h>
@@ -701,25 +702,31 @@ BrowserTab *TabManager::openNewTab(const std::string &url, bool select)
 void TabManager::registerUrlField(Widget url_field)
 {
     url_field_ = url_field;
+    ck_browser_apply_unicode_font(url_field_);
 }
 
 void TabManager::registerStatusLabel(Widget status_label)
 {
     status_label_ = status_label;
+    ck_browser_apply_unicode_font(status_label_);
 }
 
 void TabManager::updateUrlField(BrowserTab *tab)
 {
     if (!url_field_ || !tab || tab != current_tab_) return;
-    const char *value = display_url_for_tab(tab);
-    XmTextFieldSetString(url_field_, const_cast<char *>(value ? value : ""));
+    const char *raw = display_url_for_tab(tab);
+    std::string display = ck_browser_format_url_for_display(raw ? raw : "");
+    XmTextFieldSetString(url_field_, const_cast<char *>(display.c_str()));
 }
 
 void TabManager::setStatusText(const char *text)
 {
     if (!status_label_) return;
-    const char *display = text ? text : "";
-    XmString xm_text = XmStringCreateLocalized(const_cast<char *>(display));
+    std::string display = text ? text : "";
+    if (display.find("://") != std::string::npos && display.find('%') != std::string::npos) {
+        display = ck_browser_format_url_for_display(display);
+    }
+    XmString xm_text = XmStringCreateLocalized(const_cast<char *>(display.c_str()));
     XtVaSetValues(status_label_, XmNlabelString, xm_text, NULL);
     XmStringFree(xm_text);
 }

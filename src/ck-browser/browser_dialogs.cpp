@@ -14,10 +14,12 @@
 #include <Xm/ToggleB.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <set>
+#include <sys/wait.h>
 #include <unistd.h>
 
 extern "C" {
@@ -33,6 +35,11 @@ Widget g_dialogs_toplevel = NULL;
 Widget g_downloads_status_button = NULL;
 Widget g_downloads_dialog = NULL;
 Widget g_downloads_list = NULL;
+Widget g_dl_pause_btn = NULL;
+Widget g_dl_cancel_btn = NULL;
+Widget g_dl_open_btn = NULL;
+Widget g_dl_folder_btn = NULL;
+Widget g_dl_clear_btn = NULL;
 PermissionStore g_permission_store;
 bool g_permission_store_loaded = false;
 
@@ -110,37 +117,49 @@ static void refresh_downloads_ui()
         if (sel_pos) XtFree((char *)sel_pos);
 
         XmListDeleteAllItems(g_downloads_list);
-        for (const auto &d : g_downloads) {
-            std::string state;
-            if (d.complete) {
-                state = "Completed";
-            } else if (d.canceled) {
-                state = "Canceled";
-            } else if (d.paused) {
-                state = "Paused";
-            } else if (d.percent >= 0) {
-                state = std::to_string(d.percent) + "%";
-            } else {
-                state = "Downloading";
+        if (g_downloads.empty()) {
+            XmString placeholder = make_xm("No downloads yet.");
+            XmListAddItemUnselected(g_downloads_list, placeholder, 0);
+            XmStringFree(placeholder);
+        } else {
+            for (const auto &d : g_downloads) {
+                std::string state;
+                if (d.complete) {
+                    state = "Completed";
+                } else if (d.canceled) {
+                    state = "Canceled";
+                } else if (d.paused) {
+                    state = "Paused";
+                } else if (d.percent >= 0) {
+                    state = std::to_string(d.percent) + "%";
+                } else {
+                    state = "Downloading";
+                }
+                std::string size_str = ck_browser_format_bytes(d.received_bytes);
+                if (d.total_bytes > 0) {
+                    size_str += " / " + ck_browser_format_bytes(d.total_bytes);
+                }
+                std::string row = d.filename + "  [" + state + " - " + size_str + "]";
+                XmString xm = make_xm(row);
+                XmListAddItemUnselected(g_downloads_list, xm, 0);
+                XmStringFree(xm);
             }
-            std::string size_str = ck_browser_format_bytes(d.received_bytes);
-            if (d.total_bytes > 0) {
-                size_str += " / " + ck_browser_format_bytes(d.total_bytes);
+            if (keep_pos > 0 && keep_pos <= (int)g_downloads.size()) {
+                XmListSelectPos(g_downloads_list, keep_pos, False);
             }
-            std::string row = d.filename + "  [" + state + " - " + size_str + "]";
-            XmString xm = make_xm(row);
-            XmListAddItemUnselected(g_downloads_list, xm, 0);
-            XmStringFree(xm);
         }
-        if (keep_pos > 0 && keep_pos <= (int)g_downloads.size()) {
-            XmListSelectPos(g_downloads_list, keep_pos, False);
-        }
+        Boolean has_items = g_downloads.empty() ? False : True;
+        if (g_dl_pause_btn) XtSetSensitive(g_dl_pause_btn, has_items);
+        if (g_dl_cancel_btn) XtSetSensitive(g_dl_cancel_btn, has_items);
+        if (g_dl_open_btn) XtSetSensitive(g_dl_open_btn, has_items);
+        if (g_dl_folder_btn) XtSetSensitive(g_dl_folder_btn, has_items);
+        if (g_dl_clear_btn) XtSetSensitive(g_dl_clear_btn, has_items);
     }
 }
 
 static DownloadRecord *selected_download_record()
 {
-    if (!g_downloads_list) return nullptr;
+    if (!g_downloads_list || g_downloads.empty()) return nullptr;
     int *pos = NULL;
     int count = 0;
     if (!XmListGetSelectedPos(g_downloads_list, &pos, &count) || count <= 0) {
@@ -179,16 +198,53 @@ static void on_dl_cancel(Widget w, XtPointer cd, XtPointer call)
     refresh_downloads_ui();
 }
 
+static void spawn_detached_open(const std::string &target, bool show_in_folder)
+{
+    if (target.empty()) return;
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        setsid();
+        pid_t grand = fork();
+        if (grand == 0) {
+            if (show_in_folder) {
+                execlp("dtfile", "dtfile", "-dir", target.c_str(), (char *)NULL);
+                execl("/usr/dt/bin/dtfile", "dtfile", "-dir", target.c_str(), (char *)NULL);
+            }
+            execlp("xdg-open", "xdg-open", target.c_str(), (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+}
+
 static void on_dl_open_file(Widget w, XtPointer cd, XtPointer call)
 {
     (void)w; (void)cd; (void)call;
     DownloadRecord *rec = selected_download_record();
     if (!rec || rec->full_path.empty()) return;
-    pid_t pid = fork();
-    if (pid == 0) {
-        execlp("xdg-open", "xdg-open", rec->full_path.c_str(), (char *)NULL);
-        _exit(127);
+    spawn_detached_open(rec->full_path, false);
+}
+
+static void on_dl_show_in_folder(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)cd; (void)call;
+    DownloadRecord *rec = selected_download_record();
+    std::string dir;
+    if (rec && !rec->full_path.empty()) {
+        size_t slash = rec->full_path.rfind('/');
+        if (slash != std::string::npos && slash > 0) {
+            dir = rec->full_path.substr(0, slash);
+        } else if (slash == 0) {
+            dir = "/";
+        }
     }
+    if (dir.empty()) {
+        dir = get_configured_download_dir();
+    }
+    spawn_detached_open(dir, true);
 }
 
 static void on_dl_clear_completed(Widget w, XtPointer cd, XtPointer call)
@@ -214,6 +270,11 @@ static void on_dl_destroy(Widget w, XtPointer cd, XtPointer call)
     (void)w; (void)cd; (void)call;
     g_downloads_dialog = NULL;
     g_downloads_list = NULL;
+    g_dl_pause_btn = NULL;
+    g_dl_cancel_btn = NULL;
+    g_dl_open_btn = NULL;
+    g_dl_folder_btn = NULL;
+    g_dl_clear_btn = NULL;
 }
 
 /* Save-as prompt context for download_always_ask == 1 */
@@ -235,7 +296,7 @@ static void on_save_download_ok(Widget w, XtPointer cd, XtPointer call)
         }
     }
     if (path) XtFree(path);
-    XtDestroyWidget(w);
+    ck_browser_destroy_dialog_widget(w);
 }
 
 static void on_save_download_cancel(Widget w, XtPointer cd, XtPointer call)
@@ -245,7 +306,7 @@ static void on_save_download_cancel(Widget w, XtPointer cd, XtPointer call)
     if (ctx && !ctx->resolved) {
         ctx->resolved = true;
     }
-    XtDestroyWidget(w);
+    ck_browser_destroy_dialog_widget(w);
 }
 
 static void on_save_download_destroy(Widget w, XtPointer cd, XtPointer call)
@@ -279,7 +340,7 @@ static void on_js_dialog_ok(Widget w, XtPointer cd, XtPointer call)
             ctx->callback->Continue(true, user_input);
         }
     }
-    XtDestroyWidget(w);
+    ck_browser_destroy_dialog_widget(w);
 }
 
 static void on_js_dialog_cancel(Widget w, XtPointer cd, XtPointer call)
@@ -292,7 +353,7 @@ static void on_js_dialog_cancel(Widget w, XtPointer cd, XtPointer call)
             ctx->callback->Continue(false, "");
         }
     }
-    XtDestroyWidget(w);
+    ck_browser_destroy_dialog_widget(w);
 }
 
 static void on_js_dialog_destroy(Widget w, XtPointer cd, XtPointer call)
@@ -327,7 +388,7 @@ static void on_file_dialog_ok(Widget w, XtPointer cd, XtPointer call)
         }
     }
     if (path) XtFree(path);
-    XtDestroyWidget(w);
+    ck_browser_destroy_dialog_widget(w);
 }
 
 static void on_file_dialog_cancel(Widget w, XtPointer cd, XtPointer call)
@@ -338,7 +399,7 @@ static void on_file_dialog_cancel(Widget w, XtPointer cd, XtPointer call)
         ctx->resolved = true;
         if (ctx->callback) ctx->callback->Cancel();
     }
-    XtDestroyWidget(w);
+    ck_browser_destroy_dialog_widget(w);
 }
 
 static void on_file_dialog_destroy(Widget w, XtPointer cd, XtPointer call)
@@ -398,7 +459,7 @@ static void on_auth_ok(Widget w, XtPointer cd, XtPointer call)
             ctx->callback->Continue(user, ctx->password_real);
         }
     }
-    if (ctx->dialog) XtDestroyWidget(ctx->dialog);
+    if (ctx->dialog) ck_browser_destroy_dialog_widget(ctx->dialog);
 }
 
 static void on_auth_cancel(Widget w, XtPointer cd, XtPointer call)
@@ -410,7 +471,7 @@ static void on_auth_cancel(Widget w, XtPointer cd, XtPointer call)
         ctx->resolved = true;
         if (ctx->callback) ctx->callback->Cancel();
     }
-    if (ctx->dialog) XtDestroyWidget(ctx->dialog);
+    if (ctx->dialog) ck_browser_destroy_dialog_widget(ctx->dialog);
 }
 
 static void on_auth_destroy(Widget w, XtPointer cd, XtPointer call)
@@ -445,7 +506,7 @@ static void resolve_perm_dialog(PermDialogCtx *ctx, bool allow)
     if (ctx->callback) {
         ctx->callback->Continue(allow ? CEF_PERMISSION_RESULT_ACCEPT : CEF_PERMISSION_RESULT_DENY);
     }
-    if (ctx->dialog) XtDestroyWidget(ctx->dialog);
+    if (ctx->dialog) ck_browser_destroy_dialog_widget(ctx->dialog);
 }
 
 static void on_perm_allow(Widget w, XtPointer cd, XtPointer call)
@@ -504,8 +565,8 @@ void ck_browser_show_downloads_dialog()
     int n = 0;
     XmString title = make_xm("Downloads");
     XtSetArg(args[n], XmNdialogTitle, title); n++;
-    XtSetArg(args[n], XmNwidth, 620); n++;
-    XtSetArg(args[n], XmNheight, 360); n++;
+    XtSetArg(args[n], XmNwidth, 780); n++;
+    XtSetArg(args[n], XmNheight, 380); n++;
     Widget form = XmCreateFormDialog(g_dialogs_toplevel, const_cast<char *>("downloadsDialog"), args, n);
     XmStringFree(title);
     XtAddCallback(form, XmNdestroyCallback, on_dl_destroy, NULL);
@@ -514,7 +575,7 @@ void ck_browser_show_downloads_dialog()
     XtVaSetValues(btn_row,
                   XmNorientation, XmHORIZONTAL,
                   XmNpacking, XmPACK_TIGHT,
-                  XmNspacing, 8,
+                  XmNspacing, 6,
                   XmNbottomAttachment, XmATTACH_FORM,
                   XmNbottomOffset, 10,
                   XmNleftAttachment, XmATTACH_FORM,
@@ -524,27 +585,30 @@ void ck_browser_show_downloads_dialog()
                   NULL);
     XtManageChild(btn_row);
 
-    auto add_btn = [&](const char *name, const char *label, XtCallbackProc cb) {
+    auto add_btn = [&](const char *name, const char *label, XtCallbackProc cb) -> Widget {
         XmString xm = make_xm(label);
         Widget b = XtVaCreateManagedWidget(name, xmPushButtonWidgetClass, btn_row,
                                            XmNlabelString, xm,
-                                           XmNmarginWidth, 10,
+                                           XmNmarginWidth, 8,
                                            XmNmarginHeight, 4,
                                            NULL);
         XmStringFree(xm);
         XtAddCallback(b, XmNactivateCallback, cb, NULL);
+        return b;
     };
-    add_btn("dlPauseBtn", "Pause / Resume", on_dl_pause_resume);
-    add_btn("dlCancelBtn", "Cancel", on_dl_cancel);
-    add_btn("dlOpenBtn", "Open File", on_dl_open_file);
-    add_btn("dlClearBtn", "Clear Completed", on_dl_clear_completed);
-    add_btn("dlCloseBtn", "Close", on_dl_close);
+    g_dl_pause_btn = add_btn("dlPauseBtn", "Pause / Resume", on_dl_pause_resume);
+    g_dl_cancel_btn = add_btn("dlCancelBtn", "Cancel", on_dl_cancel);
+    g_dl_open_btn = add_btn("dlOpenBtn", "Open File", on_dl_open_file);
+    g_dl_folder_btn = add_btn("dlFolderBtn", "Show in Folder", on_dl_show_in_folder);
+    g_dl_clear_btn = add_btn("dlClearBtn", "Clear Completed", on_dl_clear_completed);
+    Widget close_btn = add_btn("dlCloseBtn", "Close", on_dl_close);
 
     Arg largs[4];
     int ln = 0;
     XtSetArg(largs[ln], XmNselectionPolicy, XmSINGLE_SELECT); ln++;
     XtSetArg(largs[ln], XmNvisibleItemCount, 12); ln++;
     Widget list = XmCreateScrolledList(form, const_cast<char *>("downloadsList"), largs, ln);
+    ck_browser_apply_unicode_font(list);
     XtManageChild(list);
     Widget sw = XtParent(list);
     XtVaSetValues(sw,
@@ -562,6 +626,7 @@ void ck_browser_show_downloads_dialog()
     g_downloads_dialog = form;
     g_downloads_list = list;
     refresh_downloads_ui();
+    ck_browser_configure_dialog(form, g_dl_open_btn, close_btn);
     XtManageChild(form);
 }
 
@@ -593,6 +658,9 @@ bool ck_browser_handle_before_download(CefRefPtr<CefDownloadItem> item,
         XtAddCallback(dlg, XmNokCallback, on_save_download_ok, ctx);
         XtAddCallback(dlg, XmNcancelCallback, on_save_download_cancel, ctx);
         XtAddCallback(dlg, XmNdestroyCallback, on_save_download_destroy, ctx);
+        ck_browser_configure_dialog(dlg,
+                                    XmFileSelectionBoxGetChild(dlg, XmDIALOG_OK_BUTTON),
+                                    XmFileSelectionBoxGetChild(dlg, XmDIALOG_CANCEL_BUTTON));
         XtManageChild(dlg);
         return true;
     }
@@ -680,6 +748,18 @@ bool ck_browser_handle_js_dialog(const std::string &origin_url,
     XtAddCallback(dlg, XmNokCallback, on_js_dialog_ok, ctx);
     XtAddCallback(dlg, XmNcancelCallback, on_js_dialog_cancel, ctx);
     XtAddCallback(dlg, XmNdestroyCallback, on_js_dialog_destroy, ctx);
+    if (dialog_type == JSDIALOGTYPE_PROMPT) {
+        ck_browser_configure_dialog(dlg,
+                                    XmSelectionBoxGetChild(dlg, XmDIALOG_OK_BUTTON),
+                                    XmSelectionBoxGetChild(dlg, XmDIALOG_CANCEL_BUTTON));
+    } else if (dialog_type == JSDIALOGTYPE_CONFIRM) {
+        ck_browser_configure_dialog(dlg,
+                                    XmMessageBoxGetChild(dlg, XmDIALOG_OK_BUTTON),
+                                    XmMessageBoxGetChild(dlg, XmDIALOG_CANCEL_BUTTON));
+    } else {
+        Widget ok_b = XmMessageBoxGetChild(dlg, XmDIALOG_OK_BUTTON);
+        ck_browser_configure_dialog(dlg, ok_b, ok_b);
+    }
     XtManageChild(dlg);
     return true;
 }
@@ -723,6 +803,9 @@ bool ck_browser_handle_file_dialog(CefDialogHandler::FileDialogMode mode,
     XtAddCallback(dlg, XmNokCallback, on_file_dialog_ok, ctx);
     XtAddCallback(dlg, XmNcancelCallback, on_file_dialog_cancel, ctx);
     XtAddCallback(dlg, XmNdestroyCallback, on_file_dialog_destroy, ctx);
+    ck_browser_configure_dialog(dlg,
+                                XmFileSelectionBoxGetChild(dlg, XmDIALOG_OK_BUTTON),
+                                XmFileSelectionBoxGetChild(dlg, XmDIALOG_CANCEL_BUTTON));
     XtManageChild(dlg);
     return true;
 }
@@ -826,6 +909,7 @@ bool ck_browser_handle_auth_credentials(const std::string &host,
     XmStringFree(cancel_xm);
     XtAddCallback(cancel_btn, XmNactivateCallback, on_auth_cancel, ctx);
 
+    ck_browser_configure_dialog(form, ok_btn, cancel_btn);
     XtManageChild(form);
     return true;
 }
@@ -909,6 +993,7 @@ bool ck_browser_handle_permission_prompt(const std::string &origin,
     XmStringFree(deny_xm);
     XtAddCallback(deny_btn, XmNactivateCallback, on_perm_deny, ctx);
 
+    ck_browser_configure_dialog(form, allow_btn, deny_btn);
     XtManageChild(form);
     return true;
 }
@@ -934,7 +1019,7 @@ static void on_cert_proceed(Widget w, XtPointer cd, XtPointer call)
         }
         if (ctx->callback) ctx->callback->Continue();
     }
-    if (ctx && ctx->dialog) XtDestroyWidget(ctx->dialog);
+    if (ctx && ctx->dialog) ck_browser_destroy_dialog_widget(ctx->dialog);
 }
 
 static void on_cert_goback(Widget w, XtPointer cd, XtPointer call)
@@ -945,7 +1030,7 @@ static void on_cert_goback(Widget w, XtPointer cd, XtPointer call)
         ctx->resolved = true;
         if (ctx->callback) ctx->callback->Cancel();
     }
-    if (ctx && ctx->dialog) XtDestroyWidget(ctx->dialog);
+    if (ctx && ctx->dialog) ck_browser_destroy_dialog_widget(ctx->dialog);
 }
 
 static void on_cert_destroy(Widget w, XtPointer cd, XtPointer call)
@@ -1004,6 +1089,8 @@ bool ck_browser_handle_certificate_error(int cert_error,
     XtAddCallback(dlg, XmNokCallback, on_cert_goback, ctx);
     XtAddCallback(dlg, XmNcancelCallback, on_cert_proceed, ctx);
     XtAddCallback(dlg, XmNdestroyCallback, on_cert_destroy, ctx);
+    Widget safe_btn = XmMessageBoxGetChild(dlg, XmDIALOG_OK_BUTTON);
+    ck_browser_configure_dialog(dlg, safe_btn, safe_btn);
     XtManageChild(dlg);
     return true;
 }

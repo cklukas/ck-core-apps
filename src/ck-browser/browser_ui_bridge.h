@@ -2,6 +2,7 @@
 #define CK_BROWSER_BROWSER_UI_BRIDGE_H
 
 #include <X11/Xlib.h>
+#include <Xm/Xm.h>
 #include <include/cef_browser.h>
 #include <include/cef_client.h>
 #include <functional>
@@ -38,6 +39,15 @@ void schedule_tab_browser_creation(BrowserTab *tab);
 int get_url_field_height();
 Widget get_toplevel_widget();
 Display *get_browser_display();
+XmRenderTable ck_browser_unicode_render_table();
+void ck_browser_apply_unicode_font(Widget widget);
+void ck_browser_destroy_dialog_widget(Widget dialog_or_shell);
+void ck_browser_destroy_dialog_cb(Widget w, XtPointer client_data, XtPointer call_data);
+void ck_browser_configure_dialog(Widget dialog_form,
+                                 Widget default_button,
+                                 Widget cancel_button,
+                                 XtCallbackProc wm_delete_cb = NULL,
+                                 XtPointer wm_delete_data = NULL);
 using SurfaceNewTabCallback = std::function<void(const std::string &url, bool select)>;
 using SurfaceTabCallback = std::function<void(BrowserTab *tab)>;
 void set_surface_new_tab_handler(SurfaceNewTabCallback handler);

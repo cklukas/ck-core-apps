@@ -152,6 +152,109 @@ std::string ck_browser_build_search_url(const std::string &url_template, const s
     return tmpl.substr(0, pos) + encoded + tmpl.substr(pos + 2);
 }
 
+static int hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+static bool decode_pct_byte(const std::string &s, size_t pos, unsigned char *out_byte)
+{
+    if (pos + 2 >= s.size() || s[pos] != '%') return false;
+    int hi = hex_val(s[pos + 1]);
+    int lo = hex_val(s[pos + 2]);
+    if (hi < 0 || lo < 0) return false;
+    *out_byte = (unsigned char)((hi << 4) | lo);
+    return true;
+}
+
+std::string ck_browser_format_url_for_display(const std::string &url)
+{
+    if (url.empty() || url.find('%') == std::string::npos) return url;
+
+    size_t scheme_sep = url.find("://");
+    if (scheme_sep == std::string::npos) return url;
+    size_t start = url.find_first_of("/?#", scheme_sep + 3);
+    if (start == std::string::npos) return url;
+
+    std::string out;
+    out.reserve(url.size());
+    out.append(url, 0, start);
+
+    size_t i = start;
+    while (i < url.size()) {
+        unsigned char b0 = 0;
+        if (url[i] != '%' || !decode_pct_byte(url, i, &b0)) {
+            out.push_back(url[i++]);
+            continue;
+        }
+        /* Keep ASCII percent-escapes encoded so URL syntax stays unambiguous. */
+        if (b0 < 0x80) {
+            out.append(url, i, 3);
+            i += 3;
+            continue;
+        }
+
+        int seq_len = 0;
+        uint32_t cp = 0;
+        uint32_t min_cp = 0;
+        if ((b0 & 0xE0) == 0xC0) {
+            seq_len = 2;
+            cp = b0 & 0x1F;
+            min_cp = 0x80;
+        } else if ((b0 & 0xF0) == 0xE0) {
+            seq_len = 3;
+            cp = b0 & 0x0F;
+            min_cp = 0x800;
+        } else if ((b0 & 0xF8) == 0xF0) {
+            seq_len = 4;
+            cp = b0 & 0x07;
+            min_cp = 0x10000;
+        } else {
+            out.append(url, i, 3);
+            i += 3;
+            continue;
+        }
+
+        unsigned char bytes[4] = {b0, 0, 0, 0};
+        bool valid = true;
+        for (int k = 1; k < seq_len; ++k) {
+            unsigned char bk = 0;
+            if (!decode_pct_byte(url, i + (size_t)k * 3, &bk) || (bk & 0xC0) != 0x80) {
+                valid = false;
+                break;
+            }
+            bytes[k] = bk;
+            cp = (cp << 6) | (bk & 0x3F);
+        }
+
+        if (valid) {
+            if (cp < min_cp || cp > 0x10FFFF ||
+                (cp >= 0xD800 && cp <= 0xDFFF) ||
+                (cp >= 0x0080 && cp <= 0x009F) ||
+                (cp >= 0x200B && cp <= 0x200F) ||
+                (cp >= 0x202A && cp <= 0x202E) ||
+                (cp >= 0x2066 && cp <= 0x2069) ||
+                cp == 0xFEFF) {
+                valid = false;
+            }
+        }
+
+        if (valid) {
+            for (int k = 0; k < seq_len; ++k) {
+                out.push_back((char)bytes[k]);
+            }
+            i += (size_t)seq_len * 3;
+        } else {
+            out.append(url, i, 3);
+            i += 3;
+        }
+    }
+    return out;
+}
+
 std::string HistoryManager::defaultStoragePath()
 {
     const char *xdg = getenv("XDG_DATA_HOME");

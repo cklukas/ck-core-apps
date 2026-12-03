@@ -1,5 +1,6 @@
 #include <Xm/Xm.h>
 #include <Xm/CascadeBG.h>
+#include <Xm/DialogS.h>
 #include <Xm/DrawingA.h>
 #include <Xm/Form.h>
 #include <Xm/Frame.h>
@@ -237,6 +238,94 @@ Display *get_browser_display()
     return g_toplevel ? XtDisplay(g_toplevel) : NULL;
 }
 
+XmRenderTable ck_browser_unicode_render_table()
+{
+    return g_unicode_render_table;
+}
+
+void ck_browser_apply_unicode_font(Widget widget)
+{
+    if (!widget || !g_unicode_render_table) return;
+    XtVaSetValues(widget, XmNrenderTable, g_unicode_render_table, NULL);
+}
+
+void ck_browser_destroy_dialog_widget(Widget dialog_or_shell)
+{
+    if (!dialog_or_shell) return;
+    Widget parent = XtParent(dialog_or_shell);
+    if (parent && XmIsDialogShell(parent)) {
+        XtDestroyWidget(parent);
+    } else {
+        XtDestroyWidget(dialog_or_shell);
+    }
+}
+
+void ck_browser_destroy_dialog_cb(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)call_data;
+    Widget target = client_data ? (Widget)client_data : w;
+    ck_browser_destroy_dialog_widget(target);
+}
+
+static void on_dialog_escape_key(Widget w, XtPointer client_data, XEvent *event, Boolean *cont)
+{
+    (void)w;
+    if (!event || event->type != KeyPress) return;
+    KeySym ks = XLookupKeysym(&event->xkey, 0);
+    if (ks != XK_Escape) return;
+    Widget cancel_button = (Widget)client_data;
+    if (cancel_button && XtIsObject(cancel_button) && XtIsSensitive(cancel_button)) {
+        XtCallCallbacks(cancel_button, XmNactivateCallback, NULL);
+        if (cont) *cont = False;
+    }
+}
+
+static void attach_escape_handler_recursive(Widget w, Widget cancel_button)
+{
+    if (!w || !cancel_button) return;
+    if (XtIsWidget(w)) {
+        XtInsertEventHandler(w, KeyPressMask, False, on_dialog_escape_key, cancel_button, XtListHead);
+    }
+    if (XtIsComposite(w)) {
+        WidgetList children = NULL;
+        Cardinal num_children = 0;
+        XtVaGetValues(w, XmNchildren, &children, XmNnumChildren, &num_children, NULL);
+        for (Cardinal i = 0; i < num_children; ++i) {
+            attach_escape_handler_recursive(children[i], cancel_button);
+        }
+    }
+}
+
+void ck_browser_configure_dialog(Widget dialog_form,
+                                 Widget default_button,
+                                 Widget cancel_button,
+                                 XtCallbackProc wm_delete_cb,
+                                 XtPointer wm_delete_data)
+{
+    if (!dialog_form) return;
+    if (default_button) {
+        XtVaSetValues(dialog_form, XmNdefaultButton, default_button, NULL);
+    }
+    if (cancel_button) {
+        XtVaSetValues(dialog_form, XmNcancelButton, cancel_button, NULL);
+        attach_escape_handler_recursive(dialog_form, cancel_button);
+    }
+    Widget shell = XtParent(dialog_form);
+    if (shell && XmIsDialogShell(shell)) {
+        if (cancel_button) {
+            XtInsertEventHandler(shell, KeyPressMask, False, on_dialog_escape_key, cancel_button, XtListHead);
+        }
+        if (wm_delete_cb) {
+            XtVaSetValues(shell, XmNdeleteResponse, XmDO_NOTHING, NULL);
+            Atom wm_delete = XmInternAtom(XtDisplay(shell), const_cast<char *>("WM_DELETE_WINDOW"), False);
+            XmAddWMProtocolCallback(shell, wm_delete, wm_delete_cb, wm_delete_data);
+            XmActivateWMProtocol(shell, wm_delete);
+        } else {
+            XtVaSetValues(shell, XmNdeleteResponse, XmDESTROY, NULL);
+        }
+    }
+}
+
 
 static const int kThemeColorRetryLimit = 3;
 static const int kThemeColorReadyRetryLimit = 6;
@@ -284,7 +373,6 @@ static const char *display_url_for_tab(const BrowserTab *tab);
 void update_url_field_for_tab(BrowserTab *tab);
 void load_url_for_tab(BrowserTab *tab, const std::string &url);
 void select_tab_page(BrowserTab *tab);
-static bool is_url_parseable(const std::string &url);
 static void show_devtools_for_tab_impl(BrowserTab *tab, int inspect_x, int inspect_y);
 static void start_devtools_browser_cb(XtPointer client_data, XtIntervalId *id);
 char *xm_name(const char *name);
@@ -784,14 +872,6 @@ std::string normalize_url(const char *input)
         normalized.insert(0, "https://");
     }
     return normalized;
-}
-
-static bool is_url_parseable(const std::string &url)
-{
-    if (url.empty()) return false;
-    CefURLParts parts;
-    CefString cef_url(url);
-    return CefParseURL(cef_url, parts);
 }
 
 static void devtools_resize_timer_cb(XtPointer client_data, XtIntervalId *id)
@@ -2249,7 +2329,9 @@ show_invalid_url_dialog(const char *text)
     if (help) XtUnmanageChild(help);
     Widget cancel = XmMessageBoxGetChild(dialog, XmDIALOG_CANCEL_BUTTON);
     if (cancel) XtUnmanageChild(cancel);
-    XtAddCallback(dialog, XmNokCallback, (XtCallbackProc)XtDestroyWidget, dialog);
+    XtAddCallback(dialog, XmNokCallback, ck_browser_destroy_dialog_cb, dialog);
+    Widget ok_btn = XmMessageBoxGetChild(dialog, XmDIALOG_OK_BUTTON);
+    ck_browser_configure_dialog(dialog, ok_btn, ok_btn);
     XtManageChild(dialog);
 }
 
@@ -3162,7 +3244,7 @@ void on_help_view(Widget w, XtPointer client_data, XtPointer call_data)
                                                XmNrightOffset, 12,
                                                NULL);
     XmStringFree(close_xm);
-    XtAddCallback(close_btn, XmNactivateCallback, (XtCallbackProc)XtDestroyWidget, form);
+    XtAddCallback(close_btn, XmNactivateCallback, ck_browser_destroy_dialog_cb, form);
 
     static const char *kHelpText =
         "Internet Web Browser (ck-browser) — Quick Reference\n"
@@ -3208,6 +3290,7 @@ void on_help_view(Widget w, XtPointer client_data, XtPointer call_data)
     XtSetArg(targs[tn], XmNwordWrap, True); tn++;
     XtSetArg(targs[tn], XmNvalue, const_cast<char *>(kHelpText)); tn++;
     Widget text = XmCreateScrolledText(form, xm_name("helpScrolledText"), targs, tn);
+    ck_browser_apply_unicode_font(text);
     XtManageChild(text);
     Widget sw = XtParent(text);
     XtVaSetValues(sw,
@@ -3222,6 +3305,7 @@ void on_help_view(Widget w, XtPointer client_data, XtPointer call_data)
                   XmNbottomOffset, 10,
                   NULL);
 
+    ck_browser_configure_dialog(form, close_btn, close_btn);
     XtManageChild(form);
 }
 
@@ -3239,7 +3323,7 @@ void on_open_bookmark_manager_menu(Widget w, XtPointer client_data, XtPointer ca
     (void)w;
     (void)client_data;
     (void)call_data;
-    fprintf(stderr, "[ck-browser] Open Bookmark Manager menu selected (bookmarks TODO)\n");
+    fprintf(stderr, "[ck-browser] Open Bookmark Manager menu selected\n");
     show_bookmark_manager_dialog();
 }
 
@@ -3249,7 +3333,7 @@ close_bookmark_manager_dialog(BookmarkManagerContext *ctx)
     if (!ctx) return;
     bookmark_manager_clear_entry_widgets(ctx);
     if (ctx->dialog) {
-        XtDestroyWidget(ctx->dialog);
+        ck_browser_destroy_dialog_widget(ctx->dialog);
     }
     delete ctx;
 }
@@ -3280,6 +3364,7 @@ bookmark_manager_update_entry_list(BookmarkManagerContext *ctx)
         char item_name[64];
         snprintf(item_name, sizeof(item_name), "bookmarkManagerEntry%p", (void *)entry.get());
         Widget item = create_menu_item(ctx->bookmark_list, item_name, label.c_str(), icon_pix);
+        ck_browser_apply_unicode_font(item);
         XtVaSetValues(item,
                       XmNalignment, XmALIGNMENT_BEGINNING,
                       XmNuserData, entry.get(),
@@ -3424,6 +3509,7 @@ on_bookmark_manager_new_group(Widget w, XtPointer client_data, XtPointer call_da
     XtManageChild(label);
 
     Widget text_field = XmCreateTextField(dialog, xm_name("bookmarkManagerNewFolderField"), NULL, 0);
+    ck_browser_apply_unicode_font(text_field);
     XtVaSetValues(text_field,
                   XmNcolumns, 36,
                   XmNeditable, True,
@@ -3452,22 +3538,23 @@ on_bookmark_manager_new_group(Widget w, XtPointer client_data, XtPointer call_da
                   NULL);
     XtManageChild(button_row);
 
+    BookmarkManagerNewGroupDialogData *data = new BookmarkManagerNewGroupDialogData{ctx, dialog, text_field};
+
     XmString ok_label = make_string("Create");
     Widget ok_button = XmCreatePushButtonGadget(button_row, xm_name("bookmarkManagerNewFolderOk"), NULL, 0);
     XtVaSetValues(ok_button, XmNlabelString, ok_label, NULL);
     XmStringFree(ok_label);
-    XtAddCallback(ok_button, XmNactivateCallback, bookmark_manager_new_group_confirm_cb,
-                  new BookmarkManagerNewGroupDialogData{ctx, dialog, text_field});
+    XtAddCallback(ok_button, XmNactivateCallback, bookmark_manager_new_group_confirm_cb, data);
     XtManageChild(ok_button);
 
     XmString cancel_label = make_string("Cancel");
     Widget cancel_button = XmCreatePushButtonGadget(button_row, xm_name("bookmarkManagerNewFolderCancel"), NULL, 0);
     XtVaSetValues(cancel_button, XmNlabelString, cancel_label, NULL);
     XmStringFree(cancel_label);
-    XtAddCallback(cancel_button, XmNactivateCallback, bookmark_manager_new_group_cancel_cb,
-                  new BookmarkManagerNewGroupDialogData{ctx, dialog, text_field});
+    XtAddCallback(cancel_button, XmNactivateCallback, bookmark_manager_new_group_cancel_cb, data);
     XtManageChild(cancel_button);
 
+    ck_browser_configure_dialog(dialog, ok_button, cancel_button, bookmark_manager_new_group_cancel_cb, data);
     XtManageChild(dialog);
 }
 
@@ -3494,7 +3581,7 @@ bookmark_manager_new_group_confirm_cb(Widget button, XtPointer client_data, XtPo
         bookmark_manager_refresh_group_list(data->ctx, new_group ? new_group : parent);
     }
     if (data->dialog) {
-        XtDestroyWidget(data->dialog);
+        ck_browser_destroy_dialog_widget(data->dialog);
     }
     delete data;
 }
@@ -3507,7 +3594,7 @@ bookmark_manager_new_group_cancel_cb(Widget button, XtPointer client_data, XtPoi
     BookmarkManagerNewGroupDialogData *data = (BookmarkManagerNewGroupDialogData *)client_data;
     if (!data) return;
     if (data->dialog) {
-        XtDestroyWidget(data->dialog);
+        ck_browser_destroy_dialog_widget(data->dialog);
     }
     delete data;
 }
@@ -3591,6 +3678,7 @@ on_bookmark_manager_rename_group(Widget w, XtPointer client_data, XtPointer call
     XtManageChild(name_label);
 
     Widget name_field = XmCreateTextField(column, xm_name("bookmarkManagerRenameField"), NULL, 0);
+    ck_browser_apply_unicode_font(name_field);
     XtVaSetValues(name_field,
                   XmNcolumns, 40,
                   XmNeditable, True,
@@ -3624,6 +3712,7 @@ on_bookmark_manager_rename_group(Widget w, XtPointer client_data, XtPointer call
     XtAddCallback(cancel_button, XmNactivateCallback, bookmark_manager_rename_group_cancel_cb, data);
     XtManageChild(cancel_button);
 
+    ck_browser_configure_dialog(dialog, rename_button, cancel_button, bookmark_manager_rename_group_cancel_cb, data);
     XtManageChild(dialog);
 }
 
@@ -3652,7 +3741,7 @@ bookmark_manager_rename_group_confirm_cb(Widget button, XtPointer client_data, X
         bookmark_manager_refresh_group_list(data->ctx, data->group);
     }
     if (data->dialog) {
-        XtDestroyWidget(data->dialog);
+        ck_browser_destroy_dialog_widget(data->dialog);
     }
     delete data;
 }
@@ -3665,7 +3754,7 @@ bookmark_manager_rename_group_cancel_cb(Widget button, XtPointer client_data, Xt
     BookmarkManagerRenameGroupDialogData *data = (BookmarkManagerRenameGroupDialogData *)client_data;
     if (!data) return;
     if (data->dialog) {
-        XtDestroyWidget(data->dialog);
+        ck_browser_destroy_dialog_widget(data->dialog);
     }
     delete data;
 }
@@ -3763,7 +3852,7 @@ bookmark_manager_delete_group_confirm_cb(Widget button, XtPointer client_data, X
     save_bookmarks_and_refresh_mtime();
     bookmark_manager_refresh_group_list(data->ctx, new_selected);
     if (data->dialog) {
-        XtDestroyWidget(data->dialog);
+        ck_browser_destroy_dialog_widget(data->dialog);
     }
     delete data;
 }
@@ -3776,7 +3865,7 @@ bookmark_manager_delete_group_cancel_cb(Widget button, XtPointer client_data, Xt
     BookmarkManagerDeleteGroupDialogData *data = (BookmarkManagerDeleteGroupDialogData *)client_data;
     if (!data) return;
     if (data->dialog) {
-        XtDestroyWidget(data->dialog);
+        ck_browser_destroy_dialog_widget(data->dialog);
     }
     delete data;
 }
@@ -3854,6 +3943,7 @@ on_bookmark_manager_delete_group(Widget w, XtPointer client_data, XtPointer call
     Widget list_frame = XmCreateFrame(column, xm_name("bookmarkManagerDeleteTargetFrame"), NULL, 0);
     XtManageChild(list_frame);
     Widget list = XmCreateScrolledList(list_frame, xm_name("bookmarkManagerDeleteTargetList"), NULL, 0);
+    ck_browser_apply_unicode_font(list);
     XtVaSetValues(list,
                   XmNscrollingPolicy, XmAUTOMATIC,
                   XmNlistSizePolicy, XmCONSTANT,
@@ -3896,6 +3986,7 @@ on_bookmark_manager_delete_group(Widget w, XtPointer client_data, XtPointer call
     XtAddCallback(cancel_button, XmNactivateCallback, bookmark_manager_delete_group_cancel_cb, data);
     XtManageChild(cancel_button);
 
+    ck_browser_configure_dialog(dialog, confirm_button, cancel_button, bookmark_manager_delete_group_cancel_cb, data);
     XtManageChild(dialog);
 }
 
@@ -4042,6 +4133,7 @@ show_bookmark_manager_dialog()
     Widget group_frame = XmCreateFrame(lists_area, xm_name("bookmarkManagerGroupFrame"), NULL, 0);
     XtManageChild(group_frame);
     Widget group_list = XmCreateScrolledList(group_frame, xm_name("bookmarkManagerGroupList"), NULL, 0);
+    ck_browser_apply_unicode_font(group_list);
     XtVaSetValues(group_list,
                   XmNscrollingPolicy, XmAUTOMATIC,
                   XmNleftAttachment, XmATTACH_FORM,
@@ -4078,6 +4170,7 @@ show_bookmark_manager_dialog()
     ctx->selected_group = ctx->selected_group ? ctx->selected_group : root;
     bookmark_manager_refresh_group_list(ctx, ctx->selected_group);
 
+    ck_browser_configure_dialog(dialog, open_button, cancel_button, on_bookmark_manager_cancel, ctx);
     XtManageChild(dialog);
 }
 
@@ -4138,6 +4231,7 @@ add_bookmark_menu_entry(Widget parent,
         g_bookmark_menu_icon_pixmaps.push_back(icon_pix);
     }
     Widget item = create_menu_item(parent, name_buf, label.c_str(), icon_pix);
+    ck_browser_apply_unicode_font(item);
     if (!item) return NULL;
     XtAddCallback(item, XmNactivateCallback, on_bookmark_menu_activate, entry);
     if (accel || accel_text) {
@@ -4527,7 +4621,7 @@ on_bookmark_dialog_cancel(Widget w, XtPointer client_data, XtPointer call_data)
     BookmarkDialogContext *ctx = (BookmarkDialogContext *)client_data;
     if (!ctx) return;
     if (ctx->dialog) {
-        XtDestroyWidget(ctx->dialog);
+        ck_browser_destroy_dialog_widget(ctx->dialog);
     }
     delete ctx;
 }
@@ -4628,7 +4722,7 @@ on_bookmark_dialog_save(Widget w, XtPointer client_data, XtPointer call_data)
             log_url);
     if (name_value) XtFree(name_value);
     if (ctx->dialog) {
-        XtDestroyWidget(ctx->dialog);
+        ck_browser_destroy_dialog_widget(ctx->dialog);
     }
     delete ctx;
     BookmarkGroup *final_selection = target_group ? target_group : root_group;
@@ -4706,6 +4800,7 @@ show_add_bookmark_dialog(BrowserTab *tab, BookmarkEntry *entry, BookmarkGroup *e
     XtManageChild(name_label);
 
     Widget name_field = XmCreateTextField(column, xm_name("bookmarkNameField"), NULL, 0);
+    ck_browser_apply_unicode_font(name_field);
     XtVaSetValues(name_field,
                   XmNcolumns, 60,
                   XmNeditable, True,
@@ -4737,6 +4832,7 @@ show_add_bookmark_dialog(BrowserTab *tab, BookmarkEntry *entry, BookmarkGroup *e
     XtManageChild(url_label);
 
     Widget url_field = XmCreateTextField(column, xm_name("bookmarkUrlField"), NULL, 0);
+    ck_browser_apply_unicode_font(url_field);
     XtVaSetValues(url_field,
                   XmNcolumns, 60,
                   XmNeditable, True,
@@ -4771,6 +4867,7 @@ show_add_bookmark_dialog(BrowserTab *tab, BookmarkEntry *entry, BookmarkGroup *e
     XtManageChild(target_frame);
 
     Widget group_list = XmCreateScrolledList(target_frame, xm_name("bookmarkTargetGroupList"), NULL, 0);
+    ck_browser_apply_unicode_font(group_list);
     XtVaSetValues(group_list,
                   XmNscrollingPolicy, XmAUTOMATIC,
                   XmNselectionPolicy, XmBROWSE_SELECT,
@@ -4843,6 +4940,7 @@ show_add_bookmark_dialog(BrowserTab *tab, BookmarkEntry *entry, BookmarkGroup *e
     XtManageChild(save_button);
     XtManageChild(cancel_button);
 
+    ck_browser_configure_dialog(dialog, save_button, cancel_button, on_bookmark_dialog_cancel, ctx);
     XtManageChild(dialog);
 }
 
@@ -5120,6 +5218,7 @@ static void rebuild_bookmarks_bar_items()
                                              XmNmarginHeight, 2,
                                              XmNshadowThickness, 1,
                                              NULL);
+        ck_browser_apply_unicode_font(btn);
         XmStringFree(xm_label);
         Pixmap pix = create_bookmark_icon_pixmap(entry, 16, bar_bg);
         if (pix != None) {
@@ -5145,6 +5244,7 @@ static void rebuild_bookmarks_bar_items()
                                              XmNmarginHeight, 2,
                                              XmNshadowThickness, 1,
                                              NULL);
+        ck_browser_apply_unicode_font(btn);
         XmStringFree(xm_label);
         Widget popup = XmCreatePopupMenu(g_bookmarks_bar_row, xm_name("bmBarFolderPopup"), NULL, 0);
         populate_bookmarks_bar_folder_menu(popup, grp, bar_bg);
@@ -5175,6 +5275,7 @@ static void rebuild_bookmarks_bar_items()
                                                   xmPushButtonWidgetClass, overflow_popup,
                                                   XmNlabelString, xm_label,
                                                   NULL);
+            ck_browser_apply_unicode_font(item);
             XmStringFree(xm_label);
             XtAddCallback(item, XmNactivateCallback, on_bookmark_menu_activate, entry);
         }
@@ -5642,7 +5743,7 @@ static void on_save_page_dialog_ok(Widget w, XtPointer client_data, XtPointer ca
         }
     }
     if (path) XtFree(path);
-    XtDestroyWidget(w);
+    ck_browser_destroy_dialog_widget(w);
 }
 
 void on_save_page_menu(Widget w, XtPointer client_data, XtPointer call_data)
@@ -5658,7 +5759,10 @@ void on_save_page_menu(Widget w, XtPointer client_data, XtPointer call_data)
     XmStringFree(title);
     XmStringFree(pattern);
     XtAddCallback(dialog, XmNokCallback, on_save_page_dialog_ok, NULL);
-    XtAddCallback(dialog, XmNcancelCallback, (XtCallbackProc)XtDestroyWidget, dialog);
+    XtAddCallback(dialog, XmNcancelCallback, ck_browser_destroy_dialog_cb, dialog);
+    ck_browser_configure_dialog(dialog,
+                                XmFileSelectionBoxGetChild(dialog, XmDIALOG_OK_BUTTON),
+                                XmFileSelectionBoxGetChild(dialog, XmDIALOG_CANCEL_BUTTON));
     XtManageChild(dialog);
 }
 
@@ -5744,7 +5848,7 @@ static void on_print_pdf_dialog_ok(Widget w, XtPointer client_data, XtPointer ca
         }
     }
     if (path) XtFree(path);
-    XtDestroyWidget(w);
+    ck_browser_destroy_dialog_widget(w);
 }
 
 void on_print_pdf_menu(Widget w, XtPointer client_data, XtPointer call_data)
@@ -5760,7 +5864,10 @@ void on_print_pdf_menu(Widget w, XtPointer client_data, XtPointer call_data)
     XmStringFree(title);
     XmStringFree(pattern);
     XtAddCallback(dialog, XmNokCallback, on_print_pdf_dialog_ok, NULL);
-    XtAddCallback(dialog, XmNcancelCallback, (XtCallbackProc)XtDestroyWidget, dialog);
+    XtAddCallback(dialog, XmNcancelCallback, ck_browser_destroy_dialog_cb, dialog);
+    ck_browser_configure_dialog(dialog,
+                                XmFileSelectionBoxGetChild(dialog, XmDIALOG_OK_BUTTON),
+                                XmFileSelectionBoxGetChild(dialog, XmDIALOG_CANCEL_BUTTON));
     XtManageChild(dialog);
 }
 
@@ -6147,6 +6254,7 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
     TabScheduler::instance().set_app_context(app);
     g_toplevel = toplevel;
     DtInitialize(XtDisplay(toplevel), toplevel, xm_name("CkBrowser"), xm_name("CkBrowser"));
+    g_unicode_render_table = create_unicode_xft_render_table(toplevel);
     XtVaSetValues(toplevel,
                   XmNtitle, preflight.private_mode ? "Internet Web Browser [Private]" : "Internet Web Browser",
                   XmNiconName, preflight.private_mode ? "Browser [Private]" : "Browser",
@@ -6217,7 +6325,6 @@ int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &pre
     g_empty_quick_links_row = empty_handles.quick_links_row;
 
     Widget tab_stack = XmCreateTabStack(main_form, xm_name("browserTabStack"), NULL, 0);
-    g_unicode_render_table = create_unicode_xft_render_table(toplevel);
     XtVaSetValues(tab_stack,
                   XmNtabMode, XmTABS_SCROLLED,
                   XmNtabArrowPlacement, XmTAB_ARROWS_ON_RIGHT,

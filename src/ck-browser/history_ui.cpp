@@ -90,10 +90,11 @@ static void refresh_history_list()
     for (const auto &e : g_history_displayed) {
         std::string label = format_timestamp(e.timestamp);
         if (!label.empty()) label += "  |  ";
+        std::string disp_url = ck_browser_format_url_for_display(e.url);
         if (!e.title.empty()) {
-            label += e.title + "  —  " + e.url;
+            label += e.title + "  —  " + disp_url;
         } else {
-            label += e.url;
+            label += disp_url;
         }
         XmString xm = make_xm(label);
         XmListAddItemUnselected(g_history_list, xm, 0);
@@ -221,14 +222,14 @@ static void on_search_prompt_ok(Widget w, XtPointer cd, XtPointer call)
             ctx->on_resolved(resolved);
         }
     }
-    if (ctx->dialog) XtDestroyWidget(ctx->dialog);
+    if (ctx->dialog) ck_browser_destroy_dialog_widget(ctx->dialog);
 }
 
 static void on_search_prompt_cancel(Widget w, XtPointer cd, XtPointer call)
 {
     (void)w; (void)call;
     SearchPromptCtx *ctx = (SearchPromptCtx *)cd;
-    if (ctx && ctx->dialog) XtDestroyWidget(ctx->dialog);
+    if (ctx && ctx->dialog) ck_browser_destroy_dialog_widget(ctx->dialog);
 }
 
 static void on_search_prompt_destroy(Widget w, XtPointer cd, XtPointer call)
@@ -343,6 +344,7 @@ static void show_first_use_search_prompt(Widget toplevel,
     XmStringFree(cancel_xm);
     XtAddCallback(cancel_btn, XmNactivateCallback, on_search_prompt_cancel, ctx);
 
+    ck_browser_configure_dialog(form, ok_btn, cancel_btn);
     XtManageChild(form);
 }
 
@@ -359,7 +361,8 @@ static void collect_matching_bookmarks(BookmarkGroup *group,
         if (to_lower_str(ep->url).find(needle) != std::string::npos ||
             to_lower_str(ep->name).find(needle) != std::string::npos) {
             seen.insert(ep->url);
-            out.push_back({ep->name.empty() ? ep->url : ("[Bookmark] " + ep->name + " — " + ep->url), ep->url});
+            std::string disp_url = ck_browser_format_url_for_display(ep->url);
+            out.push_back({ep->name.empty() ? disp_url : ("[Bookmark] " + ep->name + " — " + disp_url), ep->url});
             if (out.size() >= limit) return;
         }
     }
@@ -379,8 +382,9 @@ static void on_ac_item_chosen(Widget w, XtPointer cd, XtPointer call)
     std::string url = g_ac_urls[idx];
     ck_browser_hide_url_autocomplete();
     if (g_ac_url_field) {
+        std::string disp = ck_browser_format_url_for_display(url);
         g_ac_suppress_change = true;
-        XmTextFieldSetString(g_ac_url_field, const_cast<char *>(url.c_str()));
+        XmTextFieldSetString(g_ac_url_field, const_cast<char *>(disp.c_str()));
         g_ac_suppress_change = false;
     }
     BrowserTab *tab = get_selected_tab();
@@ -418,7 +422,8 @@ static void on_url_ac_value_changed(Widget w, XtPointer cd, XtPointer call)
         if (items.size() >= 8) break;
         if (seen.count(h.url)) continue;
         seen.insert(h.url);
-        std::string lbl = h.title.empty() ? h.url : (h.title + " — " + h.url);
+        std::string disp_url = ck_browser_format_url_for_display(h.url);
+        std::string lbl = h.title.empty() ? disp_url : (h.title + " — " + disp_url);
         items.push_back({lbl, h.url});
     }
     if (items.empty()) {
@@ -485,9 +490,10 @@ static void on_url_ac_key_press(Widget w, XtPointer cd, XEvent *event, Boolean *
             XtFree((char *)pos);
             if (idx >= 0 && idx < (int)g_ac_urls.size()) {
                 std::string url = g_ac_urls[(size_t)idx];
+                std::string disp = ck_browser_format_url_for_display(url);
                 ck_browser_hide_url_autocomplete();
                 g_ac_suppress_change = true;
-                XmTextFieldSetString(g_ac_url_field, const_cast<char *>(url.c_str()));
+                XmTextFieldSetString(g_ac_url_field, const_cast<char *>(disp.c_str()));
                 g_ac_suppress_change = false;
                 BrowserTab *tab = get_selected_tab();
                 if (!tab) open_url_in_new_tab(url, true);
@@ -578,6 +584,7 @@ private:
             XmString xm = make_xm(lbl);
             Widget mi = XtVaCreateManagedWidget("navHistEntry", xmPushButtonWidgetClass, g_nav_hist_menu,
                                                 XmNlabelString, xm, NULL);
+            ck_browser_apply_unicode_font(mi);
             XmStringFree(xm);
             NavJumpItem *jump = new NavJumpItem{tab_, it.url};
             XtAddCallback(mi, XmNactivateCallback, on_nav_hist_item_activate, jump);
@@ -657,6 +664,7 @@ void ck_browser_show_history_dialog(Widget toplevel)
                                                   XmNrightAttachment, XmATTACH_FORM,
                                                   XmNrightOffset, 10,
                                                   NULL);
+    ck_browser_apply_unicode_font(search_field);
     XtAddCallback(search_field, XmNvalueChangedCallback, on_hist_search_changed, NULL);
 
     Widget btn_row = XmCreateRowColumn(form, const_cast<char *>("histButtons"), NULL, 0);
@@ -673,7 +681,7 @@ void ck_browser_show_history_dialog(Widget toplevel)
                   NULL);
     XtManageChild(btn_row);
 
-    auto add_btn = [&](const char *name, const char *label, XtCallbackProc cb) {
+    auto add_btn = [&](const char *name, const char *label, XtCallbackProc cb) -> Widget {
         XmString xm = make_xm(label);
         Widget b = XtVaCreateManagedWidget(name, xmPushButtonWidgetClass, btn_row,
                                            XmNlabelString, xm,
@@ -682,18 +690,20 @@ void ck_browser_show_history_dialog(Widget toplevel)
                                            NULL);
         XmStringFree(xm);
         XtAddCallback(b, XmNactivateCallback, cb, NULL);
+        return b;
     };
-    add_btn("histOpenBtn", "Open", on_hist_open_current);
+    Widget open_btn = add_btn("histOpenBtn", "Open", on_hist_open_current);
     add_btn("histOpenTabBtn", "Open in New Tab", on_hist_open_new_tab);
     add_btn("histDelBtn", "Delete", on_hist_delete);
     add_btn("histClearBtn", "Clear History", on_hist_clear_all);
-    add_btn("histCloseBtn", "Close", on_hist_close);
+    Widget close_btn = add_btn("histCloseBtn", "Close", on_hist_close);
 
     Arg largs[4];
     int ln = 0;
     XtSetArg(largs[ln], XmNselectionPolicy, XmSINGLE_SELECT); ln++;
     XtSetArg(largs[ln], XmNvisibleItemCount, 14); ln++;
     Widget list = XmCreateScrolledList(form, const_cast<char *>("historyList"), largs, ln);
+    ck_browser_apply_unicode_font(list);
     XtManageChild(list);
     XtAddCallback(list, XmNdefaultActionCallback, on_hist_open_current, NULL);
     Widget sw = XtParent(list);
@@ -714,6 +724,7 @@ void ck_browser_show_history_dialog(Widget toplevel)
     g_history_search_field = search_field;
     g_history_list = list;
     refresh_history_list();
+    ck_browser_configure_dialog(form, open_btn, close_btn);
     XtManageChild(form);
 }
 
@@ -772,6 +783,7 @@ void ck_browser_attach_url_autocomplete(Widget toplevel, Widget url_field)
                                             XmNselectionPolicy, XmSINGLE_SELECT,
                                             XmNvisibleItemCount, 6,
                                             NULL);
+        ck_browser_apply_unicode_font(g_ac_list);
         XtAddCallback(g_ac_list, XmNsingleSelectionCallback, on_ac_item_chosen, NULL);
         XtAddCallback(g_ac_list, XmNdefaultActionCallback, on_ac_item_chosen, NULL);
     }

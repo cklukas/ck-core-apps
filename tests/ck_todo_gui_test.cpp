@@ -489,6 +489,184 @@ void test_restore_workspace_undo_redo_and_conflict() {
     std::cout << "  [ok] TodoController::restore_workspace (Undo/Redo + optimistic conflict)\n";
 }
 
+void test_move_lane_archive_lane_tasks_and_cross_board_move() {
+    const fs::path root = make_temp_test_dir();
+    const fs::path data_dir = root / "round2-ws";
+
+    FixedCalendarClock clock(CalendarReading{
+        IsoTimestamp{"2026-12-04T09:00:00Z"},
+        IsoDate{"2026-12-04"},
+        IsoTime{"09:00"},
+    });
+
+    PosixTodoRepository repo(data_dir.string());
+    TodoController ctrl(repo, clock, "tester");
+    assert(ctrl.open());
+    assert(ctrl.create(InitialWorkspace::Guided));
+
+    const BoardId main_bid = ctrl.workspace()->snapshot().boards.front().id;
+    assert(ctrl.workspace()->find_board(main_bid)->lanes.size() == 3);
+    const LaneId l0 = ctrl.workspace()->find_board(main_bid)->lanes[0].id;
+    const LaneId l1 = ctrl.workspace()->find_board(main_bid)->lanes[1].id;
+    const LaneId l2 = ctrl.workspace()->find_board(main_bid)->lanes[2].id;
+
+    // Edge no-op: moving leftmost lane left returns changed=false
+    const auto noop_left = ctrl.move_lane(l0, -1);
+    assert(noop_left && !noop_left.value->changed);
+
+    // Move leftmost lane right -> order becomes [l1, l0, l2]
+    const TodoWorkspace before_move = *ctrl.workspace();
+    const auto moved_r = ctrl.move_lane(l0, 1);
+    assert(moved_r && moved_r.value->changed);
+    {
+        const auto& lanes = ctrl.workspace()->find_board(main_bid)->lanes;
+        assert(lanes[0].id == l1 && lanes[1].id == l0 && lanes[2].id == l2);
+    }
+
+    // Move l0 left back -> [l0, l1, l2]
+    const auto moved_l = ctrl.move_lane(l0, -1);
+    assert(moved_l && moved_l.value->changed);
+    {
+        const auto& lanes = ctrl.workspace()->find_board(main_bid)->lanes;
+        assert(lanes[0].id == l0 && lanes[1].id == l1 && lanes[2].id == l2);
+    }
+
+    // Undo move_lane via restore_workspace
+    const auto moved_l2 = ctrl.move_lane(l2, -1);
+    assert(moved_l2 && moved_l2.value->changed);
+    assert(ctrl.workspace()->find_board(main_bid)->lanes[1].id == l2);
+    const auto restored_mv = ctrl.restore_workspace(before_move);
+    assert(restored_mv && restored_mv.value->changed);
+    assert(ctrl.workspace()->find_board(main_bid)->lanes[2].id == l2);
+
+    // Add a second board and move a task across boards
+    const auto b2_res = ctrl.add_board("Work");
+    assert(b2_res);
+    const BoardId b2_id = *b2_res.value;
+    const LaneId b2_l0 = ctrl.workspace()->find_board(b2_id)->lanes[0].id;
+
+    TaskDraft d1;
+    d1.title = "Cross-board item";
+    d1.note = "Keep this note";
+    const auto t_cross = ctrl.add_task(l0, d1);
+    assert(t_cross);
+
+    const auto begun = ctrl.begin_task_move(*t_cross.value);
+    assert(begun);
+    const auto staged = ctrl.stage_task_move(*begun.value, b2_l0, std::nullopt);
+    assert(staged);
+    const auto committed = ctrl.commit_task_move(*staged.value);
+    assert(committed && committed.value->changed);
+    assert(ctrl.workspace()->lane_of(*t_cross.value) == b2_l0);
+    assert(ctrl.workspace()->board_of(b2_l0) == b2_id);
+
+    // Reduce Work board to a single sole lane and test archive_lane_tasks on sole lane
+    const LaneId b2_l1 = ctrl.workspace()->find_board(b2_id)->lanes[1].id;
+    const LaneId b2_l2 = ctrl.workspace()->find_board(b2_id)->lanes[2].id;
+    assert(ctrl.archive_lane(b2_l1));
+    assert(ctrl.archive_lane(b2_l2));
+    assert(ctrl.workspace()->find_board(b2_id)->lanes.size() == 1);
+
+    TaskDraft d2;
+    d2.title = "Second task in sole lane";
+    assert(ctrl.add_task(b2_l0, d2));
+    assert(ctrl.workspace()->find_lane(b2_l0)->task_ids.size() == 2);
+
+    const auto arch_res = ctrl.archive_lane_tasks(b2_l0);
+    assert(arch_res && arch_res.value->changed);
+    assert(ctrl.workspace()->find_lane(b2_l0) != nullptr);  // Sole lane preserved!
+    assert(ctrl.workspace()->find_lane(b2_l0)->task_ids.empty());
+    assert(ctrl.workspace()->find_task(*t_cross.value) == nullptr);
+
+    // Archiving an already empty lane is a clean no-op
+    const auto arch_empty = ctrl.archive_lane_tasks(b2_l0);
+    assert(arch_empty && !arch_empty.value->changed);
+
+    // Verify archive directory has schema v1 files for both archived tasks
+    std::size_t archive_files = 0;
+    for (const auto& entry : fs::directory_iterator(data_dir / "archive")) {
+        if (entry.is_regular_file() && entry.path().extension() == ".json") {
+            ++archive_files;
+        }
+    }
+    assert(archive_files >= 2);
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    std::cout << "  [ok] move_lane, archive_lane_tasks (sole lane + archive files), cross-board move\n";
+}
+
+void test_due_presets_all_boards_table_and_audit() {
+    // Leap-year & non-leap-year & year-rollover arithmetic
+    assert(compute_due_preset(DuePreset::Today, IsoDate{"2024-02-28"}) == IsoDate{"2024-02-28"});
+    assert(compute_due_preset(DuePreset::Tomorrow, IsoDate{"2024-02-28"}) == IsoDate{"2024-02-29"});
+    assert(compute_due_preset(DuePreset::Tomorrow, IsoDate{"2024-02-29"}) == IsoDate{"2024-03-01"});
+    assert(compute_due_preset(DuePreset::Tomorrow, IsoDate{"2026-02-28"}) == IsoDate{"2026-03-01"});
+    assert(compute_due_preset(DuePreset::Tomorrow, IsoDate{"2026-12-31"}) == IsoDate{"2027-01-01"});
+    assert(compute_due_preset(DuePreset::Plus7Days, IsoDate{"2026-12-28"}) == IsoDate{"2027-01-04"});
+    assert(!compute_due_preset(DuePreset::Clear, IsoDate{"2026-08-25"}).has_value());
+    assert(!compute_due_preset(DuePreset::Tomorrow, IsoDate{"not-a-date"}).has_value());
+
+    // NextMonday across weekdays (2026-08-23 is Sunday, 2026-08-24 is Monday)
+    assert(compute_due_preset(DuePreset::NextMonday, IsoDate{"2026-08-23"}) == IsoDate{"2026-08-24"});
+    assert(compute_due_preset(DuePreset::NextMonday, IsoDate{"2026-08-24"}) == IsoDate{"2026-08-31"});
+    assert(compute_due_preset(DuePreset::NextMonday, IsoDate{"2026-08-25"}) == IsoDate{"2026-08-31"});
+    assert(compute_due_preset(DuePreset::NextMonday, IsoDate{"2026-08-29"}) == IsoDate{"2026-08-31"});
+
+    // Cross-board table rows, note markers, title ellipsis, workspace summary, and audit line
+    const AuditStamp stamp{IsoTimestamp{"2026-08-25T10:15:00Z"}, "alice"};
+    TodoWorkspace ws = TodoWorkspace::empty();
+    const BoardId b1 = ws.snapshot().boards[0].id;
+    const LaneId b1_l0 = ws.snapshot().boards[0].lanes[0].id;
+    const auto b2_res = ws.add_board("Personal");
+    assert(b2_res);
+    const BoardId b2 = *b2_res.value;
+    const LaneId b2_l0 = ws.find_board(b2)->lanes[0].id;
+
+    TaskDraft td1;
+    td1.title = "A very long task title that should be cleanly truncated with an ellipsis for table display";
+    td1.note = "Detailed markdown note";
+    td1.due_date = IsoDate{"2026-08-24"};
+    const auto t1 = ws.add_task(b1_l0, td1, stamp);
+    assert(t1);
+
+    TaskDraft td2;
+    td2.title = "Buy groceries";
+    td2.due_date = IsoDate{"2026-08-25"};
+    const auto t2 = ws.add_task(b2_l0, td2, stamp);
+    assert(t2);
+
+    const IsoDate today{"2026-08-25"};
+    const auto all_rows = build_all_boards_table_rows(ws, TaskFilterOptions{}, today);
+    assert(all_rows.size() == 2);
+    assert(all_rows[0].board_id == b1 && all_rows[0].board_name == "main");
+    assert(all_rows[0].lane_title == "main / To Do");
+    assert(all_rows[0].has_note == true);
+    assert(all_rows[0].title_display.find("...") != std::string::npos);
+    assert(all_rows[0].title_display.find("[Note]") != std::string::npos);
+    assert(all_rows[1].board_id == b2 && all_rows[1].board_name == "Personal");
+    assert(all_rows[1].lane_title == "Personal / To Do");
+    assert(all_rows[1].has_note == false);
+
+    // Filter by board name in All Boards scope
+    TaskFilterOptions board_filter;
+    board_filter.query = "personal";
+    const auto filtered_rows = build_all_boards_table_rows(ws, board_filter, today);
+    assert(filtered_rows.size() == 1 && filtered_rows[0].task_id == *t2.value);
+
+    // Workspace-wide summary for dynamic window icon
+    const TaskUrgencyCounts wc = summarize_workspace_tasks(ws, today);
+    assert(wc.total == 2 && wc.overdue == 1 && wc.today == 1);
+
+    // Audit line formatting
+    const Task* task1 = ws.find_task(*t1.value);
+    assert(task1 != nullptr);
+    const std::string audit = format_audit_line(*task1);
+    assert(audit == "Created: 2026-08-25 10:15 (alice)  |  Modified: 2026-08-25 10:15 (alice)");
+
+    std::cout << "  [ok] Due presets, All Boards table rows, workspace summary, audit line\n";
+}
+
 }  // namespace
 
 int main() {
@@ -498,6 +676,8 @@ int main() {
     test_cli_arguments();
     test_ui_helpers_sorting_filtering_and_dnd();
     test_restore_workspace_undo_redo_and_conflict();
+    test_move_lane_archive_lane_tasks_and_cross_board_move();
+    test_due_presets_all_boards_table_and_audit();
     std::cout << "ck_todo_gui_test: all checks passed!\n";
     return 0;
 }

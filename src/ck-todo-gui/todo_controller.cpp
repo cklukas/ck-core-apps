@@ -174,6 +174,15 @@ ControllerResult<Mutation> TodoController::set_lane_sort(LaneId lane_id, SortMod
     return complete(std::move(candidate), std::move(result), *reading.value);
 }
 
+ControllerResult<Mutation> TodoController::move_lane(LaneId lane_id, int delta) {
+    const auto reading = mutation_reading();
+    if (!reading) return ControllerResult<Mutation>::failure(reading.error);
+    TodoWorkspace candidate = *workspace_;
+    auto result = candidate.move_lane(lane_id, delta);
+    if (result && !result.value->changed) return ControllerResult<Mutation>::success(Mutation{false});
+    return complete(std::move(candidate), std::move(result), *reading.value);
+}
+
 ControllerResult<Mutation> TodoController::merge_lane(LaneId source_lane_id, LaneId target_lane_id) {
     const auto reading = mutation_reading();
     if (!reading) return ControllerResult<Mutation>::failure(reading.error);
@@ -228,6 +237,18 @@ ControllerResult<Mutation> TodoController::archive_lane(LaneId lane_id) {
     return complete_archive(workspace_->prepare_lane_archive(
                                 lane_id, AuditStamp{reading.value->utc_timestamp, identity_}),
                             *reading.value);
+}
+
+ControllerResult<Mutation> TodoController::archive_lane_tasks(LaneId lane_id) {
+    const auto reading = mutation_reading();
+    if (!reading) return ControllerResult<Mutation>::failure(reading.error);
+    auto plan = workspace_->prepare_lane_tasks_archive(
+        lane_id, AuditStamp{reading.value->utc_timestamp, identity_});
+    if (!plan) return ControllerResult<Mutation>::failure(model_error(std::move(plan.error)));
+    if (plan.value->records.empty()) {
+        return ControllerResult<Mutation>::success(Mutation{false});
+    }
+    return complete_archive(std::move(plan), *reading.value);
 }
 
 ControllerResult<Mutation> TodoController::archive_board(BoardId board_id) {

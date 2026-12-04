@@ -19,6 +19,14 @@ enum class DueStatus : std::uint8_t {
     Upcoming,
 };
 
+enum class DuePreset : std::uint8_t {
+    Today,
+    Tomorrow,
+    Plus7Days,
+    NextMonday,
+    Clear,
+};
+
 enum class TableColumn : int {
     Id = 0,
     Title = 1,
@@ -32,10 +40,14 @@ enum class TableColumn : int {
 };
 
 struct TableRowItem {
+    BoardId board_id;
+    std::string board_name;
     TaskId task_id;
     LaneId lane_id;
     std::string id_text;
     std::string title;
+    std::string title_display;
+    bool has_note = false;
     std::string lane_title;
     Priority priority = Priority::Normal;
     std::string priority_text;
@@ -84,11 +96,16 @@ const char* sort_mode_label(SortMode s) noexcept;
 std::string format_due(const std::optional<IsoDate>& date,
                        const std::optional<IsoTime>& time);
 std::string format_modified_display(std::string_view iso_utc);
+std::string format_audit_line(const Task& task);
+std::string format_table_title(std::string_view title,
+                               bool has_note,
+                               std::size_t max_chars = 52);
 std::string wrap_card_title(std::string_view title,
                             std::size_t line_chars = 32,
                             std::size_t max_lines = 2);
 DueStatus classify_due(const std::optional<IsoDate>& date,
                        const std::optional<IsoDate>& today);
+std::optional<IsoDate> compute_due_preset(DuePreset preset, const IsoDate& today);
 
 bool task_matches_filter(const Task& task,
                          std::string_view lane_title,
@@ -109,6 +126,9 @@ TaskUrgencyCounts summarize_board_tasks(const TodoWorkspace& workspace,
                                         const TaskFilterOptions& options,
                                         const std::optional<IsoDate>& today);
 
+TaskUrgencyCounts summarize_workspace_tasks(const TodoWorkspace& workspace,
+                                            const std::optional<IsoDate>& today);
+
 std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
                                                  BoardId board_id,
                                                  std::string_view filter_query,
@@ -118,6 +138,10 @@ std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
                                                  BoardId board_id,
                                                  const TaskFilterOptions& options,
                                                  const std::optional<IsoDate>& today);
+
+std::vector<TableRowItem> build_all_boards_table_rows(const TodoWorkspace& workspace,
+                                                      const TaskFilterOptions& options,
+                                                      const std::optional<IsoDate>& today);
 
 int compare_table_rows(const TableRowItem& a,
                        const TableRowItem& b,

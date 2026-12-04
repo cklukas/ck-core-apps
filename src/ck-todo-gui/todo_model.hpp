@@ -196,7 +196,7 @@ struct PendingTaskMove {
     friend bool operator==(const PendingTaskMove&, const PendingTaskMove&) = default;
 };
 
-enum class ArchiveScope : std::uint8_t { Task, Lane, Board };
+enum class ArchiveScope : std::uint8_t { Task, Lane, LaneTasks, Board };
 
 struct ArchivedTask {
     Task task;
@@ -257,6 +257,7 @@ public:
     ModelResult<Mutation> rename_lane(LaneId lane_id, std::string title);
     ModelResult<Mutation> set_lane_color(LaneId lane_id, std::optional<TodoColor> color);
     ModelResult<Mutation> set_lane_sort(LaneId lane_id, SortMode sort);
+    ModelResult<Mutation> move_lane(LaneId lane_id, int delta);
     ModelResult<Mutation> merge_lane(LaneId source_lane_id, LaneId target_lane_id);
 
     ModelResult<BoardId> add_board(std::string name);
@@ -266,6 +267,7 @@ public:
 
     ModelResult<ArchivePlan> prepare_task_archive(TaskId task_id, const AuditStamp& stamp) const;
     ModelResult<ArchivePlan> prepare_lane_archive(LaneId lane_id, const AuditStamp& stamp) const;
+    ModelResult<ArchivePlan> prepare_lane_tasks_archive(LaneId lane_id, const AuditStamp& stamp) const;
     ModelResult<ArchivePlan> prepare_board_archive(BoardId board_id, const AuditStamp& stamp) const;
     ModelResult<Mutation> apply_archive(const ArchivePlan& plan);
 

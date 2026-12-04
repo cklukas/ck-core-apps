@@ -698,6 +698,34 @@ ModelResult<Mutation> TodoWorkspace::set_lane_sort(LaneId lane_id, SortMode sort
     return ModelResult<Mutation>::success(Mutation{true});
 }
 
+ModelResult<Mutation> TodoWorkspace::move_lane(LaneId lane_id, int delta) {
+    const std::optional<BoardId> owning_board = board_of(lane_id);
+    if (!owning_board) return failure<Mutation>(ModelErrorCode::LaneNotFound, "lane does not exist");
+    if (delta == 0) return ModelResult<Mutation>::success(Mutation{false});
+    const Board* board = find_board(*owning_board);
+    if (board == nullptr || board->lanes.size() < 2U) {
+        return ModelResult<Mutation>::success(Mutation{false});
+    }
+    const auto it = std::find_if(board->lanes.begin(), board->lanes.end(),
+                                 [lane_id](const Lane& lane) { return lane.id == lane_id; });
+    if (it == board->lanes.end()) return failure<Mutation>(ModelErrorCode::LaneNotFound, "lane does not exist");
+    const std::ptrdiff_t cur_idx = std::distance(board->lanes.begin(), it);
+    const std::ptrdiff_t max_idx = static_cast<std::ptrdiff_t>(board->lanes.size()) - 1;
+    const std::ptrdiff_t dst_idx = std::clamp<std::ptrdiff_t>(cur_idx + static_cast<std::ptrdiff_t>(delta), 0, max_idx);
+    if (dst_idx == cur_idx) return ModelResult<Mutation>::success(Mutation{false});
+
+    WorkspaceSnapshot candidate = snapshot_;
+    Board* candidate_board = mutable_board(candidate, *owning_board);
+    Lane moved = std::move(candidate_board->lanes[static_cast<std::size_t>(cur_idx)]);
+    candidate_board->lanes.erase(candidate_board->lanes.begin() + cur_idx);
+    candidate_board->lanes.insert(candidate_board->lanes.begin() + dst_idx, std::move(moved));
+    auto validated = checked_candidate(std::move(candidate));
+    if (!validated) return failure<Mutation>(validated.error.code, std::move(validated.error.diagnostic));
+    snapshot_ = std::move(*validated.value);
+    ++generation_;
+    return ModelResult<Mutation>::success(Mutation{true});
+}
+
 ModelResult<Mutation> TodoWorkspace::merge_lane(LaneId source_lane_id, LaneId target_lane_id) {
     if (source_lane_id == target_lane_id) {
         return failure<Mutation>(ModelErrorCode::SameSourceAndTarget, "source and target lanes are identical");
@@ -850,6 +878,25 @@ ModelResult<ArchivePlan> TodoWorkspace::prepare_lane_archive(LaneId lane_id, con
     return ModelResult<ArchivePlan>::success(std::move(plan));
 }
 
+ModelResult<ArchivePlan> TodoWorkspace::prepare_lane_tasks_archive(LaneId lane_id, const AuditStamp& stamp) const {
+    if (const auto error = validate_stamp(stamp)) {
+        return failure<ArchivePlan>(error->code, error->diagnostic);
+    }
+    const Lane* lane = find_lane(lane_id);
+    if (lane == nullptr) return failure<ArchivePlan>(ModelErrorCode::LaneNotFound, "lane does not exist");
+    const Board& board = *board_containing(snapshot_, lane_id);
+    ArchivePlan plan;
+    plan.scope = ArchiveScope::LaneTasks;
+    plan.generation = generation_;
+    plan.archived = stamp;
+    plan.lane_id = lane_id;
+    plan.board_id = board.id;
+    for (TaskId task_id : lane->task_ids) {
+        plan.records.push_back(archived_task(snapshot_, board, *lane, task_id, stamp));
+    }
+    return ModelResult<ArchivePlan>::success(std::move(plan));
+}
+
 ModelResult<ArchivePlan> TodoWorkspace::prepare_board_archive(BoardId board_id, const AuditStamp& stamp) const {
     if (const auto error = validate_stamp(stamp)) {
         return failure<ArchivePlan>(error->code, error->diagnostic);
@@ -890,6 +937,12 @@ ModelResult<Mutation> TodoWorkspace::apply_archive(const ArchivePlan& plan) {
             }
             expected = prepare_lane_archive(*plan.lane_id, plan.archived);
             break;
+        case ArchiveScope::LaneTasks:
+            if (!plan.lane_id) {
+                return failure<Mutation>(ModelErrorCode::InvalidArchivePlan, "lane-tasks archive plan has no lane id");
+            }
+            expected = prepare_lane_tasks_archive(*plan.lane_id, plan.archived);
+            break;
         case ArchiveScope::Board:
             if (!plan.board_id) {
                 return failure<Mutation>(ModelErrorCode::InvalidArchivePlan, "board archive plan has no board id");
@@ -901,6 +954,10 @@ ModelResult<Mutation> TodoWorkspace::apply_archive(const ArchivePlan& plan) {
         return failure<Mutation>(ModelErrorCode::InvalidArchivePlan, "archive plan no longer matches the workspace");
     }
 
+    if (plan.scope == ArchiveScope::LaneTasks && plan.records.empty()) {
+        return ModelResult<Mutation>::success(Mutation{false});
+    }
+
     WorkspaceSnapshot candidate = snapshot_;
     erase_archived_tasks(candidate, plan.records);
     if (plan.scope == ArchiveScope::Task) {
@@ -910,6 +967,9 @@ ModelResult<Mutation> TodoWorkspace::apply_archive(const ArchivePlan& plan) {
         Board* board = mutable_board(candidate, *plan.board_id);
         board->lanes.erase(std::find_if(board->lanes.begin(), board->lanes.end(),
                                         [&](const Lane& lane) { return lane.id == *plan.lane_id; }));
+    } else if (plan.scope == ArchiveScope::LaneTasks) {
+        Lane* lane = mutable_lane(candidate, *plan.lane_id);
+        lane->task_ids.clear();
     } else {
         candidate.boards.erase(std::find_if(candidate.boards.begin(), candidate.boards.end(),
                                             [&](const Board& board) { return board.id == *plan.board_id; }));

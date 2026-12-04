@@ -125,6 +125,13 @@ std::string format_modified_display(std::string_view iso_utc) {
     return std::string(iso_utc);
 }
 
+std::string format_audit_line(const Task& task) {
+    const std::string created = format_modified_display(task.created_at.value);
+    const std::string modified = format_modified_display(task.modified_at.value);
+    return "Created: " + created + " (" + task.created_by + ")  |  Modified: " +
+           modified + " (" + task.modified_by + ")";
+}
+
 namespace {
 
 std::size_t utf8_char_bytes(std::string_view s, std::size_t pos) {
@@ -138,7 +145,79 @@ std::size_t utf8_char_bytes(std::string_view s, std::size_t pos) {
     return len;
 }
 
+std::int64_t days_from_civil(int y, unsigned m, unsigned d) noexcept {
+    y -= (m <= 2U) ? 1 : 0;
+    const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153U * (m > 2U ? m - 3U : m + 9U) + 2U) / 5U + d - 1U;
+    const unsigned doe = yoe * 365U + yoe / 4U - yoe / 100U + doy;
+    return era * 146097 + static_cast<std::int64_t>(doe) - 719468;
+}
+
+void civil_from_days(std::int64_t z, int& y, unsigned& m, unsigned& d) noexcept {
+    z += 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const unsigned doe = static_cast<unsigned>(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460U + doe / 36524U - doe / 146096U) / 365U;
+    const std::int64_t yr = static_cast<std::int64_t>(yoe) + era * 400;
+    const unsigned doy = doe - (365U * yoe + yoe / 4U - yoe / 100U);
+    const unsigned mp = (5U * doy + 2U) / 153U;
+    d = doy - (153U * mp + 2U) / 5U + 1U;
+    m = (mp < 10U) ? (mp + 3U) : (mp - 9U);
+    y = static_cast<int>(yr + (m <= 2U ? 1 : 0));
+}
+
 }  // namespace
+
+std::string format_table_title(std::string_view title,
+                               bool has_note,
+                               std::size_t max_chars) {
+    if (max_chars == 0) return {};
+    std::string norm;
+    norm.reserve(title.size());
+    bool prev_space = true;
+    for (const char c : title) {
+        if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
+            if (!prev_space) {
+                norm.push_back(' ');
+                prev_space = true;
+            }
+        } else {
+            norm.push_back(c);
+            prev_space = false;
+        }
+    }
+    while (!norm.empty() && norm.back() == ' ') norm.pop_back();
+
+    const std::string_view suffix = has_note ? " [Note]" : "";
+    const std::size_t budget = (max_chars > suffix.size() + 4) ? (max_chars - suffix.size()) : max_chars;
+
+    std::size_t pos = 0;
+    std::size_t count = 0;
+    std::size_t cut_pos = 0;
+    while (pos < norm.size() && count < budget) {
+        const std::size_t step = utf8_char_bytes(norm, pos);
+        pos += step;
+        ++count;
+        if (budget > 3 && count <= budget - 3) {
+            cut_pos = pos;
+        }
+    }
+
+    std::string out;
+    if (pos >= norm.size()) {
+        out = std::move(norm);
+    } else {
+        std::size_t cut = (budget > 3) ? cut_pos : pos;
+        while (cut > 0 && norm[cut - 1] == ' ') --cut;
+        out = norm.substr(0, cut);
+        out += "...";
+    }
+    if (has_note) {
+        out += suffix;
+    }
+    return out;
+}
 
 std::string wrap_card_title(std::string_view title,
                             std::size_t line_chars,
@@ -237,6 +316,51 @@ DueStatus classify_due(const std::optional<IsoDate>& date,
     return DueStatus::Upcoming;
 }
 
+std::optional<IsoDate> compute_due_preset(DuePreset preset, const IsoDate& today) {
+    if (preset == DuePreset::Clear) return std::nullopt;
+    if (!is_valid(today)) return std::nullopt;
+    if (preset == DuePreset::Today) return today;
+
+    int y = 0;
+    unsigned m = 0;
+    unsigned d = 0;
+    if (std::sscanf(today.value.c_str(), "%d-%u-%u", &y, &m, &d) != 3) {
+        return std::nullopt;
+    }
+    const std::int64_t base_days = days_from_civil(y, m, d);
+    std::int64_t delta = 0;
+    switch (preset) {
+        case DuePreset::Tomorrow:
+            delta = 1;
+            break;
+        case DuePreset::Plus7Days:
+            delta = 7;
+            break;
+        case DuePreset::NextMonday: {
+            // 1970-01-01 (day 0) was Thursday (4); 0=Sun, 1=Mon, ..., 6=Sat.
+            const std::int64_t dow = (base_days >= -4) ? ((base_days + 4) % 7)
+                                                       : (((base_days + 5) % 7) + 6);
+            delta = (8 - dow) % 7;
+            if (delta == 0) delta = 7;
+            break;
+        }
+        case DuePreset::Today:
+        case DuePreset::Clear:
+            break;
+    }
+
+    int ny = 0;
+    unsigned nm = 0;
+    unsigned nd = 0;
+    civil_from_days(base_days + delta, ny, nm, nd);
+    if (ny < 0 || ny > 9999) return std::nullopt;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%04d-%02u-%02u", ny, nm, nd);
+    IsoDate result{buf};
+    if (!is_valid(result)) return std::nullopt;
+    return result;
+}
+
 bool task_matches_filter(const Task& task,
                          std::string_view lane_title,
                          std::string_view filter_query) {
@@ -311,36 +435,48 @@ TaskUrgencyCounts summarize_board_tasks(const TodoWorkspace& workspace,
     return counts;
 }
 
-std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
-                                                 BoardId board_id,
-                                                 std::string_view filter_query,
-                                                 const std::optional<IsoDate>& today) {
-    TaskFilterOptions opts;
-    opts.query = std::string(filter_query);
-    return build_board_table_rows(workspace, board_id, opts, today);
+TaskUrgencyCounts summarize_workspace_tasks(const TodoWorkspace& workspace,
+                                            const std::optional<IsoDate>& today) {
+    TaskUrgencyCounts counts;
+    const TaskFilterOptions empty_opts;
+    for (const Board& board : workspace.snapshot().boards) {
+        const TaskUrgencyCounts bc = summarize_board_tasks(workspace, board.id, empty_opts, today);
+        counts.visible += bc.visible;
+        counts.total += bc.total;
+        counts.overdue += bc.overdue;
+        counts.today += bc.today;
+    }
+    return counts;
 }
 
-std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
-                                                 BoardId board_id,
-                                                 const TaskFilterOptions& options,
-                                                 const std::optional<IsoDate>& today) {
-    std::vector<TableRowItem> rows;
-    const Board* board = workspace.find_board(board_id);
-    if (!board) return rows;
+namespace {
 
-    for (const Lane& lane : board->lanes) {
+void append_board_table_rows(const TodoWorkspace& workspace,
+                             const Board& board,
+                             bool include_board_prefix,
+                             const TaskFilterOptions& options,
+                             const std::optional<IsoDate>& today,
+                             std::vector<TableRowItem>& rows) {
+    for (const Lane& lane : board.lanes) {
         const auto ordered = workspace.ordered_tasks(lane.id);
         const std::vector<TaskId>& ids = ordered ? *ordered.value : lane.task_ids;
+        const std::string lane_display = include_board_prefix
+                                             ? (board.name + " / " + lane.title)
+                                             : lane.title;
         for (const TaskId tid : ids) {
             const Task* task = workspace.find_task(tid);
             if (!task) continue;
-            if (!task_matches_filter(*task, lane.title, options, today)) continue;
+            if (!task_matches_filter(*task, lane_display, options, today)) continue;
             TableRowItem item;
+            item.board_id = board.id;
+            item.board_name = board.name;
             item.task_id = task->id;
             item.lane_id = lane.id;
             item.id_text = std::to_string(task->id.value);
             item.title = task->title;
-            item.lane_title = lane.title;
+            item.has_note = !task->note.empty();
+            item.title_display = format_table_title(task->title, item.has_note);
+            item.lane_title = lane_display;
             item.priority = task->priority;
             item.priority_text = priority_label(task->priority);
             item.due_text = format_due(task->due_date, task->due_time);
@@ -360,6 +496,37 @@ std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
             item.modified_by = task->modified_by;
             rows.push_back(std::move(item));
         }
+    }
+}
+
+}  // namespace
+
+std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
+                                                 BoardId board_id,
+                                                 std::string_view filter_query,
+                                                 const std::optional<IsoDate>& today) {
+    TaskFilterOptions opts;
+    opts.query = std::string(filter_query);
+    return build_board_table_rows(workspace, board_id, opts, today);
+}
+
+std::vector<TableRowItem> build_board_table_rows(const TodoWorkspace& workspace,
+                                                 BoardId board_id,
+                                                 const TaskFilterOptions& options,
+                                                 const std::optional<IsoDate>& today) {
+    std::vector<TableRowItem> rows;
+    const Board* board = workspace.find_board(board_id);
+    if (!board) return rows;
+    append_board_table_rows(workspace, *board, false, options, today, rows);
+    return rows;
+}
+
+std::vector<TableRowItem> build_all_boards_table_rows(const TodoWorkspace& workspace,
+                                                      const TaskFilterOptions& options,
+                                                      const std::optional<IsoDate>& today) {
+    std::vector<TableRowItem> rows;
+    for (const Board& board : workspace.snapshot().boards) {
+        append_board_table_rows(workspace, board, true, options, today, rows);
     }
     return rows;
 }

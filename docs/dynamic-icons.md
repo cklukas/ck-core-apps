@@ -28,6 +28,7 @@ places and refreshes the icon.
 | [`ck-midi`](tools/ck-midi.md) | Pixel-digital `MM:SS` playback clock above segmented MIDI channel equalizer bars | Every `50 ms` while playing when minimized or when `dtwm` open-window icons are active |
 | [`ck-audio`](tools/ck-audio.md) | Pixel-digital `MM:SS` playback clock above 8 segmented spectrum analyzer bars with peak-hold dots | Every `50 ms` while playing when minimized or when `dtwm` open-window icons are active |
 | [`ck-video`](tools/ck-video.md) | 100% edge-to-edge aspect-fill center-cropped live video frame (`MM:SS` icon title) | Every `66 ms` (`~15 FPS`) while playing when minimized or when `dtwm` open-window icons are active (freezes on paused frame at `0%` CPU) |
+| [`ck-todo-gui`](tools/ck-todo-gui.md) | CDE-beveled Kanban card tile with live open task count and red overdue / amber today badge | Event-driven on workspace load, mutation, or reload (`0%` idle CPU), including open-window icons |
 | [`ck-plasma-1`](games/ck-plasma.md) | Multi-process animated plasma frame | Up to `30 FPS` while minimized |
 
 `ck-clock`, `ck-load`, `ck-eyes`, `ck-browser`, `ck-coins`, `ck-midi` and `ck-video` are user-facing

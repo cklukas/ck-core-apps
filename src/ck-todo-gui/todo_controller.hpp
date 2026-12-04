@@ -84,6 +84,7 @@ public:
     ControllerResult<Mutation> rename_lane(LaneId lane_id, std::string title);
     ControllerResult<Mutation> set_lane_color(LaneId lane_id, std::optional<TodoColor> color);
     ControllerResult<Mutation> set_lane_sort(LaneId lane_id, SortMode sort);
+    ControllerResult<Mutation> move_lane(LaneId lane_id, int delta);
     ControllerResult<Mutation> merge_lane(LaneId source_lane_id, LaneId target_lane_id);
 
     ControllerResult<BoardId> add_board(std::string name);
@@ -93,6 +94,7 @@ public:
 
     ControllerResult<Mutation> archive_task(TaskId task_id);
     ControllerResult<Mutation> archive_lane(LaneId lane_id);
+    ControllerResult<Mutation> archive_lane_tasks(LaneId lane_id);
     ControllerResult<Mutation> archive_board(BoardId board_id);
 
     ControllerResult<Mutation> restore_workspace(TodoWorkspace target);

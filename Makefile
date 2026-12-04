@@ -902,8 +902,11 @@ $(BUILD_DIR)/ck-todo-gui-test: tests/ck_todo_gui_test.cpp $(CK_TODO_CORE_SRCS) $
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) tests/ck_todo_gui_test.cpp $(CK_TODO_CORE_SRCS) -o $@
 
-$(BIN_DIR)/ck-todo-gui: src/ck-todo-gui/ck-todo-gui.cpp $(CK_TODO_CORE_SRCS) $(CK_TODO_CORE_HDRS) \
+$(BIN_DIR)/ck-todo-gui: src/ck-todo-gui/ck-todo-gui.cpp \
+                        src/ck-todo-gui/todo_dynamic_icon.cpp src/ck-todo-gui/todo_dynamic_icon.hpp \
+                        $(CK_TODO_CORE_SRCS) $(CK_TODO_CORE_HDRS) \
                         src/shared/about_dialog.c src/shared/about_dialog.h \
+                        src/shared/config_utils.c src/shared/config_utils.h \
                         src/shared/session_utils.c src/shared/session_utils.h \
                         src/shared/toolbar_icons.c src/shared/toolbar_icons.h \
                         src/shared/ck-table/ck_table.c src/shared/ck-table/ck_table.h \
@@ -911,13 +914,16 @@ $(BIN_DIR)/ck-todo-gui: src/ck-todo-gui/ck-todo-gui.cpp $(CK_TODO_CORE_SRCS) $(C
                         src/shared/gridlayout/gridlayout.c src/shared/gridlayout/gridlayout.h | $(BIN_DIR)
 	@mkdir -p $(BUILD_DIR)/ck-todo-gui
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/about_dialog.c -o $(BUILD_DIR)/ck-todo-gui/about_dialog.o
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/config_utils.c -o $(BUILD_DIR)/ck-todo-gui/config_utils.o
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/session_utils.c -o $(BUILD_DIR)/ck-todo-gui/session_utils.o
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(CAIRO_CFLAGS) $(TOOLBAR_ICON_CFLAGS) -c src/shared/toolbar_icons.c -o $(BUILD_DIR)/ck-todo-gui/toolbar_icons.o
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/ck-table/ck_table.c -o $(BUILD_DIR)/ck-todo-gui/ck_table.o
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/table/table_widget.c -o $(BUILD_DIR)/ck-todo-gui/table_widget.o
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/gridlayout/gridlayout.c -o $(BUILD_DIR)/ck-todo-gui/gridlayout.o
-	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) src/ck-todo-gui/ck-todo-gui.cpp $(CK_TODO_CORE_SRCS) \
+	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CAIRO_CFLAGS) src/ck-todo-gui/ck-todo-gui.cpp \
+		src/ck-todo-gui/todo_dynamic_icon.cpp $(CK_TODO_CORE_SRCS) \
 		$(BUILD_DIR)/ck-todo-gui/about_dialog.o \
+		$(BUILD_DIR)/ck-todo-gui/config_utils.o \
 		$(BUILD_DIR)/ck-todo-gui/session_utils.o \
 		$(BUILD_DIR)/ck-todo-gui/toolbar_icons.o \
 		$(BUILD_DIR)/ck-todo-gui/ck_table.o \

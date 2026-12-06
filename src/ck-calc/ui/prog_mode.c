@@ -13,6 +13,7 @@
 #include "key_face.h"
 #include "../logic/display_api.h"
 #include "../../shared/dpi_utils.h"
+#include <stdlib.h>
 
 static const int READOUT_BASES[3] = { 16, 10, 8 };
 static const char *READOUT_NAMES[3] = { "HEX", "DEC", "OCT" };
@@ -372,6 +373,26 @@ static void set_label(Widget label, const char *text)
     XmStringFree(xms);
 }
 
+static Pixel blend_pixel(Widget w, Colormap cmap, Pixel a, Pixel b, double a_weight, Pixel fallback)
+{
+    if (!w || !cmap) return fallback;
+    Display *dpy = XtDisplay(w);
+    XColor ca, cb, out;
+    memset(&ca, 0, sizeof(ca));
+    memset(&cb, 0, sizeof(cb));
+    memset(&out, 0, sizeof(out));
+    ca.pixel = a;
+    cb.pixel = b;
+    if (!XQueryColor(dpy, cmap, &ca) || !XQueryColor(dpy, cmap, &cb))
+        return fallback;
+    double bw = 1.0 - a_weight;
+    out.red   = (unsigned short)(ca.red   * a_weight + cb.red   * bw);
+    out.green = (unsigned short)(ca.green * a_weight + cb.green * bw);
+    out.blue  = (unsigned short)(ca.blue  * a_weight + cb.blue  * bw);
+    out.flags = DoRed | DoGreen | DoBlue;
+    return XAllocColor(dpy, cmap, &out) ? out.pixel : fallback;
+}
+
 /* The current base key looks held down: shadows exchanged, select color. */
 static void show_base_keys(AppState *app)
 {
@@ -379,8 +400,27 @@ static void show_base_keys(AppState *app)
     if (!reference) return;
     Pixel bg = 0, top = 0, bottom = 0, fg = 0, select = 0;
     Colormap cmap = 0;
-    XtVaGetValues(reference, XmNbackground, &bg, XmNcolormap, &cmap, NULL);
+    XtVaGetValues(reference, XmNbackground, &bg, XmNforeground, &fg, XmNcolormap, &cmap, NULL);
     XmGetColors(XtScreen(reference), cmap, bg, &fg, &top, &bottom, &select);
+    Pixel active_bg = select;
+    /* In dark themes Motif's select color can be nearly identical to button bg;
+     * ensure the active base key stands out clearly in both light and dark themes. */
+    if (cmap) {
+        Display *dpy = XtDisplay(reference);
+        XColor cbg, csel;
+        memset(&cbg, 0, sizeof(cbg));
+        memset(&csel, 0, sizeof(csel));
+        cbg.pixel = bg;
+        csel.pixel = select;
+        if (XQueryColor(dpy, cmap, &cbg) && XQueryColor(dpy, cmap, &csel)) {
+            long dr = labs((long)cbg.red - (long)csel.red);
+            long dg = labs((long)cbg.green - (long)csel.green);
+            long db = labs((long)cbg.blue - (long)csel.blue);
+            if (dr + dg + db < 12000L) {
+                active_bg = blend_pixel(reference, cmap, fg, bg, 0.24, select);
+            }
+        }
+    }
     static const int bases[4] = { 16, 10, 8, 2 };
     static const char *names[4] = { "HEX", "DEC", "OCT", "BIN" };
     for (int i = 0; i < 4; ++i) {
@@ -388,7 +428,7 @@ static void show_base_keys(AppState *app)
         if (!key) continue;
         bool current = (bases[i] == app->prog.base);
         XtVaSetValues(key,
-                      XmNbackground,        current ? select : bg,
+                      XmNbackground,        current ? active_bg : bg,
                       XmNtopShadowColor,    current ? bottom : top,
                       XmNbottomShadowColor, current ? top : bottom,
                       NULL);
@@ -611,6 +651,11 @@ static void bits_expose(Widget w, XtPointer client_data, XtPointer call_data)
     Colormap cmap = 0;
     XtVaGetValues(w, XmNforeground, &fg, XmNbackground, &bg, XmNcolormap, &cmap, NULL);
     XmGetColors(XtScreen(w), cmap, bg, &unused, &top, &dim, &select);
+    /* Blend foreground toward background so unset bits and indices stay
+     * legible in both light and dark themes (bottom_shadow is too dark on
+     * dark themes). */
+    Pixel muted_fg = blend_pixel(w, cmap, fg, bg, 0.62, dim);
+    Pixel hint_fg  = blend_pixel(w, cmap, fg, bg, 0.30, select);
     GC gc = XCreateGC(dpy, win, 0, NULL);
     if (!bf.rt && bf.xfont) XSetFont(dpy, gc, bf.xfont->fid);
 
@@ -626,7 +671,7 @@ static void bits_expose(Widget w, XtPointer client_data, XtPointer call_data)
             char ch_buf[2] = { set ? '1' : '0', '\0' };
             int cw = bit_text_width(&bf, ch_buf, 1);
             /* a set bit stands out; a bit outside the word is only hinted */
-            XSetForeground(dpy, gc, in_word ? (set ? fg : dim) : select);
+            XSetForeground(dpy, gc, in_word ? (set ? fg : muted_fg) : hint_fg);
             if (bf.rt) {
                 XmString xs = XmStringCreateLocalized(ch_buf);
                 XmStringDraw(dpy, win, bf.rt, xs, gc,
@@ -641,7 +686,7 @@ static void bits_expose(Widget w, XtPointer client_data, XtPointer call_data)
                 int n = snprintf(number, sizeof(number), "%d", bit);
                 int nw = bit_text_width(&bf, number, n);
                 int nx = (col == BITS_PER_ROW - 1) ? x + g.cell_w - nw : x;
-                XSetForeground(dpy, gc, dim);
+                XSetForeground(dpy, gc, muted_fg);
                 if (bf.rt) {
                     XmString xs = XmStringCreateLocalized(number);
                     XmStringDraw(dpy, win, bf.rt, xs, gc,

@@ -43,6 +43,7 @@
 #include <Xm/SeparatoG.h>
 #include <Xm/Protocols.h>
 #include <Dt/Session.h>
+#include "../shared/dpi_utils.h"
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -1523,11 +1524,12 @@ static void build_pulse_dev_rows(Widget parent_rc, PulseDevRow *rows, bool is_in
             XmNshadowType, XmSHADOW_ETCHED_IN,
             NULL
         );
+        double row_scale = ck_dpi_get_widget_scale(parent_rc);
         Widget form = XtVaCreateManagedWidget(
             "devRowForm", xmFormWidgetClass, r->frame,
-            XmNmarginWidth, 8,
-            XmNmarginHeight, 6,
-            XmNwidth, 650,
+            XmNmarginWidth, ck_dpi_scale_dim(8, row_scale),
+            XmNmarginHeight, ck_dpi_scale_dim(6, row_scale),
+            XmNwidth, ck_dpi_scale_dim(650, row_scale),
             NULL
         );
 
@@ -1621,11 +1623,12 @@ static void build_pulse_stream_rows(Widget parent_rc, PulseStreamRow *rows) {
             XmNshadowType, XmSHADOW_ETCHED_IN,
             NULL
         );
+        double row_scale = ck_dpi_get_widget_scale(parent_rc);
         Widget form = XtVaCreateManagedWidget(
             "streamRowForm", xmFormWidgetClass, r->frame,
-            XmNmarginWidth, 8,
-            XmNmarginHeight, 6,
-            XmNwidth, 650,
+            XmNmarginWidth, ck_dpi_scale_dim(8, row_scale),
+            XmNmarginHeight, ck_dpi_scale_dim(6, row_scale),
+            XmNwidth, ck_dpi_scale_dim(650, row_scale),
             NULL
         );
 
@@ -1726,10 +1729,11 @@ static void ui_create_main_window(AppState *app, int *argc, char **argv) {
         }
     }
 
+    double win_scale = ck_dpi_get_widget_scale(app->top_level_shell);
     app->main_form = XtVaCreateManagedWidget(
         "mainForm", xmFormWidgetClass, app->top_level_shell,
-        XmNwidth, MIN_WINDOW_WIDTH,
-        XmNheight, MIN_WINDOW_HEIGHT,
+        XmNwidth, ck_dpi_scale_dim(MIN_WINDOW_WIDTH, win_scale),
+        XmNheight, ck_dpi_scale_dim(MIN_WINDOW_HEIGHT, win_scale),
         NULL
     );
 

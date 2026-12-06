@@ -2,6 +2,10 @@
 
 ## 2026-12-06
 
+- Round 2 Modern Motif, 2× HiDPI, and live theme-switching fixes across **`ck-mixer`**, **`ck-calc`**, and **`tests/ck_table_selection_test.c`**:
+  - **`ck-mixer`** (`src/ck-mixer/ck-mixer.c`): scale initial window dimensions (`720×460`) and device/stream row widths (`650px`) and margins via `src/shared/dpi_utils.h` so the header status line, tab strip, device cards, and volume sliders do not clip at 2× DPI.
+  - **`ck-calc`** (`src/ck-calc/ui/prog_mode.c`): blend foreground toward background for programmer-mode unset bits and bit-index labels (instead of using `bottom_shadow`, which is too dark on dark themes), and ensure the active base key (`HEX`/`DEC`/`OCT`/`BIN`) keeps clear background contrast in dark themes.
+  - **`tests/ck_table_selection_test.c`**: scale the test shell's 400×300 geometry with `ck_dpi_get_widget_scale()` so all 3 virtual rows fit in the viewport at 192 DPI under Modern Motif.
 - Follow-up Modern Motif and live theme-switching fixes across **`ck-character-map`**, **`ck-audio`**, **`ck-tasks`**, **`src/shared/table/table_widget.c`**, and **`ck-todo-gui`**:
   - **`ck-character-map`** (`src/ck-character-map/ck-character-map.c`): use `xmFormWidgetClass` for `controlBar` so `controlRow1`/`controlRow2` cannot collapse or wrap off-screen on cold start in ModernDark, and refresh the glyph grid / sample preview X11 GCs on live `XA_RESOURCE_MANAGER` / `_DT_COLOR_THEME_STATE` theme switches.
   - **`ck-audio`** (`src/ck-audio/ck-audio.c`): attach `transportRc` to `modeRc` (`XmNadjustLast, False`) so `Open...` never wraps onto a clipped second row in Modern Motif, and debounce deck re-measurement on both `XA_RESOURCE_MANAGER` and `_DT_COLOR_THEME_STATE`.

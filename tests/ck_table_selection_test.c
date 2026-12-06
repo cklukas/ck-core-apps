@@ -5,6 +5,7 @@
  * painted with pixel 0 (black) and hid the black cell text.  Needs an X
  * display; prints SKIP and succeeds without one. */
 #include "../src/shared/ck-table/ck_table.h"
+#include "../src/shared/dpi_utils.h"
 #include "../src/shared/gridlayout/gridlayout.h"
 
 #include <Xm/Xm.h>
@@ -151,8 +152,12 @@ int main(int argc, char **argv)
     XtAppContext app;
     XtSetLanguageProc(NULL, NULL, NULL);
     Widget top = XtVaOpenApplication(&app, "CkTableTest", NULL, 0, &argc, argv,
-                                     NULL, sessionShellWidgetClass,
-                                     XmNwidth, 400, XmNheight, 300, NULL);
+                                     NULL, sessionShellWidgetClass, NULL);
+    double dpi_scale = ck_dpi_get_widget_scale(top);
+    XtVaSetValues(top,
+                  XmNwidth, ck_dpi_scale_dim(400, dpi_scale),
+                  XmNheight, ck_dpi_scale_dim(300, dpi_scale),
+                  NULL);
     Widget form = XmCreateForm(top, "form", NULL, 0);
     XtManageChild(form);
 

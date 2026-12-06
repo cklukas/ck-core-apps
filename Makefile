@@ -1062,7 +1062,8 @@ CDE_PANEL_ICONS := \
 	src/games/ck-nibbles/images/ck-nibbles.l.pm \
 	src/games/ck-nibbles/images/ck-nibbles.m.pm \
 	src/games/ck-nibbles/images/ck-nibbles.s.pm \
-	src/games/ck-mines/ck-mines.l.pm
+	src/games/ck-mines/ck-mines.l.pm \
+	src/games/ck-mines/ck-mines.m.pm
 
 install-cde-panel:
 	install -d "$(CDE_PANEL_TYPES_DEST)" "$(CDE_PANEL_ICONS_DEST)"

@@ -4178,11 +4178,13 @@ void rebuild_kanban_view(TodoGuiApp* app) {
         XtAddEventHandler(hdr_lbl, ButtonPressMask, False, on_lane_header_event, hctx);
 
         // Bottom Inline Quick-Add footer: [ Quick add task... ] [ + ]
-        const Dimension footer_h = todo_scaled_dim(app->toplevel, 30);
-        const Dimension add_btn_w = todo_scaled_dim(app->toplevel, 28);
+        const Dimension min_footer_h = todo_scaled_dim(app->toplevel, 34);
+        const Dimension add_btn_w = todo_scaled_dim(app->toplevel, 30);
+        const Dimension qadd_mh = todo_scaled_dim(app->toplevel, 4);
+        const Dimension qadd_mw = todo_scaled_dim(app->toplevel, 4);
         Widget footer_form = XtVaCreateManagedWidget("laneFooter", xmFormWidgetClass, lv.col_form,
                                                      XmNwidth, static_cast<Dimension>(lane_col_w > 16 ? lane_col_w - 16 : lane_col_w),
-                                                     XmNheight, footer_h,
+                                                     XmNheight, min_footer_h,
                                                      XmNresizePolicy, XmRESIZE_NONE,
                                                      XmNbottomAttachment, XmATTACH_FORM,
                                                      XmNleftAttachment, XmATTACH_FORM,
@@ -4193,8 +4195,8 @@ void rebuild_kanban_view(TodoGuiApp* app) {
                                                  XmNlabelString, xplus,
                                                  XmNwidth, add_btn_w,
                                                  XmNrecomputeSize, False,
-                                                 XmNmarginWidth, 4,
-                                                 XmNmarginHeight, 2,
+                                                 XmNmarginWidth, qadd_mw,
+                                                 XmNmarginHeight, qadd_mh,
                                                  XmNtopAttachment, XmATTACH_FORM,
                                                  XmNbottomAttachment, XmATTACH_FORM,
                                                  XmNrightAttachment, XmATTACH_FORM,
@@ -4215,14 +4217,27 @@ void rebuild_kanban_view(TodoGuiApp* app) {
         lv.quick_add_field = XtVaCreateManagedWidget("laneQuickAdd", xmTextFieldWidgetClass, footer_form,
                                                      XmNvalue, const_cast<char*>(kQuickAddPlaceholder),
                                                      XmNforeground, muted_px,
-                                                     XmNmarginHeight, 2,
+                                                     XmNmarginHeight, qadd_mh,
                                                      XmNtopAttachment, XmATTACH_FORM,
                                                      XmNbottomAttachment, XmATTACH_FORM,
                                                      XmNleftAttachment, XmATTACH_FORM,
                                                      XmNrightAttachment, XmATTACH_WIDGET,
                                                      XmNrightWidget, add_btn,
-                                                     XmNrightOffset, 4,
+                                                     XmNrightOffset, todo_scaled_dim(app->toplevel, 4),
                                                      NULL);
+        {
+            XtWidgetGeometry qpref{}, bpref{};
+            XtQueryGeometry(lv.quick_add_field, nullptr, &qpref);
+            XtQueryGeometry(add_btn, nullptr, &bpref);
+            Dimension footer_h = min_footer_h;
+            if ((qpref.request_mode & CWHeight) && qpref.height > footer_h)
+                footer_h = qpref.height;
+            if ((bpref.request_mode & CWHeight) && bpref.height > footer_h)
+                footer_h = bpref.height;
+            if (footer_h != min_footer_h) {
+                XtVaSetValues(footer_form, XmNheight, footer_h, NULL);
+            }
+        }
         struct QuickAddCtx {
             TodoGuiApp* app;
             LaneId lane_id;
@@ -5241,7 +5256,7 @@ void build_ui(TodoGuiApp* app) {
     XmStringFree(xfilt);
     app->filter_field = XtVaCreateManagedWidget("tbFilterField", xmTextFieldWidgetClass, tbar,
                                                 XmNcolumns, 12,
-                                                XmNmarginHeight, 2,
+                                                XmNmarginHeight, todo_scaled_dim(app->toplevel, 3),
                                                 NULL);
     XtAddEventHandler(app->filter_field, KeyPressMask, False, on_filter_field_key, app);
     XtAddCallback(app->filter_field, XmNvalueChangedCallback,

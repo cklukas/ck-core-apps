@@ -56,6 +56,7 @@
 #include <Xm/Protocols.h>
 #include "../shared/session_utils.h"
 #include "../shared/about_dialog.h"
+#include "../shared/dpi_utils.h"
 
 /* ---------- config ---------- */
 
@@ -83,6 +84,9 @@ static XtAppContext app_context;
 static Widget  g_toplevel   = NULL;
 static Widget  g_form       = NULL;
 static Widget  g_mainw      = NULL;
+static Widget  g_content_form = NULL;
+static Widget  g_bottom_bar = NULL;
+static Widget  g_bottom_sep = NULL;
 static Widget  g_list       = NULL;
 static Widget  g_info_label = NULL;
 static Widget  g_refresh_btn= NULL;
@@ -467,15 +471,156 @@ static void set_label_text(Widget w, const char *text)
     XmStringFree(xs);
 }
 
+static void apply_dpi_metrics(double scale)
+{
+    Dimension label_margin = ck_dpi_scale_dim(8, scale);
+    Dimension btn_mw = ck_dpi_scale_dim(12, scale);
+    Dimension btn_mh = ck_dpi_scale_dim(6, scale);
+    int btn_voff = ck_dpi_scale_px(6, scale);
+    int sep_voff = ck_dpi_scale_px(8, scale);
+    Dimension sep_h = ck_dpi_scale_dim(2, scale);
+
+    if (g_info_label) {
+        XtVaSetValues(g_info_label,
+                      XmNmarginWidth, label_margin,
+                      XmNmarginHeight, label_margin,
+                      NULL);
+    }
+    if (g_bottom_sep) {
+        XtVaSetValues(g_bottom_sep,
+                      XmNbottomOffset, sep_voff,
+                      XmNheight, sep_h,
+                      NULL);
+    }
+    if (g_content_form) {
+        XtVaSetValues(g_content_form,
+                      XmNbottomOffset, sep_voff,
+                      NULL);
+    }
+    if (g_refresh_btn) {
+        XtVaSetValues(g_refresh_btn,
+                      XmNmarginWidth, btn_mw,
+                      XmNmarginHeight, btn_mh,
+                      XmNtopOffset, btn_voff,
+                      XmNbottomOffset, btn_voff,
+                      NULL);
+    }
+    if (g_close_btn) {
+        XtVaSetValues(g_close_btn,
+                      XmNmarginWidth, btn_mw,
+                      XmNmarginHeight, btn_mh,
+                      XmNtopOffset, btn_voff,
+                      XmNbottomOffset, btn_voff,
+                      NULL);
+    }
+    if (g_bottom_bar) {
+        Dimension bar_h = ck_dpi_scale_dim(52, scale);
+        if (g_refresh_btn) {
+            XtWidgetGeometry pref;
+            XtQueryGeometry(g_refresh_btn, NULL, &pref);
+            Dimension needed = (Dimension)(pref.height + (Dimension)(2 * btn_voff));
+            if (needed > bar_h) bar_h = needed;
+        }
+        XtVaSetValues(g_bottom_bar,
+                      XmNheight, bar_h,
+                      NULL);
+    }
+}
+
+static void adjust_window_size_for_content(double scale, Boolean allow_shrink)
+{
+    if (!g_toplevel || !g_list) return;
+
+    XmRenderTable list_rt = NULL;
+    XtVaGetValues(g_list, XmNrenderTable, &list_rt, NULL);
+    if (!list_rt) XtVaGetValues(g_list, XmNfontList, &list_rt, NULL);
+
+    Dimension max_list_w = 0;
+    XmStringTable items = NULL;
+    int item_count = 0;
+    XtVaGetValues(g_list,
+                  XmNitems, &items,
+                  XmNitemCount, &item_count,
+                  NULL);
+    if (list_rt && items && item_count > 0) {
+        for (int i = 0; i < item_count; ++i) {
+            Dimension w = 0, h = 0;
+            XmStringExtent(list_rt, items[i], &w, &h);
+            if (w > max_list_w) max_list_w = w;
+        }
+    }
+
+    Dimension info_w = 0;
+    if (g_info_label) {
+        XmRenderTable info_rt = NULL;
+        XmString info_xs = NULL;
+        XtVaGetValues(g_info_label,
+                      XmNrenderTable, &info_rt,
+                      XmNlabelString, &info_xs,
+                      NULL);
+        if (!info_rt) XtVaGetValues(g_info_label, XmNfontList, &info_rt, NULL);
+        if (!info_rt) info_rt = list_rt;
+        if (info_xs && info_rt) {
+            Dimension iw = 0, ih = 0;
+            XmStringExtent(info_rt, info_xs, &iw, &ih);
+            info_w = iw;
+        }
+        if (info_xs) XmStringFree(info_xs);
+    }
+
+    Dimension list_needed = max_list_w + ck_dpi_scale_dim(44, scale);
+    Dimension info_needed = info_w + ck_dpi_scale_dim(28, scale);
+    Dimension half_needed = (info_needed > list_needed) ? info_needed : list_needed;
+
+    /* Both left and right panes occupy 48% of contentForm (0..48 and 52..100). */
+    unsigned long calc_w = ((unsigned long)half_needed * 100UL + 47UL) / 48UL
+                         + (unsigned long)ck_dpi_scale_dim(16, scale);
+    Dimension min_w = ck_dpi_scale_dim(640, scale);
+    Dimension min_h = ck_dpi_scale_dim(460, scale);
+    if (calc_w < (unsigned long)min_w) calc_w = (unsigned long)min_w;
+
+    Screen *scr = XtScreen(g_toplevel);
+    if (scr) {
+        unsigned long max_w = (unsigned long)(WidthOfScreen(scr) * 9 / 10);
+        unsigned long max_h = (unsigned long)(HeightOfScreen(scr) * 9 / 10);
+        if (max_w > 0 && calc_w > max_w) calc_w = max_w;
+        if (max_h > 0 && min_h > (Dimension)max_h) min_h = (Dimension)max_h;
+    }
+
+    Dimension target_w = (Dimension)(calc_w > 32767UL ? 32767UL : calc_w);
+    Dimension target_h = min_h;
+
+    Dimension cur_w = 0, cur_h = 0;
+    XtVaGetValues(g_toplevel, XmNwidth, &cur_w, XmNheight, &cur_h, NULL);
+    if (!allow_shrink) {
+        if (target_w < cur_w) target_w = cur_w;
+        if (target_h < cur_h) target_h = cur_h;
+    }
+
+    if (target_w != cur_w || target_h != cur_h) {
+        XtVaSetValues(g_toplevel,
+                      XmNwidth, target_w,
+                      XmNheight, target_h,
+                      NULL);
+    }
+}
+
+static void on_scale_change(Widget w, double old_scale, double new_scale, XtPointer closure)
+{
+    (void)w;
+    (void)old_scale;
+    (void)closure;
+    apply_dpi_metrics(new_scale);
+    if (!g_session_loaded) {
+        adjust_window_size_for_content(new_scale, True);
+    }
+}
+
 static void rebuild_list_items(void)
 {
     if (!g_list || g_coin_count <= 0) return;
 
     XmListDeleteAllItems(g_list);
-
-    XmFontList fl = NULL;
-    XtVaGetValues(g_list, XmNfontList, &fl, NULL);
-    Dimension max_w = 0;
 
     for (int i = 0; i < g_coin_count; ++i) {
         char pricebuf[64];
@@ -490,42 +635,12 @@ static void rebuild_list_items(void)
                  pricebuf);
 
         XmString xs = XmStringCreateLtoR(row, XmFONTLIST_DEFAULT_TAG);
-        if (fl) {
-            Dimension w = 0, h = 0;
-            XmStringExtent(fl, xs, &w, &h);
-            if (w > max_w) max_w = w;
-        }
         XmListAddItem(g_list, xs, 0);
         XmStringFree(xs);
     }
 
-    Dimension info_w = 0;
-    if (g_info_label) {
-        XmString info_xs = NULL;
-        XtVaGetValues(g_info_label, XmNlabelString, &info_xs, NULL);
-        if (info_xs && fl) {
-            Dimension iw = 0, ih = 0;
-            XmStringExtent(fl, info_xs, &iw, &ih);
-            info_w = iw;
-        }
-    }
-
-    if (!g_session_loaded && max_w > 0) {
-        Dimension list_w = max_w + 24;
-        Widget list_parent = XtParent(g_list);
-        XtVaSetValues(g_list, XmNwidth, list_w, NULL);
-        XtVaSetValues(list_parent, XmNwidth, list_w, NULL);
-        if (g_info_label) {
-            Dimension right_w = info_w > 0 ? (info_w + 24) : list_w;
-            XtVaSetValues(g_info_label, XmNwidth, right_w, NULL);
-            XtVaSetValues(XtParent(g_info_label), XmNwidth, right_w, NULL);
-        }
-        Dimension total_w = list_w + (info_w > 0 ? (info_w + 24) : list_w) + 40;
-        Dimension total_h = 440;
-        XtVaSetValues(g_toplevel,
-                      XmNwidth, total_w,
-                      XmNheight, total_h,
-                      NULL);
+    if (!g_session_loaded) {
+        adjust_window_size_for_content(ck_dpi_get_widget_scale(g_toplevel), False);
     }
 
     int sel = g_selected;
@@ -1093,8 +1208,8 @@ static int fetch_all_prices(void)
 
 static void apply_updates_to_ui(void)
 {
-    rebuild_list_items();
     update_info_label_for_selected();
+    rebuild_list_items();
     update_icon_pixmap_for_selected();
 }
 
@@ -1129,6 +1244,9 @@ static void list_sel_cb(Widget w, XtPointer client_data, XtPointer call_data)
 
     g_selected = idx;
     update_info_label_for_selected();
+    if (!g_session_loaded) {
+        adjust_window_size_for_content(ck_dpi_get_widget_scale(g_toplevel), False);
+    }
     update_icon_pixmap_for_selected();
 }
 
@@ -1441,15 +1559,15 @@ int main(int argc, char *argv[])
     );
     XtAddCallback(about_item, XmNactivateCallback, menu_about_cb, NULL);
 
-    Widget content_form = XmCreateForm(g_form, "contentForm", NULL, 0);
-    XtVaSetValues(content_form,
+    g_content_form = XmCreateForm(g_form, "contentForm", NULL, 0);
+    XtVaSetValues(g_content_form,
                   XmNtopAttachment, XmATTACH_FORM,
                   XmNleftAttachment, XmATTACH_FORM,
                   XmNrightAttachment, XmATTACH_FORM,
                   NULL);
-    XtManageChild(content_form);
+    XtManageChild(g_content_form);
 
-    g_list = XmCreateScrolledList(content_form, "coinList", NULL, 0);
+    g_list = XmCreateScrolledList(g_content_form, "coinList", NULL, 0);
     XtVaSetValues(
         XtParent(g_list),
         XmNtopAttachment, XmATTACH_FORM,
@@ -1467,21 +1585,20 @@ int main(int argc, char *argv[])
     );
     XtManageChild(g_list);
 
-    Widget sep = XmCreateSeparatorGadget(content_form, "sep", NULL, 0);
+    Widget sep = XmCreateSeparatorGadget(g_content_form, "sep", NULL, 0);
     XtVaSetValues(sep,
                   XmNorientation, XmVERTICAL,
                   XmNtopAttachment, XmATTACH_FORM,
                   XmNbottomAttachment, XmATTACH_FORM,
                   XmNleftAttachment, XmATTACH_POSITION,
                   XmNleftPosition, 50,
-                  XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 50,
+                  XmNrightAttachment, XmATTACH_NONE,
                   NULL);
     XtManageChild(sep);
 
     g_info_label = XtVaCreateManagedWidget(
         "info",
-        xmLabelWidgetClass, content_form,
+        xmLabelWidgetClass, g_content_form,
         XmNtopAttachment, XmATTACH_FORM,
         XmNleftAttachment, XmATTACH_POSITION,
         XmNleftPosition, 52,
@@ -1494,39 +1611,36 @@ int main(int argc, char *argv[])
         NULL
     );
 
-    Widget bottom_bar = XmCreateForm(g_form, "bottomBar", NULL, 0);
-    XtVaSetValues(bottom_bar,
+    g_bottom_bar = XmCreateForm(g_form, "bottomBar", NULL, 0);
+    XtVaSetValues(g_bottom_bar,
                   XmNleftAttachment, XmATTACH_FORM,
                   XmNrightAttachment, XmATTACH_FORM,
                   XmNbottomAttachment, XmATTACH_FORM,
-                  XmNheight, 52,
                   XmNresizeHeight, False,
                   NULL);
-    XtManageChild(bottom_bar);
+    XtManageChild(g_bottom_bar);
 
-    Widget bottom_sep = XmCreateSeparatorGadget(g_form, "bottomSep", NULL, 0);
-    XtVaSetValues(bottom_sep,
+    g_bottom_sep = XmCreateSeparatorGadget(g_form, "bottomSep", NULL, 0);
+    XtVaSetValues(g_bottom_sep,
                   XmNleftAttachment, XmATTACH_FORM,
                   XmNrightAttachment, XmATTACH_FORM,
-                  XmNleftOffset, -12,
-                  XmNrightOffset, -12,
                   XmNbottomAttachment, XmATTACH_WIDGET,
-                  XmNbottomWidget, bottom_bar,
+                  XmNbottomWidget, g_bottom_bar,
                   XmNbottomOffset, 8,
                   XmNtopAttachment, XmATTACH_NONE,
                   XmNheight, 2,
                   XmNrecomputeSize, False,
                   NULL);
-    XtManageChild(bottom_sep);
+    XtManageChild(g_bottom_sep);
 
-    XtVaSetValues(content_form,
+    XtVaSetValues(g_content_form,
                   XmNbottomAttachment, XmATTACH_WIDGET,
-                  XmNbottomWidget, bottom_sep,
+                  XmNbottomWidget, g_bottom_sep,
                   XmNbottomOffset, 8,
                   NULL);
 
     XmString s_refresh = XmStringCreateLocalized("Refresh");
-    g_refresh_btn = XmCreatePushButtonGadget(bottom_bar, "refreshButton", NULL, 0);
+    g_refresh_btn = XmCreatePushButtonGadget(g_bottom_bar, "refreshButton", NULL, 0);
     XtVaSetValues(g_refresh_btn,
                   XmNlabelString, s_refresh,
                   XmNmarginWidth, 12,
@@ -1544,7 +1658,7 @@ int main(int argc, char *argv[])
     XtManageChild(g_refresh_btn);
 
     XmString s_close = XmStringCreateLocalized("Close");
-    g_close_btn = XmCreatePushButtonGadget(bottom_bar, "closeButton", NULL, 0);
+    g_close_btn = XmCreatePushButtonGadget(g_bottom_bar, "closeButton", NULL, 0);
     XtVaSetValues(g_close_btn,
                   XmNlabelString, s_close,
                   XmNmarginWidth, 12,
@@ -1590,12 +1704,25 @@ int main(int argc, char *argv[])
     XmAddWMProtocolCallback(g_toplevel, wm_save, session_save_cb, NULL);
     XmActivateWMProtocol(g_toplevel, wm_save);
 
+    double init_scale = ck_dpi_get_widget_scale(g_toplevel);
+    apply_dpi_metrics(init_scale);
+
     /* apply initial size before realize to avoid full-width flash */
     if (!g_session_loaded) {
-        XtVaSetValues(g_toplevel, XmNwidth, 640, XmNheight, 460, NULL);
+        Dimension init_w = ck_dpi_scale_dim(640, init_scale);
+        Dimension init_h = ck_dpi_scale_dim(460, init_scale);
+        Screen *scr = XtScreen(g_toplevel);
+        if (scr) {
+            Dimension max_w = (Dimension)(WidthOfScreen(scr) * 9 / 10);
+            Dimension max_h = (Dimension)(HeightOfScreen(scr) * 9 / 10);
+            if (max_w > 0 && init_w > max_w) init_w = max_w;
+            if (max_h > 0 && init_h > max_h) init_h = max_h;
+        }
+        XtVaSetValues(g_toplevel, XmNwidth, init_w, XmNheight, init_h, NULL);
     }
     XtRealizeWidget(g_toplevel);
     apply_wm_hints();
+    ck_dpi_register_scale_change(g_toplevel, on_scale_change, NULL);
 
     /* initial UI + icon placeholder */
     set_label_text(g_info_label,

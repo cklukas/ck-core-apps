@@ -38,6 +38,21 @@ Applications that link `session_utils.c` (`ck-about`, `ck-calc`, `ck-character-m
 1. When `dtsession` checkpoints or ends a desktop session, `DtSessionSavePath` allocates a session state file under `~/.dt/sessions/` and `XSetCommand` records `<binary> -session <file>`.
 2. On the next login, `dtsession` relaunches each saved command with `-session <file>`, restoring clamped screen coordinates (`x`, `y`, `w`, `h`) and tool-specific state (such as open browser tabs, active notebook pages, calculator mode, or selected cryptocurrency).
 
+## CDE Front Panel drop-in overlay
+
+`ck-core-apps` integrates with CK Core CDE's Front Panel via a clean **Layer 2 drop-in overlay** without modifying `/usr/dt/appconfig/types/C/dtwm.fp`:
+
+- `data/cde/ck-core-apps.dt` defines `ACTION Ck*` records for all 29 user-facing applications and tab-targeted entry points (`CkBrowser`, `CkTodoGui`, `CkAudio`, `CkVideo`, `CkMidi`, `CkMixer`, `CkSound`, `CkPdf`, `CkView`, `CkGrab`, `CkCalc`, `CkCharMap`, `CkAdmin`, `CkTasks`, `CkStatus`, `CkPower`, `CkNetwork`, `CkBluetooth`, `CkNotify`, `CkMagnifier`, `CkLaunch`, `CkSoftwareCenter`, `CkMines`, `CkNibbles`, `CkAbout`, `CkClock`, `CkLoad`, `CkCoins`, `CkEyes`).
+- `data/cde/ck-core-apps.fp` uses CDE's native `DELETE True` and additive `SUBPANEL` / `CONTROL` merging to replace standalone `Printer` (slot 9) with **Web Browser** (`ck-browser`), `InfoManager`/`Help` (slot 12) with **Audio Player** (`ck-audio`), and the `SwitchBlank` placeholder (Switch slot 3) with the **Notifications** lamp (`CkNotify`), while adding `CompanionsSubpanel`, `ScheduleSubpanel`, `FilesSubpanel`, and `MediaSubpanel` and extending `PersAppsSubpanel`, `SystemSubpanel`, and `AppsSubpanel`.
+- Install or remove the overlay and its XPM panel icons under `/etc/dt/appconfig/{types,icons}/C/` with:
+
+```sh
+sudo make install-cde-panel
+sudo make uninstall-cde-panel
+```
+
+Both targets honor `DESTDIR` for staged packaging and safely invoke `dtaction ReloadActions` when `DISPLAY` is set and `DESTDIR` is empty. `tests/check_cde_panel.py` (run as part of `make check`) validates action resolution, `DELETE True` targets, icon existence, and merged `POSITION_HINTS` uniqueness.
+
 ## User configuration and cache paths
 
 Outside CDE session checkpoints, persistent user settings and caches live under standard XDG base directories:

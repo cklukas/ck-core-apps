@@ -96,7 +96,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-plasma-1 \
             $(if $(VIDEO_LIBS),$(BIN_DIR)/ck-video,)
 
-.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-audio-assets uninstall-audio-assets install-video-assets uninstall-video-assets install-browser check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-todo-gui ck-mixer ck-sound ck-midi ck-audio ck-video ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-audio-assets uninstall-audio-assets install-video-assets uninstall-video-assets install-browser install-cde-panel uninstall-cde-panel check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-todo-gui ck-mixer ck-sound ck-midi ck-audio ck-video ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -219,6 +219,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-browser-wayland-input-test
 	@if test -n "$(WL_DMABUF_TEST_TARGET)"; then $(BUILD_DIR)/ck-wayland-dmabuf-test; fi
 	@if test -n "$(WL_VIDEO_PDF_TEST_TARGET)"; then $(BUILD_DIR)/ck-video-pdf-wayland-test; fi
+	python3 tests/check_cde_panel.py
 
 $(BUILD_DIR)/ck-browser-wayland-input-test: tests/ck_browser_wayland_input_test.cpp src/ck-browser/wayland_input.cpp src/ck-browser/wayland_input.h
 	@mkdir -p $(dir $@)
@@ -1043,4 +1044,40 @@ install-browser: $(BIN_DIR)/ck-browser
 		install -d "$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps" "$(DESTDIR)$(PREFIX)/share/icons/hicolor/32x32/apps"; \
 		install -m 644 docs/images/icon-sizes/browser-48.png "$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps/ck-browser.png"; \
 		install -m 644 docs/images/icon-sizes/browser-32.png "$(DESTDIR)$(PREFIX)/share/icons/hicolor/32x32/apps/ck-browser.png"; \
+	fi
+
+CDE_PANEL_TYPES_DEST := $(DESTDIR)/etc/dt/appconfig/types/C
+CDE_PANEL_ICONS_DEST := $(DESTDIR)/etc/dt/appconfig/icons/C
+CDE_PANEL_ICONS := \
+	src/ck-audio/icons/ck-audio.l.pm \
+	src/ck-audio/icons/ck-audio.m.pm \
+	src/ck-video/icons/ck-video.l.pm \
+	src/ck-video/icons/ck-video.m.pm \
+	src/ck-midi/icons/ck-midi.l.pm \
+	src/ck-midi/icons/ck-midi.m.pm \
+	src/ck-sound/icons/ck-sound.l.pm \
+	src/ck-sound/icons/ck-sound.m.pm \
+	src/shared/ck-core.l.pm \
+	src/shared/ck-core.m.pm \
+	src/games/ck-nibbles/images/ck-nibbles.l.pm \
+	src/games/ck-nibbles/images/ck-nibbles.m.pm \
+	src/games/ck-nibbles/images/ck-nibbles.s.pm \
+	src/games/ck-mines/ck-mines.l.pm
+
+install-cde-panel:
+	install -d "$(CDE_PANEL_TYPES_DEST)" "$(CDE_PANEL_ICONS_DEST)"
+	install -m 644 data/cde/ck-core-apps.fp "$(CDE_PANEL_TYPES_DEST)/ck-core-apps.fp"
+	install -m 644 data/cde/ck-core-apps.dt "$(CDE_PANEL_TYPES_DEST)/ck-core-apps.dt"
+	install -m 644 $(CDE_PANEL_ICONS) "$(CDE_PANEL_ICONS_DEST)/"
+	@if test -z "$(DESTDIR)" && test -n "$${DISPLAY:-}" && command -v dtaction >/dev/null 2>&1; then \
+		dtaction ReloadActions >/dev/null 2>&1 || true; \
+	fi
+
+uninstall-cde-panel:
+	$(RM) "$(CDE_PANEL_TYPES_DEST)/ck-core-apps.fp" "$(CDE_PANEL_TYPES_DEST)/ck-core-apps.dt"
+	@for icon in $(CDE_PANEL_ICONS); do \
+		$(RM) "$(CDE_PANEL_ICONS_DEST)/$$(basename "$$icon")"; \
+	done
+	@if test -z "$(DESTDIR)" && test -n "$${DISPLAY:-}" && command -v dtaction >/dev/null 2>&1; then \
+		dtaction ReloadActions >/dev/null 2>&1 || true; \
 	fi

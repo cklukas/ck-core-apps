@@ -1,0 +1,395 @@
+##########################################################################
+#
+#   ck-core-apps.dt
+#
+#   CDE Action definitions for CK Core Apps.
+#   Installed under /etc/dt/appconfig/types/C/ck-core-apps.dt as part of
+#   the Layer 2 drop-in overlay (see ck-core-apps.fp).
+#
+##########################################################################
+set DtDbVersion=1.0
+
+ACTION CkBrowser
+{
+        LABEL           Web Browser
+        ICON            SDtwebbr
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-browser
+        DESCRIPTION     Open the CK Core multi-tab Web Browser (ck-browser).
+}
+
+ACTION CkBrowser
+{
+        LABEL           Web Browser
+        ICON            SDtwebbr
+        ARG_COUNT       >0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-browser --ck-open-url="%(File)Arg_1%"
+        DESCRIPTION     Open a URL or HTML file in CK Core Web Browser (ck-browser).
+}
+
+ACTION CkTodoGui
+{
+        LABEL           CK Todo
+        ICON            DtCMtdo
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-todo-gui
+        DESCRIPTION     Open the CK Core Todo Kanban and Task List application (ck-todo-gui).
+}
+
+ACTION CkAudio
+{
+        LABEL           Audio Player
+        ICON            Fpaudio
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-audio
+        DESCRIPTION     Open the CK Core Audio & MIDI Player (ck-audio).
+}
+
+ACTION CkAudio
+{
+        LABEL           Audio Player
+        ICON            Fpaudio
+        ARG_COUNT       >0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-audio "%(File)Arg_1%"
+        DESCRIPTION     Play an audio or playlist file in CK Core Audio Player (ck-audio).
+}
+
+ACTION CkVideo
+{
+        LABEL           Video Player
+        ICON            Fpvideo
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-video
+        DESCRIPTION     Open the CK Core Multimedia Video Player (ck-video).
+}
+
+ACTION CkVideo
+{
+        LABEL           Video Player
+        ICON            Fpvideo
+        ARG_COUNT       >0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-video "%(File)Arg_1%"
+        DESCRIPTION     Play a video file in CK Core Video Player (ck-video).
+}
+
+ACTION CkMidi
+{
+        LABEL           MIDI Player
+        ICON            Fpmidi
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-midi
+        DESCRIPTION     Open the CK Core General MIDI Player (ck-midi).
+}
+
+ACTION CkMidi
+{
+        LABEL           MIDI Player
+        ICON            Fpmidi
+        ARG_COUNT       >0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-midi "%(File)Arg_1%"
+        DESCRIPTION     Play a Standard MIDI File in CK Core MIDI Player (ck-midi).
+}
+
+ACTION CkMixer
+{
+        LABEL           Audio Mixer
+        ICON            Dtaudio
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-mixer
+        DESCRIPTION     Open the CK Core Audio Volume Mixer (ck-mixer).
+}
+
+ACTION CkSound
+{
+        LABEL           Sound & MIDI
+        ICON            Fpsound
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-sound
+        DESCRIPTION     Open the CK Core Sound & MIDI Control Panel (ck-sound).
+}
+
+ACTION CkPdf
+{
+        LABEL           PDF Viewer
+        ICON            Dtps
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-pdf
+        DESCRIPTION     Open the CK Core PDF Document Viewer (ck-pdf).
+}
+
+ACTION CkPdf
+{
+        LABEL           PDF Viewer
+        ICON            Dtps
+        ARG_COUNT       >0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-pdf "%(File)Arg_1%"
+        DESCRIPTION     Open a PDF document in CK Core PDF Viewer (ck-pdf).
+}
+
+ACTION CkView
+{
+        LABEL           Image Viewer
+        ICON            Dtimage
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-view
+        DESCRIPTION     Open the CK Core Image Viewer (ck-view).
+}
+
+ACTION CkView
+{
+        LABEL           Image Viewer
+        ICON            Dtimage
+        ARG_COUNT       >0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-view "%(File)Arg_1%"
+        DESCRIPTION     Open an image file in CK Core Image Viewer (ck-view).
+}
+
+ACTION CkGrab
+{
+        LABEL           Screen Capture
+        ICON            camera
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-grab
+        DESCRIPTION     Capture screenshots or screen recordings with CK Core Grab (ck-grab).
+}
+
+ACTION CkCalc
+{
+        LABEL           Calculator
+        ICON            Dtcalc
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-calc
+        DESCRIPTION     Open the CK Core Scientific and Programmer Calculator (ck-calc).
+}
+
+ACTION CkCharMap
+{
+        LABEL           Character Map
+        ICON            Dtkey
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-character-map
+        DESCRIPTION     Browse and copy Unicode characters with CK Core Character Map (ck-character-map).
+}
+
+ACTION CkAdmin
+{
+        LABEL           System Administration
+        ICON            Dtasys
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-admin
+        DESCRIPTION     Open the CK Core System Administration panel (ck-admin).
+}
+
+ACTION CkTasks
+{
+        LABEL           Task Manager
+        ICON            DtSystem
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-tasks
+        DESCRIPTION     Open the CK Core System Task and Service Manager (ck-tasks).
+}
+
+ACTION CkStatus
+{
+        LABEL           System Status & Tray
+        ICON            Fpstatus
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-status --tab overview
+        DESCRIPTION     Open the CK Core System Status, Notifications, and Tray console (ck-status).
+}
+
+ACTION CkPower
+{
+        LABEL           Power & Battery
+        ICON            Fppower
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-status --tab power
+        DESCRIPTION     Open Laptop Battery and Workstation Power Status (ck-status).
+}
+
+ACTION CkNetwork
+{
+        LABEL           Network & Wi-Fi
+        ICON            Fpnet
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-status --tab network
+        DESCRIPTION     Open Network, IPv4/IPv6, and Wi-Fi Status (ck-status).
+}
+
+ACTION CkBluetooth
+{
+        LABEL           Bluetooth
+        ICON            Fpbt
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-status --tab bluetooth
+        DESCRIPTION     Open Bluetooth Adapter and Device Controls (ck-status).
+}
+
+ACTION CkNotify
+{
+        LABEL           Notifications & Tray
+        ICON            Fpnotif
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-status --tab notifications
+        DESCRIPTION     Open Desktop Notifications and StatusNotifier System Tray (ck-status).
+}
+
+ACTION CkMagnifier
+{
+        LABEL           Screen Magnifier
+        ICON            Dthsrc
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-magnifier
+        DESCRIPTION     Open the CK Core Screen Magnifier (ck-magnifier).
+}
+
+ACTION CkLaunch
+{
+        LABEL           Quick Launch
+        ICON            Dtapps
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-launch --toggle
+        DESCRIPTION     Search XDG applications, open windows, CDE settings, and expressions (ck-launch).
+}
+
+ACTION CkSoftwareCenter
+{
+        LABEL           Software & Updates
+        ICON            Dtadskt
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-pkg-install
+        DESCRIPTION     Open the CK Core Software & Package Manager (ck-pkg-install).
+}
+
+ACTION CkMines
+{
+        LABEL           Minesweeper
+        ICON            DtGamesCards
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-mines
+        DESCRIPTION     Play CK Core Minesweeper (ck-mines).
+}
+
+ACTION CkNibbles
+{
+        LABEL           Nibbles
+        ICON            ck-nibbles
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-nibbles
+        DESCRIPTION     Play CK Core Nibbles (ck-nibbles).
+}
+
+ACTION CkAbout
+{
+        LABEL           About CK-Core
+        ICON            ck-core
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-about
+        DESCRIPTION     Display CK Core Desktop and Motif toolkit version information (ck-about).
+}
+
+ACTION CkClock
+{
+        LABEL           CK Clock
+        ICON            Dtdgclk
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-clock
+        DESCRIPTION     Open the CK Core Desktop Clock companion (ck-clock).
+}
+
+ACTION CkLoad
+{
+        LABEL           System Load
+        ICON            Dtload
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-load
+        DESCRIPTION     Open the CK Core CPU and System Load monitor (ck-load).
+}
+
+ACTION CkCoins
+{
+        LABEL           Crypto & Coins
+        ICON            Dtsprds
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-coins
+        DESCRIPTION     Open the CK Core Cryptocurrency and Market Ticker (ck-coins).
+}
+
+ACTION CkEyes
+{
+        LABEL           CK Eyes
+        ICON            Dtview
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-eyes
+        DESCRIPTION     Open the CK Core pointer-tracking Eyes companion (ck-eyes).
+}

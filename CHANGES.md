@@ -1,5 +1,12 @@
 # Changes
 
+## 2026-12-06
+
+- Add Layer 2 **CDE Front Panel drop-in overlay** (`data/cde/ck-core-apps.dt`, `data/cde/ck-core-apps.fp`, `Makefile`, `tests/check_cde_panel.py`, `docs/architecture.md`):
+  - Defines all 29 `ACTION Ck*` action records (`CkBrowser`, `CkTodoGui`, `CkAudio`, `CkVideo`, `CkMidi`, `CkMixer`, `CkSound`, `CkPdf`, `CkView`, `CkGrab`, `CkCalc`, `CkCharMap`, `CkAdmin`, `CkTasks`, `CkStatus`, `CkPower`, `CkNetwork`, `CkBluetooth`, `CkNotify`, `CkMagnifier`, `CkLaunch`, `CkSoftwareCenter`, `CkMines`, `CkNibbles`, `CkAbout`, `CkClock`, `CkLoad`, `CkCoins`, `CkEyes`) in `data/cde/ck-core-apps.dt`.
+  - Uses CDE's native `DELETE True` and additive `SUBPANEL` / `CONTROL` merging in `data/cde/ck-core-apps.fp` to cleanly overlay on top of standalone `ck-core-cde` `dtwm.fp`: replaces `Printer` (slot 9) with `WebBrowser` (`ck-browser`), replaces `InfoManager`/`Help` (slot 12) with `AudioPlayer` (`ck-audio`), replaces `SwitchBlank` (Switch slot 3) with `Notifications` (`CkNotify`), replaces legacy `dtcalc` in `PersAppsSubpanel` with `ck-calc` plus `ck-character-map`, adds `CompanionsSubpanel`, `ScheduleSubpanel`, `FilesSubpanel`, and `MediaSubpanel`, and extends `SystemSubpanel` and `AppsSubpanel`.
+  - Adds `install-cde-panel` and `uninstall-cde-panel` `Makefile` targets installing/removing `/etc/dt/appconfig/types/C/ck-core-apps.{fp,dt}` and `ck-core-apps` XPM panel icons under `/etc/dt/appconfig/icons/C/` (with safe `dtaction ReloadActions` when `DISPLAY` is set and `DESTDIR` is empty), plus `tests/check_cde_panel.py` wired into `make check`.
+
 ## 2026-12-04
 
 - Add Round-2 UX, productivity, multi-board, and CK Core CDE dynamic-icon enhancements to **`ck-todo-gui`** (`src/ck-todo-gui/todo_model.{hpp,cpp}`, `src/ck-todo-gui/todo_controller.{hpp,cpp}`, `src/ck-todo-gui/todo_ui_helpers.{hpp,cpp}`, `src/ck-todo-gui/todo_dynamic_icon.{hpp,cpp}`, `src/ck-todo-gui/ck-todo-gui.cpp`, `Makefile`, `tests/ck_todo_gui_test.cpp`, `docs/tools/ck-todo-gui.md`, `docs/dynamic-icons.md`):

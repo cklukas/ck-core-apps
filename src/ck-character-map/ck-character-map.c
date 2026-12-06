@@ -19,6 +19,7 @@
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/Xatom.h>
 #include <X11/cursorfont.h>
 
 #include <Dt/Dt.h>
@@ -3230,6 +3231,9 @@ static void create_menu(Widget parent)
     G.menubar = menubar;
 }
 
+static Widget g_control_row1 = NULL;
+static Widget g_control_row2 = NULL;
+
 static void build_ui(void)
 {
     G.mainw = XtVaCreateManagedWidget("mainw",
@@ -3246,25 +3250,27 @@ static void build_ui(void)
                                           XmNmarginHeight, 8,
                                           NULL);
 
-    /* Top control bar */
-    G.control_form = XtVaCreateManagedWidget("controlBar",
-                                             xmRowColumnWidgetClass, G.work_form,
-                                             XmNtopAttachment, XmATTACH_FORM,
-                                             XmNleftAttachment, XmATTACH_FORM,
-                                             XmNrightAttachment, XmATTACH_FORM,
-                                             XmNorientation, XmVERTICAL,
-                                             XmNpacking, XmPACK_TIGHT,
-                                             XmNspacing, 6,
-                                             XmNmarginWidth, 0,
-                                             XmNmarginHeight, 0,
-                                             NULL);
+    /* Top control bar: create children before managing rows/container so
+     * XmForm receives real preferred heights on cold start in Modern Motif. */
+    G.control_form = XtVaCreateWidget("controlBar",
+                                      xmFormWidgetClass, G.work_form,
+                                      XmNtopAttachment, XmATTACH_FORM,
+                                      XmNleftAttachment, XmATTACH_FORM,
+                                      XmNrightAttachment, XmATTACH_FORM,
+                                      XmNmarginWidth, 0,
+                                      XmNmarginHeight, 0,
+                                      NULL);
 
-    Widget row1 = XtVaCreateManagedWidget("controlRow1",
-                                          xmRowColumnWidgetClass, G.control_form,
-                                          XmNorientation, XmHORIZONTAL,
-                                          XmNpacking, XmPACK_TIGHT,
-                                          XmNspacing, 6,
-                                          NULL);
+    Widget row1 = XtVaCreateWidget("controlRow1",
+                                   xmRowColumnWidgetClass, G.control_form,
+                                   XmNtopAttachment, XmATTACH_FORM,
+                                   XmNleftAttachment, XmATTACH_FORM,
+                                   XmNrightAttachment, XmATTACH_FORM,
+                                   XmNorientation, XmHORIZONTAL,
+                                   XmNpacking, XmPACK_TIGHT,
+                                   XmNspacing, 6,
+                                   NULL);
+    g_control_row1 = row1;
 
     XmString s_font = XmStringCreateLocalized("Font:");
     XtVaCreateManagedWidget("fontLabel",
@@ -3302,12 +3308,21 @@ static void build_ui(void)
     XmStringFree(s_italic);
     XtAddCallback(G.italic_toggle, XmNvalueChangedCallback, on_italic_toggled, NULL);
 
-    Widget row2 = XtVaCreateManagedWidget("controlRow2",
-                                          xmRowColumnWidgetClass, G.control_form,
-                                          XmNorientation, XmHORIZONTAL,
-                                          XmNpacking, XmPACK_TIGHT,
-                                          XmNspacing, 6,
-                                          NULL);
+    XtManageChild(row1);
+
+    Widget row2 = XtVaCreateWidget("controlRow2",
+                                   xmRowColumnWidgetClass, G.control_form,
+                                   XmNtopAttachment, XmATTACH_WIDGET,
+                                   XmNtopWidget, row1,
+                                   XmNtopOffset, 6,
+                                   XmNleftAttachment, XmATTACH_FORM,
+                                   XmNrightAttachment, XmATTACH_FORM,
+                                   XmNbottomAttachment, XmATTACH_FORM,
+                                   XmNorientation, XmHORIZONTAL,
+                                   XmNpacking, XmPACK_TIGHT,
+                                   XmNspacing, 6,
+                                   NULL);
+    g_control_row2 = row2;
 
     XmString s_enc = XmStringCreateLocalized("Encoding:");
     XtVaCreateManagedWidget("encLabel",
@@ -3344,6 +3359,8 @@ static void build_ui(void)
                                            XmNmarginHeight, 4,
                                            NULL);
     XtAddCallback(G.size_combo, XmNselectionCallback, on_size_selected, NULL);
+    XtManageChild(row2);
+    XtManageChild(G.control_form);
 
     /* Sample text preview (click to edit). */
     G.sample_preview = XtVaCreateManagedWidget("samplePreview",
@@ -3640,6 +3657,81 @@ static void populate_group_combo(void)
  * main
  * ------------------------------------------------------------------------------------------------- */
 
+static void sync_control_bar_height(void)
+{
+    if (!G.control_form || !g_control_row1 || !g_control_row2) return;
+    XtWidgetGeometry p1, p2;
+    memset(&p1, 0, sizeof(p1));
+    memset(&p2, 0, sizeof(p2));
+    XtQueryGeometry(g_control_row1, NULL, &p1);
+    XtQueryGeometry(g_control_row2, NULL, &p2);
+    Dimension h1 = (p1.request_mode & CWHeight) ? p1.height : 0;
+    Dimension h2 = (p2.request_mode & CWHeight) ? p2.height : 0;
+    if (h1 < 24) {
+        Dimension cur1 = 0;
+        XtVaGetValues(g_control_row1, XmNheight, &cur1, NULL);
+        if (cur1 > h1) h1 = cur1;
+    }
+    if (h2 < 24) {
+        Dimension cur2 = 0;
+        XtVaGetValues(g_control_row2, XmNheight, &cur2, NULL);
+        if (cur2 > h2) h2 = cur2;
+    }
+    if (h2 < 24 && h1 >= 24) h2 = h1;
+    if (h1 >= 24 && h2 >= 24) {
+        Dimension target = (Dimension)(h1 + 6 + h2);
+        Dimension cur = 0;
+        XtVaGetValues(G.control_form, XmNheight, &cur, NULL);
+        if (cur != target) {
+            XtVaSetValues(G.control_form, XmNheight, target, NULL);
+        }
+    }
+}
+
+static XtEventDispatchProc g_prev_prop_dispatch = NULL;
+static Atom g_theme_state_atom = None;
+static XtIntervalId g_theme_timer = 0;
+
+static void refresh_theme_gcs(void)
+{
+    if (!G.dpy || !G.drawing || !XtIsRealized(G.drawing)) return;
+    sync_control_bar_height();
+    if (G.gc_bg) { XFreeGC(G.dpy, G.gc_bg); G.gc_bg = NULL; }
+    if (G.gc_grid) { XFreeGC(G.dpy, G.gc_grid); G.gc_grid = NULL; }
+    if (G.gc_text) { XFreeGC(G.dpy, G.gc_text); G.gc_text = NULL; }
+    if (G.gc_sel_bg) { XFreeGC(G.dpy, G.gc_sel_bg); G.gc_sel_bg = NULL; }
+    if (G.gc_sel_text) { XFreeGC(G.dpy, G.gc_sel_text); G.gc_sel_text = NULL; }
+    ensure_gcs();
+    if (G.gc_text && G.font) {
+        XSetFont(G.dpy, G.gc_text, G.font->fid);
+        XSetFont(G.dpy, G.gc_sel_text, G.font->fid);
+    }
+    sample_preview_update_and_draw();
+    redraw_all();
+}
+
+static void theme_timer_cb(XtPointer client_data, XtIntervalId *id)
+{
+    (void)client_data;
+    (void)id;
+    g_theme_timer = 0;
+    refresh_theme_gcs();
+}
+
+static Boolean charmap_property_dispatcher(XEvent *ev)
+{
+    Boolean handled = False;
+    if (g_prev_prop_dispatch) handled = g_prev_prop_dispatch(ev);
+    if (ev && ev->type == PropertyNotify && G.dpy && G.app_context &&
+        ev->xproperty.window == DefaultRootWindow(G.dpy) &&
+        ((g_theme_state_atom != None && ev->xproperty.atom == g_theme_state_atom) ||
+         ev->xproperty.atom == XA_RESOURCE_MANAGER)) {
+        if (g_theme_timer) XtRemoveTimeOut(g_theme_timer);
+        g_theme_timer = XtAppAddTimeOut(G.app_context, 180, theme_timer_cb, NULL);
+    }
+    return handled;
+}
+
 int main(int argc, char *argv[])
 {
     memset(&G, 0, sizeof(G));
@@ -3691,6 +3783,7 @@ int main(int argc, char *argv[])
     populate_group_combo();
 
     XtRealizeWidget(G.toplevel);
+    sync_control_bar_height();
     about_set_window_icon_ck_core(G.toplevel);
 
     /* Hook clip resize to reflow the grid with window width. */
@@ -3704,6 +3797,8 @@ int main(int argc, char *argv[])
 
     /* Initial render. */
     ensure_gcs();
+    g_theme_state_atom = XInternAtom(G.dpy, "_DT_COLOR_THEME_STATE", False);
+    g_prev_prop_dispatch = XtSetEventDispatcher(G.dpy, PropertyNotify, charmap_property_dispatcher);
     if (G.apply_timer) {
         XtRemoveTimeOut(G.apply_timer);
         G.apply_timer = 0;

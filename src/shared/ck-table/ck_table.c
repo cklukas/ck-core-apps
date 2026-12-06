@@ -613,33 +613,12 @@ static void ck_table_virtual_create_header(CkTable *table)
                       NULL);
         XtManageChild(header_cell);
 
-        Widget cell = XmCreatePushButtonGadget(header_cell, "ckTableHeaderButton", NULL, 0);
-        XmString label = ck_table_make_string(table->columns[col].label);
-        XtVaSetValues(cell,
-                      XmNlabelString, label,
-                      XmNalignment, ck_table_alignment_to_motif(table->columns[col].alignment),
-                      XmNrecomputeSize, False,
-                      XmNmarginWidth, 6,
-                      XmNmarginHeight, 4,
-                      XmNborderWidth, 0,
-                      XmNshadowThickness, 0,
-                      XmNshadowType, XmSHADOW_OUT,
-                      XmNleftAttachment, XmATTACH_FORM,
-                      XmNrightAttachment, XmATTACH_POSITION,
-                      XmNrightPosition, 80,
-                      XmNuserData, (XtPointer)(intptr_t)col,
-                      NULL);
-        XmStringFree(label);
-        XtAddCallback(cell, XmNactivateCallback, ck_table_virtual_on_header_activate, table);
-        table->header_buttons[col] = cell;
-
         Widget indicator_form = XmCreateForm(header_cell, "ckTableHeaderIndicatorForm", NULL, 0);
         XtVaSetValues(indicator_form,
-                      XmNleftAttachment, XmATTACH_POSITION,
-                      XmNleftPosition, 80,
                       XmNrightAttachment, XmATTACH_FORM,
                       XmNtopAttachment, XmATTACH_FORM,
                       XmNbottomAttachment, XmATTACH_FORM,
+                      XmNwidth, 18,
                       XmNborderWidth, 0,
                       XmNmarginWidth, 0,
                       XmNmarginHeight, 0,
@@ -647,6 +626,33 @@ static void ck_table_virtual_create_header(CkTable *table)
                       XmNshadowThickness, 0,
                       NULL);
         XtManageChild(indicator_form);
+
+        Widget cell = XmCreatePushButtonGadget(header_cell, "ckTableHeaderButton", NULL, 0);
+        XmString label = ck_table_make_string(table->columns[col].label);
+        XtVaSetValues(cell,
+                      XmNlabelString, label,
+                      XmNalignment, ck_table_alignment_to_motif(table->columns[col].alignment),
+                      XmNrecomputeSize, True,
+                      XmNmarginWidth, 0,
+                      XmNmarginLeft, 4,
+                      XmNmarginRight, 2,
+                      XmNmarginHeight, 0,
+                      XmNmarginTop, 2,
+                      XmNmarginBottom, 2,
+                      XmNhighlightThickness, 0,
+                      XmNborderWidth, 0,
+                      XmNshadowThickness, 0,
+                      XmNshadowType, XmSHADOW_OUT,
+                      XmNleftAttachment, XmATTACH_FORM,
+                      XmNrightAttachment, XmATTACH_WIDGET,
+                      XmNrightWidget, indicator_form,
+                      XmNtopAttachment, XmATTACH_FORM,
+                      XmNbottomAttachment, XmATTACH_FORM,
+                      XmNuserData, (XtPointer)(intptr_t)col,
+                      NULL);
+        XmStringFree(label);
+        XtAddCallback(cell, XmNactivateCallback, ck_table_virtual_on_header_activate, table);
+        table->header_buttons[col] = cell;
 
         Widget indicator = XtVaCreateManagedWidget(
             "ckTableHeaderSortIndicator",

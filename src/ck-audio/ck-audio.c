@@ -1418,30 +1418,40 @@ static double audio_dpi_scale(Display *dpy)
 
 static XtEventDispatchProc g_prev_prop_dispatch = NULL;
 static Atom g_theme_state_atom = None;
+static XtIntervalId g_audio_theme_timer = 0;
+
+static void audio_theme_timer_cb(XtPointer cd, XtIntervalId *id)
+{
+    (void)cd;
+    (void)id;
+    g_audio_theme_timer = 0;
+    if (!g_app.toplevel || !XtIsRealized(g_app.toplevel) || !g_app.deck_form) return;
+    Position dy = 0;
+    Dimension dh = 0;
+    XtWidgetGeometry pref;
+    memset(&pref, 0, sizeof(pref));
+    XtQueryGeometry(g_app.deck_form, NULL, &pref);
+    XtVaGetValues(g_app.deck_form, XmNy, &dy, XmNheight, &dh, NULL);
+    Dimension use_h = pref.height > dh ? pref.height : dh;
+    Dimension new_base = (Dimension)(dy + use_h + 10);
+    if (new_base < 210) new_base = 210;
+    if (new_base != g_app.base_h) {
+        g_app.base_h = new_base;
+        XtVaSetValues(g_app.toplevel, XmNminHeight, (int)g_app.base_h, NULL);
+        apply_collapsible_layout(true);
+    }
+}
 
 static Boolean audio_property_dispatcher(XEvent *ev)
 {
     Boolean handled = False;
     if (g_prev_prop_dispatch) handled = g_prev_prop_dispatch(ev);
-    if (ev && ev->type == PropertyNotify && g_app.toplevel &&
-        g_theme_state_atom != None &&
+    if (ev && ev->type == PropertyNotify && g_app.toplevel && g_app.app_ctx &&
         ev->xproperty.window == DefaultRootWindow(XtDisplay(g_app.toplevel)) &&
-        ev->xproperty.atom == g_theme_state_atom &&
-        XtIsRealized(g_app.toplevel) && g_app.deck_form) {
-        Position dy = 0;
-        Dimension dh = 0;
-        XtWidgetGeometry pref;
-        memset(&pref, 0, sizeof(pref));
-        XtQueryGeometry(g_app.deck_form, NULL, &pref);
-        XtVaGetValues(g_app.deck_form, XmNy, &dy, XmNheight, &dh, NULL);
-        Dimension use_h = pref.height > dh ? pref.height : dh;
-        Dimension new_base = (Dimension)(dy + use_h + 10);
-        if (new_base < 210) new_base = 210;
-        if (new_base != g_app.base_h) {
-            g_app.base_h = new_base;
-            XtVaSetValues(g_app.toplevel, XmNminHeight, (int)g_app.base_h, NULL);
-            apply_collapsible_layout(true);
-        }
+        ((g_theme_state_atom != None && ev->xproperty.atom == g_theme_state_atom) ||
+         ev->xproperty.atom == XA_RESOURCE_MANAGER)) {
+        if (g_audio_theme_timer) XtRemoveTimeOut(g_audio_theme_timer);
+        g_audio_theme_timer = XtAppAddTimeOut(g_app.app_ctx, 180, audio_theme_timer_cb, NULL);
     }
     return handled;
 }
@@ -4215,15 +4225,29 @@ int main(int argc, char **argv)
                                                 XmNrightAttachment, XmATTACH_FORM,
                                                 XmNbottomAttachment, XmATTACH_FORM, NULL);
 
+    Widget mode_rc = XtVaCreateManagedWidget("modeRc", xmRowColumnWidgetClass, trans_form,
+                                             XmNorientation, XmHORIZONTAL,
+                                             XmNpacking, XmPACK_TIGHT,
+                                             XmNspacing, 6,
+                                             XmNmarginWidth, 0,
+                                             XmNmarginHeight, 2,
+                                             XmNtopAttachment, XmATTACH_FORM,
+                                             XmNbottomAttachment, XmATTACH_FORM,
+                                             XmNrightAttachment, XmATTACH_FORM, NULL);
+
     Widget trans_rc = XtVaCreateManagedWidget("transportRc", xmRowColumnWidgetClass, trans_form,
                                               XmNorientation, XmHORIZONTAL,
                                               XmNpacking, XmPACK_TIGHT,
+                                              XmNadjustLast, False,
                                               XmNspacing, 5,
                                               XmNmarginWidth, 0,
                                               XmNmarginHeight, 2,
                                               XmNtopAttachment, XmATTACH_FORM,
                                               XmNbottomAttachment, XmATTACH_FORM,
-                                              XmNleftAttachment, XmATTACH_FORM, NULL);
+                                              XmNleftAttachment, XmATTACH_FORM,
+                                              XmNrightAttachment, XmATTACH_WIDGET,
+                                              XmNrightWidget, mode_rc,
+                                              XmNrightOffset, 8, NULL);
 
     struct { const char *name; const char *lbl; XtCallbackProc cb; } tbtns[] = {
         { "btnPrev",  "|<<",     on_prev_cb },
@@ -4242,16 +4266,6 @@ int main(int argc, char **argv)
         XmStringFree(xs);
         XtAddCallback(b, XmNactivateCallback, tbtns[i].cb, NULL);
     }
-
-    Widget mode_rc = XtVaCreateManagedWidget("modeRc", xmRowColumnWidgetClass, trans_form,
-                                             XmNorientation, XmHORIZONTAL,
-                                             XmNpacking, XmPACK_TIGHT,
-                                             XmNspacing, 6,
-                                             XmNmarginWidth, 0,
-                                             XmNmarginHeight, 2,
-                                             XmNtopAttachment, XmATTACH_FORM,
-                                             XmNbottomAttachment, XmATTACH_FORM,
-                                             XmNrightAttachment, XmATTACH_FORM, NULL);
 
     XmString sh_bxs = XmStringCreateLocalized("Shuffle");
     g_app.toggle_shuffle = XtVaCreateManagedWidget("toggleShuffle", xmToggleButtonWidgetClass, mode_rc,

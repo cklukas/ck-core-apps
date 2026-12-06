@@ -142,7 +142,6 @@ Widget tasks_ui_create_process_tab(TasksUi *ui)
                   XmNrightOffset, 8,
                   XmNbottomAttachment, XmATTACH_FORM,
                   XmNbottomOffset, 8,
-                  XmNheight, 48,
                   NULL);
     XtManageChild(filter_form);
 

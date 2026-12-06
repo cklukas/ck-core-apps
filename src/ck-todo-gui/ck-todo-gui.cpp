@@ -4232,7 +4232,6 @@ void rebuild_kanban_view(TodoGuiApp* app) {
         static constexpr const char* kQuickAddPlaceholder = "Quick add task...";
         lv.quick_add_field = XtVaCreateManagedWidget("laneQuickAdd", xmTextFieldWidgetClass, footer_form,
                                                      XmNvalue, const_cast<char*>(kQuickAddPlaceholder),
-                                                     XmNforeground, muted_px,
                                                      XmNmarginHeight, qadd_mh,
                                                      XmNtopAttachment, XmATTACH_FORM,
                                                      XmNbottomAttachment, XmATTACH_FORM,
@@ -5879,13 +5878,14 @@ int main(int argc, char** argv) {
         [](XEvent* ev) -> Boolean {
             Boolean handled = s_prev_prop_dispatch ? s_prev_prop_dispatch(ev) : False;
             if (ev && ev->type == PropertyNotify && s_theme_app && s_theme_app->toplevel &&
-                s_theme_app->app_ctx && s_theme_state_atom != 0 &&
+                s_theme_app->app_ctx &&
                 ev->xproperty.window == DefaultRootWindow(XtDisplay(s_theme_app->toplevel)) &&
-                ev->xproperty.atom == s_theme_state_atom &&
+                ((s_theme_state_atom != 0 && ev->xproperty.atom == s_theme_state_atom) ||
+                 ev->xproperty.atom == XA_RESOURCE_MANAGER) &&
                 s_theme_app->view_mode == ViewMode::Kanban) {
                 if (s_theme_timer) XtRemoveTimeOut(s_theme_timer);
                 s_theme_timer = XtAppAddTimeOut(
-                    s_theme_app->app_ctx, 120,
+                    s_theme_app->app_ctx, 180,
                     [](XtPointer, XtIntervalId*) {
                         s_theme_timer = 0;
                         if (s_theme_app && s_theme_app->view_mode == ViewMode::Kanban) {

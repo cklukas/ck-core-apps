@@ -770,6 +770,22 @@ static int query_client_list(Display *dpy, Window root, Window **out_list, unsig
     return 0;
 }
 
+static int g_x11_ignore_bad_window = 0;
+static int (*g_x11_prev_error_handler)(Display *, XErrorEvent *) = NULL;
+
+static int tasks_x11_ignore_bad_window_handler(Display *dpy, XErrorEvent *ev)
+{
+    if (ev && (ev->error_code == BadWindow || ev->error_code == BadDrawable ||
+               ev->error_code == BadMatch)) {
+        g_x11_ignore_bad_window = 1;
+        return 0;
+    }
+    if (g_x11_prev_error_handler) {
+        return g_x11_prev_error_handler(dpy, ev);
+    }
+    return 0;
+}
+
 static void tasks_ctrl_refresh_applications(TasksController *ctrl)
 {
     if (!ctrl || !ctrl->ui || !ctrl->ui->apps_table) return;
@@ -777,7 +793,16 @@ static void tasks_ctrl_refresh_applications(TasksController *ctrl)
     Window root = DefaultRootWindow(dpy);
     Window *windows = NULL;
     unsigned long count = 0;
-    if (query_client_list(dpy, root, &windows, &count) != 0) return;
+
+    g_x11_ignore_bad_window = 0;
+    g_x11_prev_error_handler = XSetErrorHandler(tasks_x11_ignore_bad_window_handler);
+
+    if (query_client_list(dpy, root, &windows, &count) != 0) {
+        XSync(dpy, False);
+        XSetErrorHandler(g_x11_prev_error_handler);
+        g_x11_prev_error_handler = NULL;
+        return;
+    }
 
     free(ctrl->applications);
     ctrl->applications = NULL;
@@ -837,6 +862,9 @@ static void tasks_ctrl_refresh_applications(TasksController *ctrl)
     }
 
     free(windows);
+    XSync(dpy, False);
+    XSetErrorHandler(g_x11_prev_error_handler);
+    g_x11_prev_error_handler = NULL;
 
     int write_index = 0;
     for (int i = 0; i < entry_count; ++i) {

@@ -56,7 +56,6 @@ Widget tasks_ui_create_applications_tab(TasksUi *ui)
                   XmNleftOffset, 8,
                   XmNrightOffset, 8,
                   XmNbottomOffset, 8,
-                  XmNheight, 48,
                   NULL);
     XtManageChild(controls);
 

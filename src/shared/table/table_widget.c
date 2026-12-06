@@ -571,6 +571,20 @@ TableWidget *table_widget_create(Widget parent, const char *name,
                       NULL);
         XtManageChild(header_cell);
 
+        Widget indicator_form = XmCreateForm(header_cell, "headerIndicatorForm", NULL, 0);
+        XtVaSetValues(indicator_form,
+                      XmNrightAttachment, XmATTACH_FORM,
+                      XmNtopAttachment, XmATTACH_FORM,
+                      XmNbottomAttachment, XmATTACH_FORM,
+                      XmNwidth, 18,
+                      XmNborderWidth, 0,
+                      XmNmarginWidth, 0,
+                      XmNmarginHeight, 0,
+                      XmNfractionBase, 100,
+                      XmNshadowThickness, 0,
+                      NULL);
+        XtManageChild(indicator_form);
+
         XmString title = make_string(def->label);
         Widget header = XtVaCreateManagedWidget(
             (String)(def->id ? def->id : "header"),
@@ -578,7 +592,9 @@ TableWidget *table_widget_create(Widget parent, const char *name,
             header_cell,
             XmNlabelString, title,
             XmNrecomputeSize, True,
-            XmNmarginWidth, 6,
+            XmNmarginWidth, 0,
+            XmNmarginLeft, 4,
+            XmNmarginRight, 2,
             XmNmarginHeight, 0,
             XmNmarginTop, 2,
             XmNmarginBottom, 2,
@@ -589,27 +605,12 @@ TableWidget *table_widget_create(Widget parent, const char *name,
                          def->alignment == TABLE_ALIGN_CENTER ? XmALIGNMENT_CENTER :
                          XmALIGNMENT_BEGINNING,
             XmNleftAttachment, XmATTACH_FORM,
-            XmNrightAttachment, XmATTACH_POSITION,
-            XmNrightPosition, 80,
+            XmNrightAttachment, XmATTACH_WIDGET,
+            XmNrightWidget, indicator_form,
             XmNtopAttachment, XmATTACH_FORM,
             XmNbottomAttachment, XmATTACH_FORM,
             XmNuserData, (XtPointer)(intptr_t)(i + 1),
             NULL);
-
-        Widget indicator_form = XmCreateForm(header_cell, "headerIndicatorForm", NULL, 0);
-        XtVaSetValues(indicator_form,
-                      XmNleftAttachment, XmATTACH_POSITION,
-                      XmNleftPosition, 80,
-                      XmNrightAttachment, XmATTACH_FORM,
-                      XmNtopAttachment, XmATTACH_FORM,
-                      XmNbottomAttachment, XmATTACH_FORM,
-                      XmNborderWidth, 0,
-                      XmNmarginWidth, 0,
-                      XmNmarginHeight, 0,
-                      XmNfractionBase, 100,
-                      XmNshadowThickness, 0,
-                      NULL);
-        XtManageChild(indicator_form);
 
         Widget indicator = XtVaCreateManagedWidget(
             "headerSortIndicator",

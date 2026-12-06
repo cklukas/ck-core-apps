@@ -523,7 +523,7 @@ CONTROL CkMinesCtrl
   CONTAINER_NAME        AppsSubpanel
   CONTAINER_TYPE        SUBPANEL
   POSITION_HINTS        4
-  ICON                  DtGamesCards
+  ICON                  ck-mines
   LABEL                 Minesweeper
   PUSH_ACTION           CkMines
   HELP_TOPIC            FPOnItemAppMgr

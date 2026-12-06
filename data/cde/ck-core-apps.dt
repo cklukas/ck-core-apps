@@ -320,7 +320,7 @@ ACTION CkSoftwareCenter
 ACTION CkMines
 {
         LABEL           Minesweeper
-        ICON            DtGamesCards
+        ICON            ck-mines
         ARG_COUNT       0
         TYPE            COMMAND
         WINDOW_TYPE     NO_STDIO

@@ -2,6 +2,7 @@
 
 ## 2026-12-06
 
+- Use the dedicated `ck-mines` icon instead of `DtGamesCards` for Minesweeper in `data/cde/ck-core-apps.fp` and `data/cde/ck-core-apps.dt`.
 - Fix HiDPI and live X11 DPI scaling in **`ck-sound`** (`src/ck-sound/ck-sound.c`): scale initial and minimum window dimensions (`740×780` / `680×740`, clamped to screen bounds) and the SoundFont `XmList` height (`155px * scale`) using `dpi_utils.h`, and register `ck_dpi_register_scale_change` on the shell so Sound & MIDI controls and lists do not clip at 2× DPI.
 - Improve live X11 DPI scaling (`96 -> 192 -> 96` DPI) across **`ck-core-apps`** (`src/shared/dpi_utils.h`, `src/shared/about_dialog.c`, `src/shared/toolbar_icons.c`, `src/ck-about/ck-about.c`, `src/ck-calc/ck-calc.c`, `src/ck-calc/ui/{display_canvas.c,key_face.c,prog_mode.c,prog_mode.h,window_metrics.c}`, `src/games/ck-mines/ck-mines.c`, `src/ck-todo-gui/ck-todo-gui.cpp`):
   - Adds shared DPI scale helpers (`src/shared/dpi_utils.h`) wrapping `XmGetWidgetScale`, `_XmRegisterScaleChange`, and DPI-scalable Motif Xft `XmRenderTable` creation (`XmFONT_IS_XFT`), and updates `src/shared/toolbar_icons.c` to honor `XmGetWidgetScale`.

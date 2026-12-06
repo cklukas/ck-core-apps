@@ -3962,15 +3962,31 @@ void rebuild_kanban_view(TodoGuiApp* app) {
     const TodoWorkspace* ws = app->controller->workspace();
     const auto today = current_local_date(app);
 
+    auto blend_pixel = [](Widget w, Pixel a, Pixel b, double t) -> Pixel {
+        if (!w) return a;
+        Display* dpy = XtDisplay(w);
+        Colormap cmap = DefaultColormapOfScreen(XtScreen(w));
+        XColor ca{}, cb{}, out{};
+        ca.pixel = a;
+        cb.pixel = b;
+        XQueryColor(dpy, cmap, &ca);
+        XQueryColor(dpy, cmap, &cb);
+        out.red = static_cast<unsigned short>(ca.red + (cb.red - ca.red) * t);
+        out.green = static_cast<unsigned short>(ca.green + (cb.green - ca.green) * t);
+        out.blue = static_cast<unsigned short>(ca.blue + (cb.blue - ca.blue) * t);
+        out.flags = DoRed | DoGreen | DoBlue;
+        return XAllocColor(dpy, cmap, &out) ? out.pixel : a;
+    };
+
     Pixel default_bg = get_widget_bg(app->kanban_row);
     Pixel default_fg = get_widget_fg(app->kanban_row);
     Pixel sel_px = alloc_named_color(app->toplevel, "#3568c8", default_fg);
     Pixel active_lane_px = alloc_named_color(app->toplevel, "#5d82b8", sel_px);
-    Pixel active_hdr_bg = alloc_named_color(app->toplevel, "#cfd9e8", default_bg);
+    Pixel active_hdr_bg = blend_pixel(app->toplevel, default_bg, sel_px, 0.22);
     Pixel overdue_px = alloc_named_color(app->toplevel, "#c82828", default_fg);
     Pixel today_px = alloc_named_color(app->toplevel, "#9c6200", default_fg);
     Pixel high_px = alloc_named_color(app->toplevel, "#b82020", default_fg);
-    Pixel muted_px = alloc_named_color(app->toplevel, "#585c62", default_fg);
+    Pixel muted_px = blend_pixel(app->toplevel, default_bg, default_fg, 0.55);
 
     const Dimension lane_h = compute_kanban_lane_height(app);
 
@@ -4245,7 +4261,11 @@ void rebuild_kanban_view(TodoGuiApp* app) {
             Pixel placeholder_fg;
             bool showing_placeholder;
         };
-        auto* qctx = new QuickAddCtx{app, lane.id, default_fg, muted_px, true};
+        Pixel qa_bg = get_widget_bg(lv.quick_add_field);
+        Pixel qa_fg = get_widget_fg(lv.quick_add_field);
+        Pixel qa_placeholder_fg = blend_pixel(app->toplevel, qa_bg, qa_fg, 0.60);
+        XtVaSetValues(lv.quick_add_field, XmNforeground, qa_placeholder_fg, NULL);
+        auto* qctx = new QuickAddCtx{app, lane.id, qa_fg, qa_placeholder_fg, true};
         XtAddCallback(lv.quick_add_field, XmNfocusCallback,
                       [](Widget w, XtPointer c, XtPointer) {
                           auto* p = static_cast<QuickAddCtx*>(c);
@@ -5848,6 +5868,34 @@ int main(int argc, char** argv) {
     update_dynamic_window_icon(&app);
 
     app.poll_timer = XtAppAddTimeOut(app.app_ctx, kPollIntervalMs, on_poll_timer, &app);
+    static TodoGuiApp* s_theme_app = nullptr;
+    static XtEventDispatchProc s_prev_prop_dispatch = nullptr;
+    static Atom s_theme_state_atom = 0;
+    static XtIntervalId s_theme_timer = 0;
+    s_theme_app = &app;
+    s_theme_state_atom = XInternAtom(XtDisplay(app.toplevel), "_DT_COLOR_THEME_STATE", False);
+    s_prev_prop_dispatch = XtSetEventDispatcher(
+        XtDisplay(app.toplevel), PropertyNotify,
+        [](XEvent* ev) -> Boolean {
+            Boolean handled = s_prev_prop_dispatch ? s_prev_prop_dispatch(ev) : False;
+            if (ev && ev->type == PropertyNotify && s_theme_app && s_theme_app->toplevel &&
+                s_theme_app->app_ctx && s_theme_state_atom != 0 &&
+                ev->xproperty.window == DefaultRootWindow(XtDisplay(s_theme_app->toplevel)) &&
+                ev->xproperty.atom == s_theme_state_atom &&
+                s_theme_app->view_mode == ViewMode::Kanban) {
+                if (s_theme_timer) XtRemoveTimeOut(s_theme_timer);
+                s_theme_timer = XtAppAddTimeOut(
+                    s_theme_app->app_ctx, 120,
+                    [](XtPointer, XtIntervalId*) {
+                        s_theme_timer = 0;
+                        if (s_theme_app && s_theme_app->view_mode == ViewMode::Kanban) {
+                            rebuild_kanban_view(s_theme_app);
+                        }
+                    },
+                    nullptr);
+            }
+            return handled;
+        });
     ck_dpi_register_scale_change(
         app.toplevel,
         [](Widget w, double old_scale, double new_scale, XtPointer closure) {

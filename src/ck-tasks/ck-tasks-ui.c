@@ -1,4 +1,5 @@
 #include "ck-tasks-ui.h"
+#include "shared/dpi_utils.h"
 #include "ck-tasks-ctrl.h"
 #include "ck-tasks-tabs.h"
 #include "ck-tasks-ui-helpers.h"
@@ -424,9 +425,10 @@ TasksUi *tasks_ui_create(XtAppContext app, Widget toplevel)
     ui->app = app;
     ui->toplevel = toplevel;
 
+    double scale = ck_dpi_get_widget_scale(toplevel);
     XtVaSetValues(toplevel,
-                  XmNwidth, 840,
-                  XmNheight, 580,
+                  XmNwidth, ck_dpi_scale_dim(840, scale),
+                  XmNheight, ck_dpi_scale_dim(580, scale),
                   NULL);
 
     Widget form = XmCreateForm(toplevel, "tasksMainForm", NULL, 0);

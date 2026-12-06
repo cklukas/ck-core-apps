@@ -1128,6 +1128,7 @@ static void on_lcd_expose_cb(Widget w, XtPointer cd, XtPointer call_data)
     draw_lcd_canvas();
 }
 
+static double audio_dpi_scale(Display *dpy);
 static void set_vis_mode(CkVisMode mode);
 static void set_time_remaining(bool rem);
 
@@ -1389,8 +1390,10 @@ static void apply_collapsible_layout(bool resize_window)
         Window win = XtWindow(g_app.toplevel);
         Window rr = None;
         int gx = 0, gy = 0;
-        unsigned int cw = 600, ch = 0, bw = 0, depth = 0;
-        if (!XGetGeometry(dpy, win, &rr, &gx, &gy, &cw, &ch, &bw, &depth) || cw < 560u) cw = 600u;
+        unsigned int min_cw = (unsigned int)(560.0 * audio_dpi_scale(dpy));
+        unsigned int def_cw = (unsigned int)(620.0 * audio_dpi_scale(dpy));
+        unsigned int cw = def_cw, ch = 0, bw = 0, depth = 0;
+        if (!XGetGeometry(dpy, win, &rr, &gx, &gy, &cw, &ch, &bw, &depth) || cw < min_cw) cw = def_cw;
 
         XtVaSetValues(g_app.toplevel, XmNallowShellResize, True, NULL);
         XtVaSetValues(g_app.toplevel, XmNwidth, (Dimension)cw, XmNheight, target_h, NULL);
@@ -1403,6 +1406,45 @@ static void apply_collapsible_layout(bool resize_window)
 }
 
 /* ---------- Mode & DSP Setters ---------- */
+
+static double audio_dpi_scale(Display *dpy)
+{
+    const char *dpi_str = dpy ? XGetDefault(dpy, "Xft", "dpi") : NULL;
+    double dpi = dpi_str ? atof(dpi_str) : 96.0;
+    if (dpi < 72.0 || dpi > 384.0) dpi = 96.0;
+    double s = dpi / 96.0;
+    return s < 1.0 ? 1.0 : s;
+}
+
+static XtEventDispatchProc g_prev_prop_dispatch = NULL;
+static Atom g_theme_state_atom = None;
+
+static Boolean audio_property_dispatcher(XEvent *ev)
+{
+    Boolean handled = False;
+    if (g_prev_prop_dispatch) handled = g_prev_prop_dispatch(ev);
+    if (ev && ev->type == PropertyNotify && g_app.toplevel &&
+        g_theme_state_atom != None &&
+        ev->xproperty.window == DefaultRootWindow(XtDisplay(g_app.toplevel)) &&
+        ev->xproperty.atom == g_theme_state_atom &&
+        XtIsRealized(g_app.toplevel) && g_app.deck_form) {
+        Position dy = 0;
+        Dimension dh = 0;
+        XtWidgetGeometry pref;
+        memset(&pref, 0, sizeof(pref));
+        XtQueryGeometry(g_app.deck_form, NULL, &pref);
+        XtVaGetValues(g_app.deck_form, XmNy, &dy, XmNheight, &dh, NULL);
+        Dimension use_h = pref.height > dh ? pref.height : dh;
+        Dimension new_base = (Dimension)(dy + use_h + 10);
+        if (new_base < 210) new_base = 210;
+        if (new_base != g_app.base_h) {
+            g_app.base_h = new_base;
+            XtVaSetValues(g_app.toplevel, XmNminHeight, (int)g_app.base_h, NULL);
+            apply_collapsible_layout(true);
+        }
+    }
+    return handled;
+}
 
 static void set_vis_mode(CkVisMode mode)
 {
@@ -3780,9 +3822,11 @@ int main(int argc, char **argv)
     Display *dpy = XtDisplay(g_app.toplevel);
     int screen = DefaultScreen(dpy);
     Colormap cmap = DefaultColormap(dpy, screen);
+    double dscale = audio_dpi_scale(dpy);
+    Dimension init_w = (Dimension)(620.0 * dscale);
 
     g_app.main_form = XtVaCreateManagedWidget("mainForm", xmFormWidgetClass, g_app.toplevel,
-                                              XmNwidth, 600, NULL);
+                                              XmNwidth, init_w, NULL);
 
     XtVaGetValues(g_app.main_form,
                   XmNbackground, &g_app.col_bg,
@@ -4395,14 +4439,21 @@ int main(int argc, char **argv)
     {
         Position dy = 0;
         Dimension dh = 0;
+        double dscale = audio_dpi_scale(dpy);
         XtVaGetValues(g_app.deck_form, XmNy, &dy, XmNheight, &dh, NULL);
         g_app.base_h = (Dimension)(dy + dh + 10);
         if (g_app.base_h < 210) g_app.base_h = 210;
-        g_app.eq_h = 224;
-        g_app.pl_default_h = 240;
+        g_app.eq_h = (Dimension)(224.0 * dscale);
+        g_app.pl_default_h = (Dimension)(260.0 * dscale);
         g_app.saved_pl_h = g_app.pl_default_h;
 
-        XtVaSetValues(g_app.toplevel, XmNminWidth, 560, XmNminHeight, (int)g_app.base_h, NULL);
+        XtVaSetValues(g_app.toplevel,
+                      XmNminWidth, (int)(560.0 * dscale),
+                      XmNminHeight, (int)g_app.base_h,
+                      NULL);
+        g_theme_state_atom = XInternAtom(dpy, "_DT_COLOR_THEME_STATE", False);
+        g_prev_prop_dispatch =
+            XtSetEventDispatcher(dpy, PropertyNotify, audio_property_dispatcher);
         if (!restored_geom) {
             apply_collapsible_layout(true);
         }

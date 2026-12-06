@@ -25,6 +25,7 @@
 #include <Dt/Session.h>
 
 #include "../shared/about_dialog.h"
+#include "../shared/dpi_utils.h"
 #include "../shared/session_utils.h"
 
 #include <ctype.h>
@@ -3277,9 +3278,9 @@ static void build_ui(void)
                                             xmComboBoxWidgetClass, row1,
                                             XmNcomboBoxType, XmDROP_DOWN_LIST,
                                             XmNvisibleItemCount, 16,
+                                            XmNcolumns, 18,
                                             XmNmarginWidth, 4,
                                             XmNmarginHeight, 4,
-                                            XmNwidth, 320,
                                             NULL);
     XtAddCallback(G.group_combo, XmNselectionCallback, on_group_selected, NULL);
 
@@ -3320,9 +3321,9 @@ static void build_ui(void)
                                                xmComboBoxWidgetClass, row2,
                                                XmNcomboBoxType, XmDROP_DOWN_LIST,
                                                XmNvisibleItemCount, 12,
+                                               XmNcolumns, 12,
                                                XmNmarginWidth, 4,
                                                XmNmarginHeight, 4,
-                                               XmNwidth, 180,
                                                NULL);
     XtAddCallback(G.encoding_combo, XmNselectionCallback, on_encoding_selected, NULL);
 
@@ -3338,9 +3339,9 @@ static void build_ui(void)
                                            xmComboBoxWidgetClass, row2,
                                            XmNcomboBoxType, XmDROP_DOWN_LIST,
                                            XmNvisibleItemCount, 12,
+                                           XmNcolumns, 6,
                                            XmNmarginWidth, 4,
                                            XmNmarginHeight, 4,
-                                           XmNwidth, 120,
                                            NULL);
     XtAddCallback(G.size_combo, XmNselectionCallback, on_size_selected, NULL);
 
@@ -3453,6 +3454,8 @@ static void build_ui(void)
                                          XmNscrollingPolicy, XmAUTOMATIC,
                                          XmNvisualPolicy, XmVARIABLE,
                                          XmNscrollBarDisplayPolicy, XmAS_NEEDED,
+                                         XmNwidth, 640,
+                                         XmNheight, 300,
                                          XmNtopAttachment, XmATTACH_WIDGET,
                                          XmNtopWidget, sep,
                                          XmNtopOffset, 6,
@@ -3675,6 +3678,13 @@ int main(int argc, char *argv[])
     Boolean restored_geom = False;
     if (G.session_data && session_load(G.toplevel, G.session_data)) {
         restored_geom = session_apply_geometry(G.toplevel, G.session_data, "x", "y", "w", "h");
+    }
+    if (!restored_geom) {
+        double scale = ck_dpi_get_widget_scale(G.toplevel);
+        XtVaSetValues(G.toplevel,
+                      XmNwidth, ck_dpi_scale_dim(540, scale),
+                      XmNheight, ck_dpi_scale_dim(560, scale),
+                      NULL);
     }
 
     load_font_faces();

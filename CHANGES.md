@@ -2,6 +2,11 @@
 
 ## 2026-12-06
 
+- Fix Modern Motif and 2× HiDPI live theme-switching layout and contrast issues across **`ck-character-map`**, **`ck-audio`**, **`ck-tasks`**, **`ck-todo-gui`**, and **`src/shared/table/table_widget.c`**:
+  - **`ck-character-map`** (`src/ck-character-map/ck-character-map.c`): size `XmComboBox` controls by `XmNcolumns` instead of fixed pixel `XmNwidth` so they do not expand to 20 columns on live theme changes, give the glyph `XmScrolledWindow` a non-zero initial size, and scale the initial shell geometry via `dpi_utils.h` so the character grid stays visible in Classic and Modern profiles.
+  - **`ck-audio`** (`src/ck-audio/ck-audio.c`): scale initial/minimum window width and collapsible EQ/Playlist heights with `Xft.dpi` and re-measure deck height on live `_DT_COLOR_THEME_STATE` changes so menus, transport controls, and the playlist do not clip at 2× DPI or under Modern Motif.
+  - **`ck-tasks`** (`src/ck-tasks/ck-tasks-ui.c`) and **`table_widget.c`** (`src/shared/table/table_widget.c`): scale `ck-tasks` initial shell dimensions via `dpi_utils.h` and allow table header `XmPushButtonGadget`s to recompute height with compact top/bottom margins so column headers do not clip vertically under Modern Motif.
+  - **`ck-todo-gui`** (`src/ck-todo-gui/ck-todo-gui.cpp`): derive active Kanban lane header and inline quick-add placeholder colors from the active widget background/foreground instead of hardcoded light-mode hex values, and rebuild the Kanban view on live `_DT_COLOR_THEME_STATE` changes.
 - Size **`ck-todo-gui`** Kanban inline quick-add footer (`laneFooter` / `laneQuickAdd`) from the DPI-scaled `XmTextField` and `+` button preferred heights (`XtQueryGeometry` with scaled `XmNmarginHeight`), and scale `tbFilterField` vertical margin so text and caret are not vertically clipped at 2× DPI or under Modern Motif.
 - Use the dedicated `ck-mines` icon instead of `DtGamesCards` for Minesweeper in `data/cde/ck-core-apps.fp` and `data/cde/ck-core-apps.dt`.
 - Fix HiDPI and live X11 DPI scaling in **`ck-sound`** (`src/ck-sound/ck-sound.c`): scale initial and minimum window dimensions (`740×780` / `680×740`, clamped to screen bounds) and the SoundFont `XmList` height (`155px * scale`) using `dpi_utils.h`, and register `ck_dpi_register_scale_change` on the shell so Sound & MIDI controls and lists do not clip at 2× DPI.

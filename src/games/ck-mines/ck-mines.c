@@ -37,6 +37,7 @@
 #include <X11/xpm.h>
 
 #include "../../shared/about_dialog.h"
+#include "../../shared/dpi_utils.h"
 #include "ck-mines.l.pm"
 
 #include <stdio.h>
@@ -164,7 +165,7 @@ typedef struct {
 	    Pixel col_black;
 	    Pixel col_led_bg, col_led_on, col_led_off;
 
-    XFontStruct *font;
+    XmRenderTable num_rt;
 
     int cols, rows, mines;
     DiffId diff;
@@ -503,13 +504,18 @@ static void init_ui_scale_from_env_and_dpi(void) {
         DBG("ui_scale override CK_MINES_SCALE=%s -> base=%.2f final=%.2f", env, g_base_ui_scale, g_ui_scale);
         return;
     }
-    float dpi = query_x_dpi(G.dpy);
-    float s = dpi / 96.0f;
+    double ws = ck_dpi_get_widget_scale(G.toplevel);
+    float s = (float)ws;
+    if (s <= 1.01f) {
+        float dpi = query_x_dpi(G.dpy);
+        float d = dpi / 96.0f;
+        if (d > s) s = d;
+    }
     if (s < 1.0f) s = 1.0f;
     if (s > 4.0f) s = 4.0f;
     g_base_ui_scale = s;
     apply_ui_scale();
-    DBG("dpi=%.1f -> base=%.2f final=%.2f", dpi, g_base_ui_scale, g_ui_scale);
+    DBG("widget_scale=%.2f -> base=%.2f final=%.2f", ws, g_base_ui_scale, g_ui_scale);
 }
 
 static void update_size_menu_buttons(void) {
@@ -1436,14 +1442,18 @@ static int get_board_xwin_size(int *out_w, int *out_h, int *out_viewable) {
 }
 
 static void draw_text_center(Drawable d,int cx,int cy,const char *s){
-    if(!G.font || !s) return;
-    int dir,asc,desc;
-    XCharStruct overall;
-    XTextExtents(G.font, s, (int)strlen(s), &dir,&asc,&desc,&overall);
-    int x = cx - overall.width/2;
-    int y = cy + (asc - desc)/2;
+    if(!G.num_rt || !s) return;
+    XmString xs = XmStringCreateLocalized((char *)s);
+    if(!xs) return;
+    Dimension tw = 0, th = 0;
+    XmStringExtent(G.num_rt, xs, &tw, &th);
+    int x = cx - (int)tw / 2;
+    int y = cy - (int)th / 2;
     XSetForeground(G.dpy, G.gc, G.col_fg);
-    XDrawString(G.dpy, d, G.gc, x,y, s, (int)strlen(s));
+    XmStringDraw(G.dpy, d, G.num_rt, xs, G.gc,
+                 x, y, (Dimension)(tw + 2),
+                 XmALIGNMENT_BEGINNING, XmSTRING_DIRECTION_L_TO_R, NULL);
+    XmStringFree(xs);
 }
 
 static void draw_cell(Drawable d,int gx,int gy,int index){
@@ -2272,15 +2282,14 @@ static void init_x_stuff(void){
     G.gc = XCreateGC(G.dpy, gw, 0, NULL);
     XSetGraphicsExposures(G.dpy, G.gc, False);
 
-    int pt = (int)(12.0f * g_ui_scale + 0.5f);
-    if(pt<12) pt=12;
-    if(pt>28) pt=28;
-    char pat[256];
-    snprintf(pat,sizeof(pat),"-*-helvetica-bold-r-normal--%d-*-*-*-*-*-iso8859-1", pt);
-    G.font = XLoadQueryFont(G.dpy, pat);
-    if(!G.font) G.font = XLoadQueryFont(G.dpy, "fixed");
-    if(G.font) XSetFont(G.dpy, G.gc, G.font->fid);
-    DBG("font: requested pt=%d -> %s", pt, G.font ? "loaded" : "none");
+    double widget_scale = ck_dpi_get_widget_scale(G.toplevel);
+    float rel_scale = (widget_scale > 0.25) ? (g_ui_scale / (float)widget_scale) : g_ui_scale;
+    int pt = (int)(10.0f * rel_scale + 0.5f);
+    if (pt < 8) pt = 8;
+    if (pt > 36) pt = 36;
+    G.num_rt = ck_dpi_create_xft_render_table(G.toplevel, "sans-serif", "Bold", pt);
+    DBG("font: Xft renderTable pt=%d (ui_scale=%.2f widget_scale=%.2f) -> %s",
+        pt, g_ui_scale, widget_scale, G.num_rt ? "loaded" : "none");
 
     palette_from_widget(G.toplevel);
 
@@ -2294,11 +2303,38 @@ static void rebuild_graphics_for_current_scale(void)
         XFreeGC(G.dpy, G.gc);
         G.gc = NULL;
     }
-    if (G.font) {
-        XFreeFont(G.dpy, G.font);
-        G.font = NULL;
+    if (G.num_rt) {
+        XmRenderTableFree(G.num_rt);
+        G.num_rt = NULL;
     }
     init_x_stuff();
+}
+
+static void mines_scale_changed_cb(Widget w, double old_scale, double new_scale, XtPointer closure)
+{
+    (void)w;
+    (void)old_scale;
+    (void)closure;
+    const char *env = getenv("CK_MINES_SCALE");
+    if (env && *env) return;
+    float s = (float)new_scale;
+    if (s < 1.0f) s = 1.0f;
+    if (s > 4.0f) s = 4.0f;
+    if (fabsf(s - g_base_ui_scale) < 0.01f) return;
+    g_base_ui_scale = s;
+    apply_ui_scale();
+    rebuild_graphics_for_current_scale();
+    apply_scaled_layout();
+    if (G.toplevel && XtIsRealized(G.toplevel)) {
+        int bw = 0, bh = 0;
+        compute_board_pixels(&bw, &bh);
+        int req_w = bw + PAD_PX() * 6 + S(24);
+        int req_h = bh + S(160);
+        XtVaSetValues(G.toplevel,
+                      XmNwidth, (Dimension)req_w,
+                      XmNheight, (Dimension)req_h,
+                      NULL);
+    }
 }
 
 /* =======================================================================================
@@ -2369,6 +2405,7 @@ int main(int argc,char **argv){
 
     init_x_stuff();
     apply_scaled_layout();
+    ck_dpi_register_scale_change(G.toplevel, mines_scale_changed_cb, NULL);
 
     /* WM_SAVE_YOURSELF */
     {

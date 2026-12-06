@@ -255,11 +255,10 @@ int main(int argc, char *argv[])
                              os_fields, os_count);
     }
 
-    /* Size + title */
+    /* Size + title (avoid hardcoded maxWidth that clips at 2x DPI) */
     XtVaSetValues(toplevel,
                   XmNtitle,      "About CK-Core",
                   XmNminWidth,   400,
-                  XmNmaxWidth,   850,
                   XmNminHeight,  320,
                   NULL);
 

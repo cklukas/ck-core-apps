@@ -21,6 +21,7 @@ void prog_mode_create_panel(AppState *app, Widget parent, Widget above);
 /* Entering the mode, and anything that changes what it shows. */
 void prog_mode_reset(AppState *app);
 void prog_mode_refresh(AppState *app);
+void prog_mode_sync_metrics(AppState *app);
 
 /* Keys. `digit` is 0-9 or A-F; `op` is an arithmetic sign. */
 void prog_mode_digit(AppState *app, char digit);

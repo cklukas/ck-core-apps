@@ -43,6 +43,7 @@
 #include <Xm/CascadeB.h>
 #include <Xm/ToggleB.h>
 #include <Xm/DialogS.h>
+#include "../shared/dpi_utils.h"
 #include <Xm/DrawingA.h>
 #include <Xm/CutPaste.h>
 #include <Xm/Protocols.h>
@@ -1515,10 +1516,28 @@ static void ck_calc_live_theme_sync_timeout(XtPointer client_data, XtIntervalId 
         history_panel_set_visible(app, true);
     }
     display_canvas_sync_metrics(app);
+    prog_mode_sync_metrics(app);
     ck_calc_window_fit(app, !fit_exact);
     ck_calc_rebuild_keypad(app);
     ck_calc_window_fit(app, !fit_exact);
     display_canvas_redraw(app);
+}
+
+static void ck_calc_scale_changed_cb(Widget w, double old_scale, double new_scale, XtPointer client_data)
+{
+    (void)w;
+    (void)old_scale;
+    AppState *app = (AppState *)client_data;
+    if (!app || !app->app_context) return;
+    if (fabs(new_scale - s_calc_last_scale) > 0.01 || !s_calc_theme_baseline_set) {
+        s_calc_last_scale = (new_scale > 0.25) ? new_scale : 1.0;
+        s_calc_scale_changed_pending = True;
+        if (!s_calc_sync_pending) {
+            s_calc_sync_pending = True;
+            XtAppAddTimeOut(app->app_context, 15,
+                            ck_calc_live_theme_sync_timeout, (XtPointer)app);
+        }
+    }
 }
 
 static void ck_calc_live_theme_expose_cb(Widget w, XtPointer client_data, XtPointer call_data)
@@ -1700,6 +1719,7 @@ int main(int argc, char *argv[])
         XtAddCallback(app.display_label, XmNexposeCallback,
                       ck_calc_live_theme_expose_cb, (XtPointer)&app);
     }
+    ck_dpi_register_scale_change(app.shell, ck_calc_scale_changed_cb, (XtPointer)&app);
 
     XtAppMainLoop(app.app_context);
 

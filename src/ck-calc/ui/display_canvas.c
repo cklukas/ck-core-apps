@@ -7,9 +7,28 @@
 
 #include "key_face.h"
 #include "../logic/display_markup.h"
+#include "../../shared/dpi_utils.h"
 
-#define CANVAS_MARGIN_X 6
-#define CANVAS_MARGIN_Y 4
+#define CANVAS_MARGIN_X_BASE 6
+#define CANVAS_MARGIN_Y_BASE 4
+
+static Widget g_font_reference;
+
+static double canvas_scale(const AppState *app)
+{
+    Widget ref = (app && app->display_label) ? app->display_label : g_font_reference;
+    return ck_dpi_get_widget_scale(ref);
+}
+
+static int canvas_margin_x(const AppState *app)
+{
+    return ck_dpi_scale_px(CANVAS_MARGIN_X_BASE, canvas_scale(app));
+}
+
+static int canvas_margin_y(const AppState *app)
+{
+    return ck_dpi_scale_px(CANVAS_MARGIN_Y_BASE, canvas_scale(app));
+}
 
 /* Codes of the signs in the fonts they come from. */
 #define LATIN1_TIMES  0xD7
@@ -28,18 +47,26 @@ typedef struct {
     XFontStruct   *plain;        /* otherwise everything is set in this font */
 } CanvasFonts;
 
-static Widget g_font_reference;
+static XmRenderTable g_fallback_xft_rt;
+static double g_fallback_xft_scale;
 
 static CanvasFonts canvas_fonts(AppState *app)
 {
     CanvasFonts f;
     memset(&f, 0, sizeof(f));
-    f.notation = key_face_fonts_for(g_font_reference, &f.fonts);
-    if (f.notation) {
-        f.plain = f.fonts.base;
-        return f;
+    double scale = canvas_scale(app);
+    Boolean hi_dpi = (scale > 1.05);
+
+    /* At >1x DPI, skip legacy bitmap XLFD fonts so the display always scales with Xft. */
+    if (!hi_dpi) {
+        f.notation = key_face_fonts_for(g_font_reference, &f.fonts);
+        if (f.notation) {
+            f.plain = f.fonts.base;
+            return f;
+        }
     }
-    /* Check if the reference widget uses a Motif Xft RenderTable (Modern mode) */
+
+    /* Prefer the reference widget's Motif Xft RenderTable */
     if (g_font_reference) {
         XmRenderTable rt = NULL;
         XtVaGetValues(g_font_reference, XmNrenderTable, &rt, NULL);
@@ -55,8 +82,32 @@ static CanvasFonts canvas_fonts(AppState *app)
             }
         }
     }
-    /* no notation: the first font of the reference label, or the server's default */
-    static XFontStruct *fallback = NULL;
+
+    /* Otherwise create a DPI-scaled Xft render table instead of legacy "fixed" bitmap font */
+    Widget ref_w = (app && app->display_label) ? app->display_label : g_font_reference;
+    if (ref_w) {
+        if (!g_fallback_xft_rt || fabs(scale - g_fallback_xft_scale) > 0.01) {
+            if (g_fallback_xft_rt) {
+                XmRenderTableFree(g_fallback_xft_rt);
+                g_fallback_xft_rt = NULL;
+            }
+            g_fallback_xft_rt = ck_dpi_create_xft_render_table(ref_w, "sans-serif", NULL, 12);
+            g_fallback_xft_scale = scale;
+        }
+        if (g_fallback_xft_rt) {
+            int h = 0, asc = 0, desc = 0;
+            XmRenderTableGetDefaultFontExtents(g_fallback_xft_rt, &h, &asc, &desc);
+            if (h > 8) {
+                f.use_rt = True;
+                f.rt = g_fallback_xft_rt;
+                f.rt_height = h;
+                f.rt_ascent = (asc > 0) ? asc : (h * 4 / 5);
+                return f;
+            }
+        }
+    }
+
+    /* Last-resort font list fallback */
     XmFontList list = NULL;
     if (g_font_reference) XtVaGetValues(g_font_reference, XmNfontList, &list, NULL);
     XmFontContext ctx = NULL;
@@ -67,10 +118,6 @@ static CanvasFonts canvas_fonts(AppState *app)
         if (charset) XtFree(charset);
         XmFontListFreeFontContext(ctx);
         if (got && font) f.plain = font;
-    }
-    if (!f.plain) {
-        if (!fallback) fallback = XLoadQueryFont(XtDisplay(app->display_label), "fixed");
-        f.plain = fallback;
     }
     return f;
 }
@@ -143,9 +190,9 @@ static int line_height(const CanvasFonts *f)
 }
 
 /* The top of the value line: below the line of indicators. */
-static int value_top(const CanvasFonts *f)
+static int value_top(const AppState *app, const CanvasFonts *f)
 {
-    return CANVAS_MARGIN_Y + line_height(f) + 2;
+    return canvas_margin_y(app) + line_height(f) + ck_dpi_scale_px(2, canvas_scale(app));
 }
 
 /* Where the text starts so that it ends at the right edge, or is scrolled
@@ -195,7 +242,10 @@ static void expose(Widget w, XtPointer client_data, XtPointer call_data)
     Dimension width = 0, height = 0;
     Pixel fg = 0, bg = 0;
     XtVaGetValues(w, XmNwidth, &width, XmNheight, &height, XmNforeground, &fg, XmNbackground, &bg, NULL);
-    int avail = (int)width - 2 * CANVAS_MARGIN_X;
+    int mx = canvas_margin_x(app);
+    int my = canvas_margin_y(app);
+    int status_gap = ck_dpi_scale_px(12, canvas_scale(app));
+    int avail = (int)width - 2 * mx;
     if (avail < 4) return;
 
     XClearWindow(dpy, win);
@@ -204,32 +254,32 @@ static void expose(Widget w, XtPointer client_data, XtPointer call_data)
 
     if (f.use_rt) {
         int status_w = 0;
-        XRectangle full_clip = { CANVAS_MARGIN_X, 0, (unsigned short)avail, height };
+        XRectangle full_clip = { (short)mx, 0, (unsigned short)avail, height };
         if (app->status_text[0]) {
             XmString sx = XmStringCreateLocalized(app->status_text);
             Dimension sw = 0, sh = 0;
             XmStringExtent(f.rt, sx, &sw, &sh);
             XmStringDraw(dpy, win, f.rt, sx, gc,
-                         CANVAS_MARGIN_X, CANVAS_MARGIN_Y, sw + 4,
+                         mx, my, sw + 4,
                          XmALIGNMENT_BEGINNING, XmSTRING_DIRECTION_L_TO_R, &full_clip);
             XmStringFree(sx);
-            status_w = (int)sw + 12;
+            status_w = (int)sw + status_gap;
         }
         if (app->info_text[0] && avail - status_w > 4) {
             XmString ix = XmStringCreateLocalized(app->info_text);
-            XRectangle iclip = { (short)(CANVAS_MARGIN_X + status_w), 0,
+            XRectangle iclip = { (short)(mx + status_w), 0,
                                  (unsigned short)(avail - status_w), height };
             XmStringDraw(dpy, win, f.rt, ix, gc,
-                         CANVAS_MARGIN_X + status_w, CANVAS_MARGIN_Y,
+                         mx + status_w, my,
                          (Dimension)(avail - status_w),
                          XmALIGNMENT_END, XmSTRING_DIRECTION_L_TO_R, &iclip);
             XmStringFree(ix);
         }
         const char *text = shown_text(app);
-        int top = value_top(&f);
+        int top = value_top(app, &f);
         XmString vx = XmStringCreateLocalized((char *)text);
         XmStringDraw(dpy, win, f.rt, vx, gc,
-                     CANVAS_MARGIN_X, top, (Dimension)avail,
+                     mx, top, (Dimension)avail,
                      XmALIGNMENT_END, XmSTRING_DIRECTION_L_TO_R, &full_clip);
         XmStringFree(vx);
         XFreeGC(dpy, gc);
@@ -244,17 +294,17 @@ static void expose(Widget w, XtPointer client_data, XtPointer call_data)
     if (app->status_text[0]) {
         size_t n = strlen(app->status_text);
         XSetFont(dpy, gc, f.plain->fid);
-        XDrawString(dpy, win, gc, CANVAS_MARGIN_X, CANVAS_MARGIN_Y + f.plain->ascent,
+        XDrawString(dpy, win, gc, mx, my + f.plain->ascent,
                     app->status_text, (int)n);
-        status_w = XTextWidth(f.plain, app->status_text, (int)n) + 12;
+        status_w = XTextWidth(f.plain, app->status_text, (int)n) + status_gap;
     }
     if (app->info_text[0] && avail - status_w > 0) {
         size_t len = layout(app, &f, app->info_text, drawn, xs);
-        int left = CANVAS_MARGIN_X + status_w;
+        int left = mx + status_w;
         XRectangle clip = { (short)left, 0, (unsigned short)(avail - status_w), height };
         XSetClipRectangles(dpy, gc, 0, 0, &clip, 1, Unsorted);
         draw_text(dpy, win, gc, &f, drawn, xs, len,
-                  text_origin(xs, len, -1, left, avail - status_w, NULL), CANVAS_MARGIN_Y);
+                  text_origin(xs, len, -1, left, avail - status_w, NULL), my);
     }
 
     /* The value line. */
@@ -262,10 +312,10 @@ static void expose(Widget w, XtPointer client_data, XtPointer call_data)
     size_t len = layout(app, &f, text, drawn, xs);
     int cursor = app->notice_text[0] ? -1 : app->display_cursor;
     if (cursor > (int)len) cursor = (int)len;
-    int origin = text_origin(xs, len, cursor, CANVAS_MARGIN_X, avail, &app->display_scroll);
-    XRectangle clip = { CANVAS_MARGIN_X, 0, (unsigned short)(avail > 0 ? avail : 1), height };
+    int origin = text_origin(xs, len, cursor, mx, avail, &app->display_scroll);
+    XRectangle clip = { (short)mx, 0, (unsigned short)(avail > 0 ? avail : 1), height };
     XSetClipRectangles(dpy, gc, 0, 0, &clip, 1, Unsorted);
-    int top = value_top(&f);
+    int top = value_top(app, &f);
     draw_text(dpy, win, gc, &f, drawn, xs, len, origin, top);
     if (cursor >= 0) {
         /* a caret as high as the text it stands in: shorter within an exponent */
@@ -273,8 +323,8 @@ static void expose(Widget w, XtPointer client_data, XtPointer call_data)
                          (cursor > 0 && cursor < (int)len && drawn[cursor].raised && !drawn[cursor - 1].code);
         int bottom = raised ? top + (f.plain->ascent * 3) / 5 : top + line_height(&f);
         int x = origin + xs[cursor];
-        if (x < CANVAS_MARGIN_X) x = CANVAS_MARGIN_X;
-        if (x > CANVAS_MARGIN_X + avail - 1) x = CANVAS_MARGIN_X + avail - 1;
+        if (x < mx) x = mx;
+        if (x > mx + avail - 1) x = mx + avail - 1;
         XDrawLine(dpy, win, gc, x, top, x, bottom - 1);
     }
     XFreeGC(dpy, gc);
@@ -287,7 +337,7 @@ static void input(Widget w, XtPointer client_data, XtPointer call_data)
     if (!app || !cbs || !cbs->event || cbs->event->type != ButtonPress) return;
     if (cbs->event->xbutton.button != Button1 || app->notice_text[0]) return;
     CanvasFonts f = canvas_fonts(app);
-    if (cbs->event->xbutton.y < value_top(&f)) return;
+    if (cbs->event->xbutton.y < value_top(app, &f)) return;
     if (f.use_rt) {
         ck_calc_display_clicked(app, (int)strlen(app->display));
         return;
@@ -298,9 +348,10 @@ static void input(Widget w, XtPointer client_data, XtPointer call_data)
     size_t len = layout(app, &f, app->display, drawn, xs);
     Dimension width = 0;
     XtVaGetValues(w, XmNwidth, &width, NULL);
-    int avail = (int)width - 2 * CANVAS_MARGIN_X;
+    int mx = canvas_margin_x(app);
+    int avail = (int)width - 2 * mx;
     int scroll = app->display_scroll;
-    int origin = text_origin(xs, len, app->display_cursor, CANVAS_MARGIN_X, avail, &scroll);
+    int origin = text_origin(xs, len, app->display_cursor, mx, avail, &scroll);
     int px = cbs->event->xbutton.x - origin;
     int best = 0;
     for (size_t i = 0; i <= len; ++i) {
@@ -313,10 +364,12 @@ static void input(Widget w, XtPointer client_data, XtPointer call_data)
 
 Dimension display_canvas_natural_height(AppState *app)
 {
-    if (!app) return (Dimension)(2 * 16 + 2 + 2 * CANVAS_MARGIN_Y);
+    int my = canvas_margin_y(app);
+    int gap = ck_dpi_scale_px(2, canvas_scale(app));
+    if (!app) return (Dimension)(2 * 16 + gap + 2 * my);
     CanvasFonts f = canvas_fonts(app);
-    int line = (f.plain || f.use_rt) ? line_height(&f) : 16;
-    return (Dimension)(2 * line + 2 + 2 * CANVAS_MARGIN_Y);
+    int line = (f.plain || f.use_rt) ? line_height(&f) : ck_dpi_scale_px(16, canvas_scale(app));
+    return (Dimension)(2 * line + gap + 2 * my);
 }
 
 void display_canvas_sync_metrics(AppState *app)

@@ -27,6 +27,7 @@
 #include <X11/Xlib.h>
 #include <Xm/Appearance.h>
 #include <Xm/PushB.h>
+#include "../../shared/dpi_utils.h"
 
 /* Face markup: plain text, {^raised}, {_lowered} and the named signs below.
  * Raised and lowered parts may contain named signs. */
@@ -504,7 +505,10 @@ void key_face_set(Widget button, const char *label)
 
     XmAppearanceProfile prof = XmAPPEARANCE_CLASSIC;
     (void)XmGetAppearanceProfile(XtDisplay(button), &prof);
-    if (prof == XmAPPEARANCE_MODERN_LIGHT || prof == XmAPPEARANCE_MODERN_DARK) {
+    double scale = ck_dpi_get_widget_scale(button);
+    const FaceFonts *fonts = (scale <= 1.05 && prof == XmAPPEARANCE_CLASSIC) ? fonts_for(button) : NULL;
+    if (prof == XmAPPEARANCE_MODERN_LIGHT || prof == XmAPPEARANCE_MODERN_DARK ||
+        scale > 1.05 || !fonts) {
         const char *u = utf8_for_label(label);
         XmString text = XmStringCreateLocalized((char *)u);
         XtVaSetValues(button,
@@ -531,8 +535,6 @@ void key_face_set(Widget button, const char *label)
     Run runs[MAX_RUNS];
     int count = 0;
     if (!face || !parse_face(face, runs, &count)) return;
-    const FaceFonts *fonts = fonts_for(button);
-    if (!fonts) return;
 
     entry = entry_for(button, True);
     if (!entry) return;

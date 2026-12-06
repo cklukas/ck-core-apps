@@ -1,4 +1,5 @@
 #include "about_dialog.h"
+#include "dpi_utils.h"
 
 #include <Xm/Form.h>
 #include <Xm/Label.h>
@@ -288,12 +289,7 @@ Widget about_add_title_page(Widget notebook, int page_number,
     Widget page = XmCreateForm(notebook, page_name ? (char *)page_name : "titlePage", args, n);
     XtManageChild(page);
 
-    Display *dpy = XtDisplay(notebook);
-    XFontStruct *bold_fs = XLoadQueryFont(dpy, "-*-helvetica-bold-r-normal-*-24-*");
-    XmFontList bold_fontlist = NULL;
-    if (bold_fs) {
-        bold_fontlist = XmFontListCreate(bold_fs, XmFONTLIST_DEFAULT_TAG);
-    }
+    XmRenderTable bold_rt = ck_dpi_create_xft_render_table(notebook, "sans-serif", "Bold", 18);
 
     Widget label_title;
     n = 0;
@@ -304,13 +300,16 @@ Widget about_add_title_page(Widget notebook, int page_number,
     XtSetArg(args[n], XmNtopOffset,        16); n++;
     label_title = XmCreateLabel(page, "label_title", args, n);
 
+    XmString title_xms = XmStringCreateLocalized((char *)(title_text ? title_text : ""));
     XtVaSetValues(label_title,
-                  XmNlabelString, XmStringCreateLocalized((char *)(title_text ? title_text : "")),
+                  XmNlabelString, title_xms,
                   NULL);
-    if (bold_fontlist) {
+    XmStringFree(title_xms);
+    if (bold_rt) {
         XtVaSetValues(label_title,
-                      XmNfontList, bold_fontlist,
+                      XmNrenderTable, bold_rt,
                       NULL);
+        XmRenderTableFree(bold_rt);
     }
     XtManageChild(label_title);
 
@@ -363,8 +362,11 @@ Widget about_add_ck_core_page(Widget notebook, int page_number,
                                        "(c) 2025-2026 by Dr. C. Klukas");
 
     Display *dpy = XtDisplay(notebook);
-    float dpi = query_x_dpi(dpy);
-    float scale = clamp_f(dpi / 96.0f, 1.0f, 4.0f);
+    float scale = (float)ck_dpi_get_widget_scale(notebook);
+    if (scale <= 1.01f) {
+        float dpi = query_x_dpi(dpy);
+        scale = clamp_f(dpi / 96.0f, 1.0f, 4.0f);
+    }
     Pixmap icon = create_flattened_pixmap_from_xpm_data(dpy, ck_core_l_pm, page, scale);
     add_icon_to_title_page(page, icon);
     return page;
@@ -489,42 +491,22 @@ Widget about_add_table_page(Widget notebook, int page_number,
     Widget page = XmCreateForm(notebook, page_name ? (char *)page_name : "tablePage", args, n);
     XtManageChild(page);
 
-    /* Calculate the maximum width needed for labels */
-    Display *dpy = XtDisplay(notebook);
-    XFontStruct *font_struct = XLoadQueryFont(dpy, "-*-helvetica-bold-r-normal-*-18-*");
-    if (!font_struct) {
-        font_struct = XLoadQueryFont(dpy, "-*-helvetica-bold-r-normal-*-16-*");
-    }
-    if (!font_struct) {
-        font_struct = XLoadQueryFont(dpy, "-*-helvetica-bold-r-normal-*-14-*");
-    }
-    if (!font_struct) {
-        font_struct = XLoadQueryFont(dpy, "-*-helvetica-bold-r-normal-*-12-*");
-    }
-    if (!font_struct) {
-        font_struct = XLoadQueryFont(dpy, "fixed");
-    }
-
-    XmFontList bold_fontlist = NULL;
-    if (font_struct) {
-        bold_fontlist = XmFontListCreate(font_struct, XmFONTLIST_DEFAULT_TAG);
-    }
+    /* Use a DPI-scalable Xft render table for the bold table keys */
+    XmRenderTable bold_rt = ck_dpi_create_xft_render_table(notebook, "sans-serif", "Bold", 11);
+    double scale = ck_dpi_get_widget_scale(notebook);
 
     int max_label_width = 0;
-    if (font_struct) {
-        for (int i = 0; i < field_count; ++i) {
-            int width = XTextWidth(font_struct, fields[i].label, strlen(fields[i].label));
-            if (width > max_label_width) {
-                max_label_width = width;
-            }
+    for (int i = 0; i < field_count; ++i) {
+        int width = 0;
+        if (bold_rt && fields[i].label) {
+            XmString ks = XmStringCreateLocalized((char *)fields[i].label);
+            width = (int)XmStringWidth(bold_rt, ks);
+            XmStringFree(ks);
+        } else if (fields[i].label) {
+            width = (int)(strlen(fields[i].label) * 8.0 * scale);
         }
-    } else {
-        /* Fallback: estimate width based on character count (rough approximation) */
-        for (int i = 0; i < field_count; ++i) {
-            int width = strlen(fields[i].label) * 8; /* ~8 pixels per character */
-            if (width > max_label_width) {
-                max_label_width = width;
-            }
+        if (width > max_label_width) {
+            max_label_width = width;
         }
     }
 
@@ -537,12 +519,12 @@ Widget about_add_table_page(Widget notebook, int page_number,
         if (toplevel) {
             XtVaGetValues(toplevel, XmNwidth, &page_width, NULL);
         }
-        if (page_width == 0) page_width = 550; /* fallback to our max width */
+        if (page_width == 0) page_width = ck_dpi_scale_dim(550, scale);
     }
 
-    /* Add more padding (40 pixels) for better spacing */
-    int label_column_width = max_label_width + 40;
-    int label_column_percent = (label_column_width * 100) / page_width;
+    /* Add scaled padding for better spacing */
+    int label_column_width = max_label_width + ck_dpi_scale_px(40, scale);
+    int label_column_percent = (label_column_width * 100) / (int)page_width;
     if (label_column_percent < 8) label_column_percent = 8;
     if (label_column_percent > 45) label_column_percent = 45; /* cap at 45% */
 
@@ -570,9 +552,9 @@ Widget about_add_table_page(Widget notebook, int page_number,
         XtVaSetValues(key_label,
                       XmNlabelString, key_xms,
                       NULL);
-        if (bold_fontlist) {
+        if (bold_rt) {
             XtVaSetValues(key_label,
-                          XmNfontList, bold_fontlist,
+                          XmNrenderTable, bold_rt,
                           NULL);
         }
         XmStringFree(key_xms);
@@ -605,8 +587,9 @@ Widget about_add_table_page(Widget notebook, int page_number,
         prev_row = key_label;
     }
 
-    /* Note: font resources are not freed here for consistency with title_page implementation */
-    /* The widgets retain references to the font list */
+    if (bold_rt) {
+        XmRenderTableFree(bold_rt);
+    }
 
     Widget tab = XmCreatePushButton(notebook, tab_label ? (char *)tab_label : "tab", NULL, 0);
     XtVaSetValues(tab,

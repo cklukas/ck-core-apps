@@ -66,6 +66,7 @@ extern "C" {
 #include "../shared/about_dialog.h"
 #include "../shared/ck-table/ck_table.h"
 #include "../shared/config_utils.h"
+#include "../shared/dpi_utils.h"
 #include "../shared/session_utils.h"
 #include "../shared/toolbar_icons.h"
 }
@@ -91,6 +92,10 @@ constexpr Dimension kLaneColumnWidth = 276;
 constexpr Dimension kCollapsedLaneWidth = 48;
 constexpr Dimension kInspectorWidth = 320;
 constexpr const char* kViewPrefsFile = "ck-todo-gui.view";
+
+Dimension todo_scaled_dim(Widget w, Dimension base_px) {
+    return ck_dpi_scale_dim(base_px, ck_dpi_get_widget_scale(w));
+}
 
 enum class ViewMode { Kanban, Table };
 
@@ -3998,16 +4003,19 @@ void rebuild_kanban_view(TodoGuiApp* app) {
             }
         }
 
+        const Dimension lane_col_w = todo_scaled_dim(app->toplevel, kLaneColumnWidth);
+        const Dimension collapsed_lane_w = todo_scaled_dim(app->toplevel, kCollapsedLaneWidth);
+
         if (is_collapsed) {
             lv.frame = XtVaCreateManagedWidget("laneFrameCollapsed", xmFrameWidgetClass, app->kanban_row,
                                                XmNshadowType, XmSHADOW_ETCHED_IN,
                                                XmNshadowThickness, 2,
                                                XmNborderWidth, 2,
                                                XmNborderColor, is_active_lane ? active_lane_px : default_bg,
-                                               XmNwidth, kCollapsedLaneWidth,
+                                               XmNwidth, collapsed_lane_w,
                                                NULL);
             lv.col_form = XtVaCreateManagedWidget("laneFormCollapsed", xmFormWidgetClass, lv.frame,
-                                                  XmNwidth, kCollapsedLaneWidth - 8,
+                                                  XmNwidth, static_cast<Dimension>(collapsed_lane_w > 8 ? collapsed_lane_w - 8 : collapsed_lane_w),
                                                   XmNheight, lane_h,
                                                   XmNresizePolicy, XmRESIZE_NONE,
                                                   XmNmarginWidth, 3,
@@ -4076,11 +4084,11 @@ void rebuild_kanban_view(TodoGuiApp* app) {
                                            XmNshadowThickness, 2,
                                            XmNborderWidth, 2,
                                            XmNborderColor, is_active_lane ? active_lane_px : default_bg,
-                                           XmNwidth, kLaneColumnWidth,
+                                           XmNwidth, lane_col_w,
                                            NULL);
 
         lv.col_form = XtVaCreateManagedWidget("laneForm", xmFormWidgetClass, lv.frame,
-                                              XmNwidth, kLaneColumnWidth - 8,
+                                              XmNwidth, static_cast<Dimension>(lane_col_w > 8 ? lane_col_w - 8 : lane_col_w),
                                               XmNheight, lane_h,
                                               XmNresizePolicy, XmRESIZE_NONE,
                                               XmNmarginWidth, 4,
@@ -4170,9 +4178,11 @@ void rebuild_kanban_view(TodoGuiApp* app) {
         XtAddEventHandler(hdr_lbl, ButtonPressMask, False, on_lane_header_event, hctx);
 
         // Bottom Inline Quick-Add footer: [ Quick add task... ] [ + ]
+        const Dimension footer_h = todo_scaled_dim(app->toplevel, 30);
+        const Dimension add_btn_w = todo_scaled_dim(app->toplevel, 28);
         Widget footer_form = XtVaCreateManagedWidget("laneFooter", xmFormWidgetClass, lv.col_form,
-                                                     XmNwidth, kLaneColumnWidth - 16,
-                                                     XmNheight, 30,
+                                                     XmNwidth, static_cast<Dimension>(lane_col_w > 16 ? lane_col_w - 16 : lane_col_w),
+                                                     XmNheight, footer_h,
                                                      XmNresizePolicy, XmRESIZE_NONE,
                                                      XmNbottomAttachment, XmATTACH_FORM,
                                                      XmNleftAttachment, XmATTACH_FORM,
@@ -4181,7 +4191,7 @@ void rebuild_kanban_view(TodoGuiApp* app) {
         XmString xplus = XmStringCreateLocalized(const_cast<char*>("+"));
         Widget add_btn = XtVaCreateManagedWidget("laneAddTaskBtn", xmPushButtonWidgetClass, footer_form,
                                                  XmNlabelString, xplus,
-                                                 XmNwidth, 28,
+                                                 XmNwidth, add_btn_w,
                                                  XmNrecomputeSize, False,
                                                  XmNmarginWidth, 4,
                                                  XmNmarginHeight, 2,
@@ -4327,10 +4337,11 @@ void rebuild_kanban_view(TodoGuiApp* app) {
                                                         XmNborderWidth, 2,
                                                         XmNborderColor, is_flashed ? flash_px : (is_sel ? sel_px : default_bg),
                                                         NULL);
+            const Dimension card_pad = todo_scaled_dim(app->toplevel, 46);
             Widget card_form = XtVaCreateManagedWidget("taskCardForm", xmFormWidgetClass, card_frame,
                                                        XmNmarginWidth, 6,
                                                        XmNmarginHeight, app->compact_cards ? 2 : 5,
-                                                       XmNwidth, kLaneColumnWidth - 46,
+                                                       XmNwidth, static_cast<Dimension>(lane_col_w > card_pad ? lane_col_w - card_pad : lane_col_w),
                                                        NULL);
             const Pixel card_normal_bg = get_widget_bg(card_frame);
 
@@ -4930,11 +4941,18 @@ Widget add_filter_chip(Widget bar, const char* name, const char* label,
 
 void build_ui(TodoGuiApp* app) {
     const std::string win_title = app->demo_mode ? "CK Todo [Demo]" : "CK Todo";
+    Screen* scr = XtScreen(app->toplevel);
+    const Dimension max_w = static_cast<Dimension>(WidthOfScreen(scr) * 9 / 10);
+    const Dimension max_h = static_cast<Dimension>(HeightOfScreen(scr) * 9 / 10);
+    Dimension init_w = todo_scaled_dim(app->toplevel, 1200);
+    Dimension init_h = todo_scaled_dim(app->toplevel, 720);
+    if (max_w > 0 && init_w > max_w) init_w = max_w;
+    if (max_h > 0 && init_h > max_h) init_h = max_h;
     XtVaSetValues(app->toplevel,
                   XmNtitle, const_cast<char*>(win_title.c_str()),
                   XmNiconName, const_cast<char*>("CK Todo"),
-                  XmNwidth, 1200,
-                  XmNheight, 720,
+                  XmNwidth, init_w,
+                  XmNheight, init_h,
                   XmNdeleteResponse, XmDO_NOTHING,
                   NULL);
 
@@ -5328,17 +5346,18 @@ void build_ui(TodoGuiApp* app) {
     XtManageChild(app->content_form);
 
     // Collapsible right-hand Side Inspector Pane (managed when inspector_visible)
+    const Dimension insp_w = todo_scaled_dim(app->toplevel, kInspectorWidth);
     app->inspector_frame = XmCreateFrame(app->content_form, const_cast<char*>("inspectorFrame"), nullptr, 0);
     XtVaSetValues(app->inspector_frame,
                   XmNshadowType, XmSHADOW_ETCHED_IN,
-                  XmNwidth, kInspectorWidth,
+                  XmNwidth, insp_w,
                   XmNtopAttachment, XmATTACH_FORM,
                   XmNbottomAttachment, XmATTACH_FORM,
                   XmNrightAttachment, XmATTACH_FORM,
                   NULL);
     {
         Widget iform = XtVaCreateManagedWidget("inspectorForm", xmFormWidgetClass, app->inspector_frame,
-                                               XmNwidth, kInspectorWidth - 8,
+                                               XmNwidth, static_cast<Dimension>(insp_w > 8 ? insp_w - 8 : insp_w),
                                                XmNresizePolicy, XmRESIZE_NONE,
                                                XmNmarginWidth, 8,
                                                XmNmarginHeight, 6,
@@ -5814,6 +5833,47 @@ int main(int argc, char** argv) {
     update_dynamic_window_icon(&app);
 
     app.poll_timer = XtAppAddTimeOut(app.app_ctx, kPollIntervalMs, on_poll_timer, &app);
+    ck_dpi_register_scale_change(
+        app.toplevel,
+        [](Widget w, double old_scale, double new_scale, XtPointer closure) {
+            auto* a = static_cast<TodoGuiApp*>(closure);
+            if (!a || !a->toplevel || !XtIsRealized(a->toplevel)) return;
+            if (old_scale <= 0.25) old_scale = 1.0;
+            if (new_scale <= 0.25) new_scale = 1.0;
+            const double ratio = new_scale / old_scale;
+            Dimension cur_w = 0, cur_h = 0;
+            XtVaGetValues(a->toplevel, XmNwidth, &cur_w, XmNheight, &cur_h, NULL);
+            if (cur_w > 0 && cur_h > 0 && std::fabs(ratio - 1.0) > 0.01) {
+                Screen* scr = XtScreen(a->toplevel);
+                const Dimension max_w = static_cast<Dimension>(WidthOfScreen(scr) * 9 / 10);
+                const Dimension max_h = static_cast<Dimension>(HeightOfScreen(scr) * 9 / 10);
+                Dimension next_w = static_cast<Dimension>(std::lround(static_cast<double>(cur_w) * ratio));
+                Dimension next_h = static_cast<Dimension>(std::lround(static_cast<double>(cur_h) * ratio));
+                if (next_w < 320) next_w = 320;
+                if (next_h < 240) next_h = 240;
+                if (max_w > 0 && next_w > max_w) next_w = max_w;
+                if (max_h > 0 && next_h > max_h) next_h = max_h;
+                XtVaSetValues(a->toplevel, XmNwidth, next_w, XmNheight, next_h, NULL);
+            }
+            const Dimension insp_w = ck_dpi_scale_dim(kInspectorWidth, new_scale);
+            if (a->inspector_frame) {
+                XtVaSetValues(a->inspector_frame, XmNwidth, insp_w, NULL);
+                WidgetList children = nullptr;
+                Cardinal nchildren = 0;
+                XtVaGetValues(a->inspector_frame, XmNchildren, &children, XmNnumChildren, &nchildren, NULL);
+                if (children && nchildren > 0 && children[0]) {
+                    XtVaSetValues(children[0],
+                                  XmNwidth, static_cast<Dimension>(insp_w > 8 ? insp_w - 8 : insp_w),
+                                  NULL);
+                }
+            }
+            if (a->view_mode == ViewMode::Kanban) {
+                rebuild_kanban_view(a);
+            }
+            update_detail_and_status(a);
+            (void)w;
+        },
+        &app);
     while (!XtAppGetExitFlag(app.app_ctx) && !app.shutting_down) {
         XEvent ev;
         XtAppNextEvent(app.app_ctx, &ev);

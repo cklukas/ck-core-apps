@@ -120,8 +120,8 @@ static Dimension natural_window_height(const AppState *app, Dimension for_width)
         panel_h = (Dimension)(panel_h + scale_dim(6, s)); /* its offset below the display */
     }
     /* what a key wanted when it was made, before it was given a size or a face */
-    Dimension min_key_h = scale_dim(12, s);
-    Dimension key_h = app->key_height > min_key_h ? app->key_height : scale_dim(26, s);
+    Dimension min_key_h = scale_dim(26, s);
+    Dimension key_h = app->key_height > min_key_h ? app->key_height : min_key_h;
     Dimension row_gap = scale_dim(KEY_ROW_GAP, s);
     Dimension keypad_h = (Dimension)(ck_calc_keypad_rows(app) * (key_h + row_gap));
 

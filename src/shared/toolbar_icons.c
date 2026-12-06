@@ -1,4 +1,5 @@
 #include "toolbar_icons.h"
+#include "dpi_utils.h"
 
 #include <X11/Xlib.h>
 #include <Xm/Gadget.h>
@@ -180,6 +181,11 @@ Boolean ck_toolbar_apply_icon(Widget button,
         nominal_px = 24;
 
     double scale = query_screen_scale(dpy, screen);
+    const char *env = getenv("CK_TOOLBAR_ICON_SCALE");
+    if (!env || !env[0]) {
+        double ws = ck_dpi_get_widget_scale(host);
+        if (ws > scale) scale = ws;
+    }
     int target_px = 24;
     if (nominal_px <= 16) {
         target_px = scale >= 1.75 ? 32 : (scale >= 1.25 ? 24 : 16);

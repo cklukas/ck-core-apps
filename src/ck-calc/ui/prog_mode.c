@@ -12,6 +12,7 @@
 #include "../app_state_utils.h"
 #include "key_face.h"
 #include "../logic/display_api.h"
+#include "../../shared/dpi_utils.h"
 
 static const int READOUT_BASES[3] = { 16, 10, 8 };
 static const char *READOUT_NAMES[3] = { "HEX", "DEC", "OCT" };
@@ -456,23 +457,73 @@ void prog_mode_refresh(AppState *app)
 
 #define BIT_ROWS 2
 #define BITS_PER_ROW 32
-#define BIT_MARGIN 6
-#define NIBBLE_GAP 6
-#define BYTE_GAP 6          /* in addition to the nibble gap */
+#define BIT_MARGIN_BASE 6
+#define NIBBLE_GAP_BASE 6
+#define BYTE_GAP_BASE 6     /* in addition to the nibble gap */
+
+typedef struct {
+    XmRenderTable rt;
+    int           font_h;
+    int           ascent;
+    XFontStruct  *xfont;
+} BitFont;
 
 typedef struct {
     int cell_w;
     int cell_h;             /* a row of bits */
     int label_h;            /* the row of bit numbers below it */
     int left;
+    int nibble_gap;
+    int byte_gap;
+    int pad_y;
 } BitGeometry;
 
-static XFontStruct *bit_font(AppState *app)
+static XmRenderTable g_prog_fallback_rt;
+static double g_prog_fallback_scale;
+
+static BitFont bit_font(AppState *app)
 {
-    /* the font of the readout labels, which is the user's interface font */
-    static XFontStruct *fallback = NULL;
+    BitFont bf;
+    memset(&bf, 0, sizeof(bf));
+    Widget ref = (app && app->prog_value_labels[0]) ? app->prog_value_labels[0]
+                 : (app ? app->prog_bits : NULL);
+    double scale = ck_dpi_get_widget_scale(ref);
+
+    if (ref) {
+        XmRenderTable rt = NULL;
+        XtVaGetValues(ref, XmNrenderTable, &rt, NULL);
+        if (rt != NULL) {
+            int h = 0, asc = 0, desc = 0;
+            XmRenderTableGetDefaultFontExtents(rt, &h, &asc, &desc);
+            if (h > 6) {
+                bf.rt = rt;
+                bf.font_h = h;
+                bf.ascent = (asc > 0) ? asc : (h * 4 / 5);
+                return bf;
+            }
+        }
+        if (!g_prog_fallback_rt || fabs(scale - g_prog_fallback_scale) > 0.01) {
+            if (g_prog_fallback_rt) {
+                XmRenderTableFree(g_prog_fallback_rt);
+                g_prog_fallback_rt = NULL;
+            }
+            g_prog_fallback_rt = ck_dpi_create_xft_render_table(ref, "monospace", NULL, 10);
+            g_prog_fallback_scale = scale;
+        }
+        if (g_prog_fallback_rt) {
+            int h = 0, asc = 0, desc = 0;
+            XmRenderTableGetDefaultFontExtents(g_prog_fallback_rt, &h, &asc, &desc);
+            if (h > 6) {
+                bf.rt = g_prog_fallback_rt;
+                bf.font_h = h;
+                bf.ascent = (asc > 0) ? asc : (h * 4 / 5);
+                return bf;
+            }
+        }
+    }
+
     XmFontList list = NULL;
-    if (app->prog_value_labels[0]) {
+    if (app && app->prog_value_labels[0]) {
         XtVaGetValues(app->prog_value_labels[0], XmNfontList, &list, NULL);
     }
     if (list) {
@@ -483,23 +534,52 @@ static XFontStruct *bit_font(AppState *app)
             Boolean got = XmFontListGetNextFont(ctx, &charset, &font);
             if (charset) XtFree(charset);
             XmFontListFreeFontContext(ctx);
-            if (got && font) return font;
+            if (got && font) {
+                bf.xfont = font;
+                bf.font_h = font->ascent + font->descent;
+                bf.ascent = font->ascent;
+                return bf;
+            }
         }
     }
-    if (!fallback) fallback = XLoadQueryFont(XtDisplay(app->prog_bits), "fixed");
-    return fallback;
+    bf.font_h = ck_dpi_scale_px(13, scale);
+    bf.ascent = ck_dpi_scale_px(10, scale);
+    return bf;
 }
 
-static BitGeometry bit_geometry(AppState *app, XFontStruct *font)
+static int bit_text_width(const BitFont *bf, const char *s, int len)
+{
+    if (!bf || !s || len <= 0) return 0;
+    if (bf->rt) {
+        char buf[32];
+        int n = len < (int)sizeof(buf) - 1 ? len : (int)sizeof(buf) - 1;
+        memcpy(buf, s, (size_t)n);
+        buf[n] = '\0';
+        XmString xs = XmStringCreateLocalized(buf);
+        Dimension w = XmStringWidth(bf->rt, xs);
+        XmStringFree(xs);
+        return (int)w;
+    }
+    if (bf->xfont) return XTextWidth(bf->xfont, s, len);
+    return len * 8;
+}
+
+static BitGeometry bit_geometry(AppState *app, const BitFont *bf)
 {
     BitGeometry g;
     Dimension width = 0;
     XtVaGetValues(app->prog_bits, XmNwidth, &width, NULL);
-    int gaps = 7 * NIBBLE_GAP + 3 * BYTE_GAP;
-    int font_h = font ? font->ascent + font->descent : 13;
-    g.cell_w = ((int)width - 2 * BIT_MARGIN - gaps) / BITS_PER_ROW;
-    if (g.cell_w < 4) g.cell_w = 4;
-    g.cell_h = font_h + 2;
+    double scale = ck_dpi_get_widget_scale(app->prog_bits);
+    int margin = ck_dpi_scale_px(BIT_MARGIN_BASE, scale);
+    g.nibble_gap = ck_dpi_scale_px(NIBBLE_GAP_BASE, scale);
+    g.byte_gap = ck_dpi_scale_px(BYTE_GAP_BASE, scale);
+    g.pad_y = ck_dpi_scale_px(2, scale);
+    int gaps = 7 * g.nibble_gap + 3 * g.byte_gap;
+    int font_h = (bf && bf->font_h > 0) ? bf->font_h : ck_dpi_scale_px(13, scale);
+    g.cell_w = ((int)width - 2 * margin - gaps) / BITS_PER_ROW;
+    int min_cell = ck_dpi_scale_px(4, scale);
+    if (g.cell_w < min_cell) g.cell_w = min_cell;
+    g.cell_h = font_h + g.pad_y;
     g.label_h = font_h;
     g.left = ((int)width - (g.cell_w * BITS_PER_ROW + gaps)) / 2;
     return g;
@@ -508,12 +588,12 @@ static BitGeometry bit_geometry(AppState *app, XFontStruct *font)
 /* The left edge of the bit in column `col` (0 = leftmost) of a row. */
 static int bit_x(const BitGeometry *g, int col)
 {
-    return g->left + col * g->cell_w + (col / 4) * NIBBLE_GAP + (col / 8) * BYTE_GAP;
+    return g->left + col * g->cell_w + (col / 4) * g->nibble_gap + (col / 8) * g->byte_gap;
 }
 
 static int bit_row_y(const BitGeometry *g, int row)
 {
-    return 2 + row * (g->cell_h + g->label_h + 2);
+    return g->pad_y + row * (g->cell_h + g->label_h + g->pad_y);
 }
 
 static void bits_expose(Widget w, XtPointer client_data, XtPointer call_data)
@@ -523,16 +603,16 @@ static void bits_expose(Widget w, XtPointer client_data, XtPointer call_data)
     if (!app || !XtIsRealized(w)) return;
     Display *dpy = XtDisplay(w);
     Window win = XtWindow(w);
-    XFontStruct *font = bit_font(app);
-    if (!font) return;
-    BitGeometry g = bit_geometry(app, font);
+    BitFont bf = bit_font(app);
+    if (!bf.rt && !bf.xfont) return;
+    BitGeometry g = bit_geometry(app, &bf);
 
     Pixel fg = 0, bg = 0, top = 0, dim = 0, select = 0, unused = 0;
     Colormap cmap = 0;
     XtVaGetValues(w, XmNforeground, &fg, XmNbackground, &bg, XmNcolormap, &cmap, NULL);
     XmGetColors(XtScreen(w), cmap, bg, &unused, &top, &dim, &select);
     GC gc = XCreateGC(dpy, win, 0, NULL);
-    XSetFont(dpy, gc, font->fid);
+    if (!bf.rt && bf.xfont) XSetFont(dpy, gc, bf.xfont->fid);
 
     uint64_t value = 0;
     bool has_value = prog_mode_current_value(app, &value);
@@ -543,18 +623,34 @@ static void bits_expose(Widget w, XtPointer client_data, XtPointer call_data)
             int x = bit_x(&g, col);
             bool in_word = bit < app->prog.bits;
             bool set = has_value && in_word && ((value >> bit) & 1);
-            char ch = set ? '1' : '0';
-            int cw = XTextWidth(font, &ch, 1);
+            char ch_buf[2] = { set ? '1' : '0', '\0' };
+            int cw = bit_text_width(&bf, ch_buf, 1);
             /* a set bit stands out; a bit outside the word is only hinted */
             XSetForeground(dpy, gc, in_word ? (set ? fg : dim) : select);
-            XDrawString(dpy, win, gc, x + (g.cell_w - cw) / 2, y + font->ascent, &ch, 1);
+            if (bf.rt) {
+                XmString xs = XmStringCreateLocalized(ch_buf);
+                XmStringDraw(dpy, win, bf.rt, xs, gc,
+                             x + (g.cell_w - cw) / 2, y, (Dimension)(cw + 2),
+                             XmALIGNMENT_BEGINNING, XmSTRING_DIRECTION_L_TO_R, NULL);
+                XmStringFree(xs);
+            } else {
+                XDrawString(dpy, win, gc, x + (g.cell_w - cw) / 2, y + bf.ascent, ch_buf, 1);
+            }
             if (col % 8 == 0 || col == BITS_PER_ROW - 1) {
                 char number[8];
                 int n = snprintf(number, sizeof(number), "%d", bit);
-                int nw = XTextWidth(font, number, n);
+                int nw = bit_text_width(&bf, number, n);
                 int nx = (col == BITS_PER_ROW - 1) ? x + g.cell_w - nw : x;
                 XSetForeground(dpy, gc, dim);
-                XDrawString(dpy, win, gc, nx, y + g.cell_h + font->ascent, number, n);
+                if (bf.rt) {
+                    XmString xs = XmStringCreateLocalized(number);
+                    XmStringDraw(dpy, win, bf.rt, xs, gc,
+                                 nx, y + g.cell_h, (Dimension)(nw + 2),
+                                 XmALIGNMENT_BEGINNING, XmSTRING_DIRECTION_L_TO_R, NULL);
+                    XmStringFree(xs);
+                } else {
+                    XDrawString(dpy, win, gc, nx, y + g.cell_h + bf.ascent, number, n);
+                }
             }
         }
     }
@@ -567,8 +663,8 @@ static void bits_input(Widget w, XtPointer client_data, XtPointer call_data)
     XmDrawingAreaCallbackStruct *cbs = (XmDrawingAreaCallbackStruct *)call_data;
     if (!app || !cbs || !cbs->event || cbs->event->type != ButtonPress) return;
     if (cbs->event->xbutton.button != Button1) return;
-    XFontStruct *font = bit_font(app);
-    BitGeometry g = bit_geometry(app, font);
+    BitFont bf = bit_font(app);
+    BitGeometry g = bit_geometry(app, &bf);
     int px = cbs->event->xbutton.x;
     int py = cbs->event->xbutton.y;
     for (int row = 0; row < BIT_ROWS; ++row) {
@@ -587,6 +683,20 @@ static void bits_input(Widget w, XtPointer client_data, XtPointer call_data)
         }
     }
     (void)w;
+}
+
+void prog_mode_sync_metrics(AppState *app)
+{
+    if (!app || !app->prog_bits) return;
+    BitFont bf = bit_font(app);
+    double scale = ck_dpi_get_widget_scale(app->prog_bits);
+    int pad_y = ck_dpi_scale_px(2, scale);
+    int line_h = (bf.font_h > 8) ? bf.font_h : ck_dpi_scale_px(16, scale);
+    Dimension total_h = (Dimension)(BIT_ROWS * (2 * line_h + pad_y * 2) + pad_y * 2);
+    XtVaSetValues(app->prog_bits, XmNheight, total_h, NULL);
+    if (XtIsRealized(app->prog_bits)) {
+        XClearArea(XtDisplay(app->prog_bits), XtWindow(app->prog_bits), 0, 0, 0, 0, True);
+    }
 }
 
 void prog_mode_create_panel(AppState *app, Widget parent, Widget above)
@@ -645,4 +755,5 @@ void prog_mode_create_panel(AppState *app, Widget parent, Widget above)
         NULL);
     XtAddCallback(app->prog_bits, XmNexposeCallback, bits_expose, app);
     XtAddCallback(app->prog_bits, XmNinputCallback, bits_input, app);
+    prog_mode_sync_metrics(app);
 }

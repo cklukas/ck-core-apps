@@ -43,6 +43,7 @@
 #include <unistd.h>
 
 #include "../shared/about_dialog.h"
+#include "../shared/dpi_utils.h"
 #include "../shared/midi/midi_config.h"
 #include "../shared/midi/midi_engine.h"
 #include "../shared/midi/smf_parser.h"
@@ -1554,7 +1555,7 @@ static void build_midi_page(Widget notebook)
     XtSetArg(largs[ln], XmNlistSizePolicy, XmCONSTANT); ln++;
     g_app.sf_list = XmCreateScrolledList(sf_form, "sfList", largs, ln);
     XtVaSetValues(XtParent(g_app.sf_list),
-                  XmNheight, 155,
+                  XmNheight, ck_dpi_scale_dim(155, ck_dpi_get_widget_scale(g_app.toplevel)),
                   XmNtopAttachment, XmATTACH_FORM,
                   XmNleftAttachment, XmATTACH_FORM,
                   XmNrightAttachment, XmATTACH_FORM,
@@ -1837,6 +1838,56 @@ static int run_cli_system_bell(int argc, char **argv)
     return 0;
 }
 
+static void apply_sound_dpi_metrics(double scale, Boolean resize_shell)
+{
+    if (!g_app.toplevel) return;
+    if (scale < 0.5) scale = 1.0;
+
+    Screen *scr = XtScreen(g_app.toplevel);
+    int max_w = scr ? (WidthOfScreen(scr) - 32) : 1600;
+    int max_h = scr ? (HeightOfScreen(scr) - 64) : 1200;
+    if (max_w < 320) max_w = 320;
+    if (max_h < 320) max_h = 320;
+
+    Dimension want_w = ck_dpi_scale_dim(740, scale);
+    Dimension want_h = ck_dpi_scale_dim(780, scale);
+    Dimension min_w  = ck_dpi_scale_dim(680, scale);
+    Dimension min_h  = ck_dpi_scale_dim(740, scale);
+    if ((int)want_w > max_w) want_w = (Dimension)max_w;
+    if ((int)want_h > max_h) want_h = (Dimension)max_h;
+    if (min_w > want_w) min_w = want_w;
+    if (min_h > want_h) min_h = want_h;
+
+    if (g_app.sf_list && XtParent(g_app.sf_list)) {
+        XtVaSetValues(XtParent(g_app.sf_list),
+                      XmNheight, ck_dpi_scale_dim(155, scale),
+                      NULL);
+    }
+
+    if (resize_shell) {
+        XtVaSetValues(g_app.toplevel,
+                      XmNminWidth, min_w,
+                      XmNminHeight, min_h,
+                      XmNwidth, want_w,
+                      XmNheight, want_h,
+                      NULL);
+    } else {
+        XtVaSetValues(g_app.toplevel,
+                      XmNminWidth, min_w,
+                      XmNminHeight, min_h,
+                      NULL);
+    }
+}
+
+static void on_sound_scale_change(Widget w, double old_scale, double new_scale, XtPointer closure)
+{
+    (void)w;
+    (void)closure;
+    if (new_scale <= 0.25 || (old_scale > 0.25 && new_scale == old_scale))
+        return;
+    apply_sound_dpi_metrics(new_scale, True);
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2 && strcmp(argv[1], "--bell") == 0) {
@@ -1889,9 +1940,11 @@ int main(int argc, char **argv)
                                        XmNminHeight, 740,
                                        NULL);
 
+    bool loaded_session = false;
     if (session_load(g_app.toplevel, g_app.session_data)) {
         session_apply_geometry(g_app.toplevel, g_app.session_data, "x", "y", "w", "h");
         g_app.initial_page = session_data_get_int(g_app.session_data, "page", g_app.initial_page);
+        loaded_session = true;
     }
 
     Widget main_form = XtVaCreateManagedWidget("mainForm", xmFormWidgetClass, g_app.toplevel, NULL);
@@ -2046,6 +2099,9 @@ int main(int argc, char **argv)
     rebuild_port_menu();
     refresh_soundfont_list();
     sync_master_audio_widgets();
+
+    apply_sound_dpi_metrics(ck_dpi_get_widget_scale(g_app.toplevel), !loaded_session);
+    ck_dpi_register_scale_change(g_app.toplevel, on_sound_scale_change, NULL);
 
     XtRealizeWidget(g_app.toplevel);
     if (g_app.initial_page == 2) {

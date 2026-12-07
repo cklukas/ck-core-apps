@@ -184,7 +184,7 @@ GRAB_PW_LIBS := $(shell pkg-config --libs libpipewire-0.3 2>/dev/null)
 GRAB_REC_FLAGS := $(if $(GRAB_AV_LIBS),-DCK_HAVE_AVCODEC $(GRAB_AV_CFLAGS),) $(if $(GRAB_PW_LIBS),-DCK_HAVE_PIPEWIRE $(GRAB_PW_CFLAGS),)
 GRAB_REC_LIBS := $(GRAB_AV_LIBS) $(GRAB_PW_LIBS) -lpthread
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-todo-gui-test $(BUILD_DIR)/ck-net-test $(BUILD_DIR)/ck-seabattle-core-test $(BUILD_DIR)/ck-seabattle-render-test $(BUILD_DIR)/ck-table-selection-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET) $(WL_VIDEO_PDF_TEST_TARGET)
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-todo-gui-test $(BUILD_DIR)/ck-net-test $(BUILD_DIR)/ck-seabattle-core-test $(BUILD_DIR)/ck-seabattle-render-test $(BUILD_DIR)/ck-seabattle-net-test $(BUILD_DIR)/ck-table-selection-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET) $(WL_VIDEO_PDF_TEST_TARGET)
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -202,6 +202,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-net-test
 	$(BUILD_DIR)/ck-seabattle-core-test $(BUILD_DIR)
 	$(BUILD_DIR)/ck-seabattle-render-test
+	$(BUILD_DIR)/ck-seabattle-net-test
 	$(BUILD_DIR)/ck-launch-test
 	$(BUILD_DIR)/ck-calc-test
 	$(BUILD_DIR)/ck-calc-dd-test
@@ -955,8 +956,10 @@ CK_SEABATTLE_DIR := src/games/ck-seabattle
 CK_SEABATTLE_CORE_SRCS := $(wildcard $(CK_SEABATTLE_DIR)/core/*.cpp)
 CK_SEABATTLE_VIEW_SRCS := $(CK_SEABATTLE_DIR)/ui/sea_render.cpp $(CK_SEABATTLE_DIR)/ui/board_view.cpp
 CK_SEABATTLE_TEXT_SRCS := $(wildcard $(CK_SEABATTLE_DIR)/text/*.cpp)
+CK_SEABATTLE_NET_SRCS := $(wildcard $(CK_SEABATTLE_DIR)/net/*.cpp)
 CK_SEABATTLE_HDRS := $(wildcard $(CK_SEABATTLE_DIR)/core/*.hpp) \
                      $(wildcard $(CK_SEABATTLE_DIR)/text/*.hpp) \
+                     $(wildcard $(CK_SEABATTLE_DIR)/net/*.hpp) \
                      $(wildcard $(CK_SEABATTLE_DIR)/ui/*.hpp)
 
 $(BUILD_DIR)/ck-seabattle-core-test: tests/ck_seabattle_core_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_HDRS)
@@ -967,15 +970,19 @@ $(BUILD_DIR)/ck-seabattle-render-test: tests/ck_seabattle_render_test.cpp $(CK_S
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(CAIRO_CFLAGS) tests/ck_seabattle_render_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_VIEW_SRCS) -o $@ $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) -lm
 
+$(BUILD_DIR)/ck-seabattle-net-test: tests/ck_seabattle_net_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_NET_SRCS) $(CK_SEABATTLE_HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) tests/ck_seabattle_net_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_NET_SRCS) -o $@
+
 $(BIN_DIR)/ck-seabattle: $(CK_SEABATTLE_DIR)/ui/main.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_VIEW_SRCS) \
-                         $(CK_SEABATTLE_TEXT_SRCS) $(CK_SEABATTLE_HDRS) $(CK_SEABATTLE_DIR)/ck-seabattle.l.pm \
+                         $(CK_SEABATTLE_TEXT_SRCS) $(CK_SEABATTLE_NET_SRCS) $(CK_SEABATTLE_HDRS) $(CK_SEABATTLE_DIR)/ck-seabattle.l.pm \
                          src/shared/about_dialog.c src/shared/about_dialog.h \
                          src/shared/config_utils.c src/shared/config_utils.h src/shared/dpi_utils.h | $(BIN_DIR)
 	@mkdir -p $(BUILD_DIR)/ck-seabattle
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/about_dialog.c -o $(BUILD_DIR)/ck-seabattle/about_dialog.o
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/config_utils.c -o $(BUILD_DIR)/ck-seabattle/config_utils.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CAIRO_CFLAGS) $(CK_SEABATTLE_DIR)/ui/main.cpp \
-		$(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_VIEW_SRCS) $(CK_SEABATTLE_TEXT_SRCS) \
+		$(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_VIEW_SRCS) $(CK_SEABATTLE_TEXT_SRCS) $(CK_SEABATTLE_NET_SRCS) \
 		$(BUILD_DIR)/ck-seabattle/about_dialog.o $(BUILD_DIR)/ck-seabattle/config_utils.o \
 		-o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) -lm
 

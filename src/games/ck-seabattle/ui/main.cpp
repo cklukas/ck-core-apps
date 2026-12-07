@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <pwd.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -30,7 +31,9 @@
 #include <Xm/MessageB.h>
 #include <Xm/Protocols.h>
 #include <Xm/PushB.h>
+#include <Xm/List.h>
 #include <Xm/RowColumn.h>
+#include <Xm/SelectioB.h>
 #include <Xm/Separator.h>
 #include <Xm/Text.h>
 #include <Xm/ToggleB.h>
@@ -49,6 +52,9 @@ extern "C" {
 #include "../core/ai.hpp"
 #include "../core/match.hpp"
 #include "../core/settings.hpp"
+#include "../net/discovery.hpp"
+#include "../net/peer.hpp"
+#include "../net/session.hpp"
 #include "../text/help.hpp"
 #include "board_view.hpp"
 
@@ -62,8 +68,10 @@ const int kFastFrameMs = 40;     // while a shot effect plays
 const int kComputerDelayMs = 750; // the computer "thinks" before it fires
 const int kDemoDelayMs = 380;
 const int kDemoRestartMs = 6000;
+const int kConnectTimeoutMs = 8000; // how long joining waits for the host
+const int kSeekIntervalMs = 1500;    // how often the join dialog asks the network again
 
-enum class Mode { Computer, Demo };
+enum class Mode { Computer, Demo, Network };
 enum class Phase { Placing, Battle, Over };
 
 struct App {
@@ -106,6 +114,17 @@ struct App {
 
     // Aiming.
     int aimX = -1, aimY = -1;
+
+    // Network play: side 1 of the match is the player at the other end.
+    net::Session session{match};
+    net::Peer peer;
+    net::Beacon beacon; // host: answers players who look for games
+    net::Beacon seeker; // the join dialog's search
+    std::vector<net::HostInfo> hosts;
+    XtInputId inListen = 0, inRead = 0, inWrite = 0, inBeacon = 0, inSeek = 0;
+    XtIntervalId connectTimer = 0, seekTimer = 0;
+    Widget joinDialog = nullptr;
+    std::string playerName;
 };
 
 App A;
@@ -144,6 +163,9 @@ LText levelName(Level l)
 }
 
 Board &myFleet() { return A.match.side[0].own; }
+
+// In a network game the fleet cannot be changed after it was reported ready.
+bool placementLocked() { return A.mode == Mode::Network && A.session.meReady(); }
 
 // ---------------------------------------------------------------- painting
 
@@ -254,7 +276,7 @@ Scene buildScene()
             }
         }
     }
-    if (A.phase == Phase::Battle && A.mode == Mode::Computer && A.match.turn() == 0 && inGrid(A.aimX, A.aimY)) {
+    if (A.phase == Phase::Battle && A.mode != Mode::Demo && A.match.turn() == 0 && inGrid(A.aimX, A.aimY)) {
         sc.aimX = A.aimX;
         sc.aimY = A.aimY;
         sc.aimOpen = A.match.side[0].track.at(A.aimX, A.aimY) == Cell::Unknown;
@@ -344,6 +366,10 @@ void refresh()
 
 void stepTimerCb(XtPointer, XtIntervalId *);
 void newGame(Mode mode);
+std::string peerName();
+bool netLive();
+void netClose(bool sayBye);
+void netPump();
 
 void cancelStep()
 {
@@ -361,6 +387,9 @@ void updateTitle()
 {
     std::string t = tr({"Sea Battle", "Schiffe versenken"});
     if (A.mode == Mode::Demo) t += std::string(" - ") + tr({"Demo", "Demo"});
+    else if (A.mode == Mode::Network)
+        t += std::string(" - ") + tr({"Network", "Netzwerk"}) +
+             (A.session.peerName().empty() ? std::string() : " (" + A.session.peerName() + ")");
     else t += std::string(" - ") + tr({"Computer", "Computer"}) + " (" + tr(levelName(A.level)) + ")";
     XtVaSetValues(A.top, XmNtitle, t.c_str(), XmNiconName, tr({"Sea Battle", "Schiffe versenken"}), NULL);
 }
@@ -369,17 +398,20 @@ std::string sideName(int side, bool capital)
 {
     if (A.mode == Mode::Demo) return side == 0 ? tr({"Fleet A", "Flotte A"}) : tr({"Fleet B", "Flotte B"});
     if (side == 0) return capital ? tr({"You", "Du"}) : tr({"you", "du"});
+    if (A.mode == Mode::Network) return peerName();
     return capital ? tr({"The computer", "Der Computer"}) : tr({"the computer", "der Computer"});
 }
 
 void updateStatus()
 {
     const bool placing = A.phase == Phase::Placing;
-    XtSetSensitive(A.btnRandom, placing);
-    XtSetSensitive(A.btnClear, placing);
-    XtSetSensitive(A.btnStart, placing && myFleet().complete());
-    XtSetSensitive(A.miRandom, placing);
-    XtSetSensitive(A.miStart, placing && myFleet().complete());
+    // In a network game the fleet is fixed once it was reported ready.
+    const bool canPlace = placing && !placementLocked();
+    XtSetSensitive(A.btnRandom, canPlace);
+    XtSetSensitive(A.btnClear, canPlace);
+    XtSetSensitive(A.btnStart, canPlace && myFleet().complete());
+    XtSetSensitive(A.miRandom, canPlace);
+    XtSetSensitive(A.miStart, canPlace && myFleet().complete());
 
     std::string s;
     if (placing) {
@@ -387,12 +419,20 @@ void updateStatus()
         for (int t = 0; t < kShipTypes; ++t)
             if (myFleet().ship(t).placed) ++placed;
         s = trf({"%1 of 5 ships placed", "%1 von 5 Schiffen aufgestellt"}, std::to_string(placed));
+        if (A.mode == Mode::Network) {
+            s += "    ";
+            if (!netLive()) s += tr({"Waiting for the other player", "Warte auf den Mitspieler"});
+            else if (A.session.meReady()) s += trf({"Waiting for %1", "Warte auf %1"}, peerName());
+            else if (A.session.peerReady()) s += trf({"%1 is ready", "%1 ist bereit"}, peerName());
+            else s += trf({"%1 is placing ships", "%1 stellt Schiffe auf"}, peerName());
+        }
     } else {
         const int mine = kShipTypes - A.match.side[1].track.sunkCount();
         const int theirs = kShipTypes - A.match.side[0].track.sunkCount();
         if (A.phase == Phase::Battle) {
             if (A.mode == Mode::Demo) s = trf({"%1 fires", "%1 schie\xC3\x9Ft"}, sideName(A.match.turn(), true));
             else if (A.match.turn() == 0) s = tr({"Your turn", "Du bist am Zug"});
+            else if (A.mode == Mode::Network) s = trf({"%1 fires", "%1 schie\xC3\x9Ft"}, peerName());
             else s = tr({"The computer's turn", "Der Computer ist am Zug"});
             if (A.match.rules.salvo)
                 s += trf({" - %1 shot(s) left", " - noch %1 Schuss"}, std::to_string(A.match.shotsLeft()));
@@ -421,6 +461,15 @@ void finish()
                         "%1 gewinnt nach %2 Sch\xC3\xBCssen. Gleich beginnt ein neues Gefecht."},
                        sideName(w, true), std::to_string(A.match.shotsFired(w))));
         scheduleStep(kDemoRestartMs);
+    } else if (A.mode == Mode::Network) {
+        if (w == 0)
+            setMessage(trf({"Victory! You sank %1's fleet with %2 shots. New Game asks for a rematch.",
+                            "Sieg! Flotte von %1 mit %2 Sch\xC3\xBCssen versenkt. \"Neues Spiel\" bittet um Revanche."},
+                           peerName(), std::to_string(A.match.shotsFired(0))));
+        else
+            setMessage(trf({"Your fleet is sunk - %1 wins. New Game asks for a rematch.",
+                            "Deine Flotte ist versenkt - %1 gewinnt. \"Neues Spiel\" bittet um Revanche."},
+                           peerName()));
     } else {
         const std::string key = levelKey(A.level);
         if (w == 0) {
@@ -473,7 +522,7 @@ void afterShot(int attacker, int x, int y, const ShotReport &r)
     } else {
         updateStatus();
         if (A.mode == Mode::Demo) scheduleStep(kDemoDelayMs);
-        else if (A.match.turn() == 1) scheduleStep(kComputerDelayMs);
+        else if (A.mode == Mode::Computer && A.match.turn() == 1) scheduleStep(kComputerDelayMs);
     }
     refresh();
 }
@@ -485,7 +534,7 @@ void stepTimerCb(XtPointer, XtIntervalId *)
         if (A.mode == Mode::Demo) newGame(Mode::Demo);
         return;
     }
-    if (A.phase != Phase::Battle) return;
+    if (A.phase != Phase::Battle || A.mode == Mode::Network) return;
     const int p = A.match.turn();
     if (A.mode == Mode::Computer && p != 1) return;
     const Coord c = chooseShot(A.level, A.match.side[p].track, A.match.rules, A.rng);
@@ -496,13 +545,18 @@ void stepTimerCb(XtPointer, XtIntervalId *)
 
 void playerFire(int x, int y)
 {
-    if (A.phase != Phase::Battle || A.mode != Mode::Computer) return;
+    if (A.phase != Phase::Battle || A.mode == Mode::Demo) return;
+    if (A.mode == Mode::Network && A.session.awaiting()) return; // the answer is on its way
     if (A.match.turn() != 0) {
-        setMessage(tr({"Wait - the computer is firing.", "Warte - der Computer schie\xC3\x9Ft gerade."}));
+        setMessage(trf({"Wait - %1 is firing.", "Warte - %1 schie\xC3\x9Ft gerade."}, sideName(1, false)));
         return;
     }
     if (!A.match.canFire(0, x, y)) {
         setMessage(trf({"You have already fired at %1.", "Auf %1 hast du schon geschossen."}, coordName(x, y)));
+        return;
+    }
+    if (A.mode == Mode::Network) {
+        if (A.session.fire(x, y)) netPump(); // the answer comes back as an event
         return;
     }
     const ShotReport r = A.match.fire(0, x, y);
@@ -512,6 +566,17 @@ void playerFire(int x, int y)
 void startBattle()
 {
     if (A.phase != Phase::Placing || !myFleet().complete()) return;
+    if (A.mode == Mode::Network) {
+        if (!A.session.ready()) {
+            if (!placementLocked())
+                setMessage(tr({"Wait until the other player has joined.", "Warte, bis der Mitspieler dabei ist."}));
+            return;
+        }
+        A.dragType = -1;
+        setMessage(trf({"Your fleet is ready. Waiting for %1.", "Deine Flotte ist bereit. Warte auf %1."}, peerName()));
+        netPump(); // sends it; the battle begins when both are ready
+        return;
+    }
     A.dragType = -1;
     A.match.begin(0);
     A.phase = Phase::Battle;
@@ -526,6 +591,7 @@ void startBattle()
 void newGame(Mode mode)
 {
     cancelStep();
+    netClose(true); // a new game leaves a network game
     A.mode = mode;
     A.match.reset();
     A.match.rules = A.rules;
@@ -533,7 +599,7 @@ void newGame(Mode mode)
     A.dragType = -1;
     A.aimX = A.aimY = -1;
     for (int g = 0; g < 2; ++g) A.lastX[g] = A.lastY[g] = -1;
-    A.match.side[1].own.randomize(A.rng, A.match.rules);
+    if (mode != Mode::Network) A.match.side[1].own.randomize(A.rng, A.match.rules);
     if (mode == Mode::Demo) {
         A.match.side[0].own.randomize(A.rng, A.match.rules);
         A.match.begin(int(A.rng.below(2)));
@@ -549,6 +615,248 @@ void newGame(Mode mode)
     updateTitle();
     updateStatus();
     refresh();
+}
+
+// ---------------------------------------------------------------- network play
+
+using NetState = net::Session::State;
+
+bool netLive() { return A.mode == Mode::Network && A.peer.connected() && A.session.state() != NetState::Idle; }
+
+std::string peerName()
+{
+    return A.session.peerName().empty() ? std::string(tr({"the other player", "der andere Spieler"}))
+                                        : A.session.peerName();
+}
+
+void netReadCb(XtPointer, int *, XtInputId *);
+void netWriteCb(XtPointer, int *, XtInputId *);
+
+void removeInput(XtInputId &id)
+{
+    if (id) XtRemoveInput(id);
+    id = 0;
+}
+
+void removeTimer(XtIntervalId &id)
+{
+    if (id) XtRemoveTimeOut(id);
+    id = 0;
+}
+
+void netWatchWrite()
+{
+    if (A.peer.wantWrite()) {
+        if (!A.inWrite)
+            A.inWrite = XtAppAddInput(A.ctx, A.peer.fd(), (XtPointer)XtInputWriteMask, netWriteCb, nullptr);
+    } else {
+        removeInput(A.inWrite);
+    }
+}
+
+// Lets go of the connection and of everything that watches it.
+void netClose(bool sayBye)
+{
+    removeInput(A.inListen);
+    removeInput(A.inRead);
+    removeInput(A.inWrite);
+    removeInput(A.inBeacon);
+    removeTimer(A.connectTimer);
+    if (sayBye && A.peer.connected()) {
+        net::Msg bye;
+        bye.type = net::MsgType::Bye;
+        A.peer.send(net::encode(bye));
+    }
+    A.peer.close();
+    A.beacon.close();
+    A.session.stop();
+    A.session.out.clear();
+    A.session.events.clear();
+}
+
+// The network game cannot go on. The picture stays as it is.
+void netEnd(const std::string &why)
+{
+    netClose(true);
+    cancelStep();
+    A.dragType = -1;
+    A.phase = Phase::Over;
+    setMessage(why + " " + tr({"The Game menu starts a new game.", "Das Men\xC3\xBC Spiel startet ein neues Spiel."}));
+    updateTitle();
+    updateStatus();
+    refresh();
+}
+
+// Back to placing ships for the next battle against the same player.
+void netRoundUi()
+{
+    A.phase = Phase::Placing;
+    A.effects.clear();
+    A.dragType = -1;
+    A.aimX = A.aimY = -1;
+    for (int g = 0; g < 2; ++g) A.lastX[g] = A.lastY[g] = -1;
+}
+
+// Sends what the conversation produced and shows what happened.
+void netPump()
+{
+    for (const std::string &l : A.session.out) A.peer.send(l);
+    A.session.out.clear();
+    std::vector<net::Event> events;
+    events.swap(A.session.events);
+    for (const net::Event &e : events) {
+        switch (e.kind) {
+        case net::Event::RulesSet:
+            myFleet().clear(); // the host's rules may not allow what was placed
+            break;
+        case net::Event::Joined:
+            setMessage(trf({"%1 has joined. Place your ships, then press Start Battle.",
+                            "%1 ist dabei. Stelle deine Schiffe auf und dr\xC3\xBC" "cke dann \"Gefecht beginnen\"."},
+                           peerName()));
+            updateTitle();
+            break;
+        case net::Event::PeerReady:
+            if (!A.session.meReady())
+                setMessage(trf({"%1 is ready and waits for your fleet.", "%1 ist bereit und wartet auf deine Flotte."},
+                               peerName()));
+            break;
+        case net::Event::Begin:
+            A.phase = Phase::Battle;
+            A.dragType = -1;
+            if (A.match.turn() == 0)
+                setMessage(tr({"The battle begins and you fire first: click a cell of the upright board.",
+                               "Das Gefecht beginnt und du schie\xC3\x9Ft zuerst: Klick auf ein K\xC3\xA4stchen der Tafel."}));
+            else
+                setMessage(trf({"The battle begins. %1 fires first.", "Das Gefecht beginnt. %1 schie\xC3\x9Ft zuerst."},
+                               peerName()));
+            break;
+        case net::Event::MyShot: afterShot(0, e.x, e.y, e.report); break;
+        case net::Event::TheirShot: afterShot(1, e.x, e.y, e.report); break;
+        case net::Event::Revealed:
+            if (!e.ok)
+                setMessage(trf({"Careful: the fleet shown by %1 does not match the answers given.",
+                                "Vorsicht: Die von %1 gezeigte Flotte passt nicht zu den Antworten."},
+                               peerName()));
+            break;
+        case net::Event::Rematch:
+            netRoundUi();
+            setMessage(trf({"%1 wants a rematch. Place your ships, then press Start Battle.",
+                            "%1 m\xC3\xB6" "chte Revanche. Stelle deine Schiffe auf, dann \"Gefecht beginnen\"."},
+                           peerName()));
+            break;
+        case net::Event::Left:
+            netEnd(trf({"%1 has left the game.", "%1 hat das Spiel verlassen."}, peerName()));
+            return;
+        }
+    }
+    netWatchWrite();
+    updateStatus();
+    refresh();
+}
+
+void netReadCb(XtPointer, int *, XtInputId *)
+{
+    if (A.peer.fd() < 0) return;
+    // The host's greeting can arrive before the socket was reported
+    // writable: finish connecting first.
+    if (A.peer.connecting()) {
+        netWriteCb(nullptr, nullptr, nullptr);
+        if (A.peer.fd() < 0 || A.peer.connecting()) return;
+    }
+    std::vector<std::string> lines;
+    const bool open = A.peer.onReadable(lines);
+    for (const std::string &l : lines) {
+        if (!A.session.handle(l)) {
+            std::fprintf(stderr, "ck-seabattle: network game ended: %s\n", A.session.error().c_str());
+            netEnd(tr({"The other program broke the rules; the connection was closed.",
+                       "Das andere Programm hat die Regeln verletzt; die Verbindung wurde getrennt."}));
+            return;
+        }
+        netPump();
+        if (A.mode != Mode::Network || A.peer.fd() < 0) return; // the other side left
+    }
+    if (!open) {
+        netEnd(A.session.state() == NetState::Idle
+                   ? tr({"Nobody answered at that address.", "Unter dieser Adresse hat niemand geantwortet."})
+                   : tr({"The connection was lost.", "Die Verbindung ist abgebrochen."}));
+    }
+}
+
+void netWriteCb(XtPointer, int *, XtInputId *)
+{
+    if (A.peer.fd() < 0) return;
+    const bool wasConnecting = A.peer.connecting();
+    if (!A.peer.onWritable()) {
+        netEnd(wasConnecting ? tr({"Nobody answered at that address.", "Unter dieser Adresse hat niemand geantwortet."})
+                             : tr({"The connection was lost.", "Die Verbindung ist abgebrochen."}));
+        return;
+    }
+    if (wasConnecting && A.peer.connected()) {
+        removeTimer(A.connectTimer);
+        A.session.start(false, A.playerName);
+        setMessage(tr({"Connected. Waiting for the host's rules.", "Verbunden. Warte auf die Regeln des Gastgebers."}));
+        netPump();
+    }
+    netWatchWrite();
+}
+
+void netListenCb(XtPointer, int *, XtInputId *)
+{
+    if (!A.peer.accept()) return;
+    removeInput(A.inListen); // one opponent only
+    removeInput(A.inBeacon);
+    A.beacon.close();
+    A.inRead = XtAppAddInput(A.ctx, A.peer.fd(), (XtPointer)XtInputReadMask, netReadCb, nullptr);
+    // The rules of this game are the host's as they are now.
+    A.session.start(true, A.playerName);
+    netPump();
+}
+
+void netBeaconCb(XtPointer, int *, XtInputId *)
+{
+    std::vector<net::HostInfo> none;
+    A.beacon.onReadable(none);
+}
+
+void connectTimeoutCb(XtPointer, XtIntervalId *)
+{
+    A.connectTimer = 0;
+    if (A.mode == Mode::Network && A.peer.connecting())
+        netEnd(tr({"Nobody answered at that address.", "Unter dieser Adresse hat niemand geantwortet."}));
+}
+
+void hostGame()
+{
+    newGame(Mode::Network);
+    std::string err;
+    if (!A.peer.listen(net::kDefaultPort, err)) {
+        newGame(Mode::Computer);
+        setMessage(trf({"A network game could not be offered: %1.", "Ein Netzwerkspiel konnte nicht angeboten werden: %1."}, err));
+        return;
+    }
+    A.inListen = XtAppAddInput(A.ctx, A.peer.listenFd(), (XtPointer)XtInputReadMask, netListenCb, nullptr);
+    if (A.beacon.answer(net::kDefaultPort, A.peer.port(), A.playerName, A.match.rules))
+        A.inBeacon = XtAppAddInput(A.ctx, A.beacon.fd(), (XtPointer)XtInputReadMask, netBeaconCb, nullptr);
+    setMessage(trf({"Waiting for another player on port %1. You can place your ships meanwhile.",
+                    "Warte auf einen Mitspieler an Port %1. Du kannst inzwischen deine Schiffe aufstellen."},
+                   std::to_string(A.peer.port())));
+    updateTitle();
+}
+
+void joinGame(const std::string &address)
+{
+    newGame(Mode::Network);
+    std::string err;
+    if (!A.peer.connect(address, net::kDefaultPort, err)) {
+        newGame(Mode::Computer);
+        setMessage(trf({"\"%1\" could not be reached: %2.", "\"%1\" ist nicht erreichbar: %2."}, address, err));
+        return;
+    }
+    A.inRead = XtAppAddInput(A.ctx, A.peer.fd(), (XtPointer)XtInputReadMask, netReadCb, nullptr);
+    netWatchWrite();
+    A.connectTimer = XtAppAddTimeOut(A.ctx, kConnectTimeoutMs, connectTimeoutCb, nullptr);
+    setMessage(trf({"Connecting to %1 ...", "Verbinde mit %1 ..."}, address));
+    updateTitle();
 }
 
 // ---------------------------------------------------------------- placing ships
@@ -582,6 +890,11 @@ void placingPress(XButtonEvent &e)
 {
     A.pointerX = e.x;
     A.pointerY = e.y;
+    if (placementLocked()) {
+        setMessage(trf({"Your fleet is already reported ready. Waiting for %1.",
+                        "Deine Flotte ist schon bereit gemeldet. Warte auf %1."}, peerName()));
+        return;
+    }
     const bool turn = e.button == Button3 || e.button == Button2 || e.button == Button4 || e.button == Button5;
     if (A.dragType >= 0) {
         if (turn) {
@@ -656,7 +969,7 @@ void inputHandler(Widget, XtPointer, XEvent *ev, Boolean *)
                     A.aimX = x;
                     A.aimY = y;
                     playerFire(x, y);
-                } else if (A.phase == Phase::Battle && A.mode == Mode::Computer) {
+                } else if (A.phase == Phase::Battle && A.mode != Mode::Demo) {
                     setMessage(tr({"That is your own sea. Fire at the upright board behind it.",
                                    "Das ist dein eigenes Meer. Schie\xC3\x9F" "e auf die Tafel dahinter."}));
                 }
@@ -694,7 +1007,7 @@ void inputHandler(Widget, XtPointer, XEvent *ev, Boolean *)
             }
             break;
         }
-        if (A.phase != Phase::Battle || A.mode != Mode::Computer) break;
+        if (A.phase != Phase::Battle || A.mode == Mode::Demo) break;
         int dx = 0, dy = 0;
         if (ks == XK_Left || ks == XK_KP_Left) dx = -1;
         else if (ks == XK_Right || ks == XK_KP_Right) dx = 1;
@@ -881,16 +1194,190 @@ void aboutCb(Widget, XtPointer, XtPointer)
     XtPopup(shell, XtGrabNone);
 }
 
+// ---------------------------------------------------------------- network dialogs
+
+std::string hostLabel(const net::HostInfo &h)
+{
+    std::string s = h.name + "  -  " + h.address + ":" + std::to_string(h.port);
+    if (h.rules.salvo) s += std::string("  (") + tr({"Salvo", "Salve"}) + ")";
+    return s;
+}
+
+void seekStop()
+{
+    removeInput(A.inSeek);
+    removeTimer(A.seekTimer);
+    A.seeker.close();
+}
+
+void closeJoinDialog()
+{
+    seekStop();
+    if (A.joinDialog) XtDestroyWidget(XtParent(A.joinDialog));
+    A.joinDialog = nullptr;
+}
+
+void seekTimerCb(XtPointer, XtIntervalId *)
+{
+    A.seekTimer = 0;
+    if (!A.joinDialog) return;
+    A.seeker.ask(net::kDefaultPort);
+    A.seekTimer = XtAppAddTimeOut(A.ctx, kSeekIntervalMs, seekTimerCb, nullptr);
+}
+
+void seekReadCb(XtPointer, int *, XtInputId *)
+{
+    const size_t before = A.hosts.size();
+    A.seeker.onReadable(A.hosts);
+    if (!A.joinDialog || A.hosts.size() == before) return;
+    Widget list = XmSelectionBoxGetChild(A.joinDialog, XmDIALOG_LIST);
+    for (size_t i = before; i < A.hosts.size(); ++i) {
+        XmString item = xs(hostLabel(A.hosts[i]));
+        XmListAddItem(list, item, 0);
+        XmStringFree(item);
+    }
+    // The first game found is proposed if nothing was typed yet.
+    Widget text = XmSelectionBoxGetChild(A.joinDialog, XmDIALOG_TEXT);
+    char *typed = XmTextGetString(text);
+    if (typed && !*typed && before == 0) {
+        XmListSelectPos(list, 1, False);
+        XmTextSetString(text, const_cast<char *>(hostLabel(A.hosts[0]).c_str()));
+    }
+    if (typed) XtFree(typed);
+}
+
+void seekStart()
+{
+    seekStop();
+    A.hosts.clear();
+    if (A.joinDialog) XmListDeleteAllItems(XmSelectionBoxGetChild(A.joinDialog, XmDIALOG_LIST));
+    if (!A.seeker.seek()) return;
+    A.inSeek = XtAppAddInput(A.ctx, A.seeker.fd(), (XtPointer)XtInputReadMask, seekReadCb, nullptr);
+    A.seeker.ask(net::kDefaultPort);
+    A.seekTimer = XtAppAddTimeOut(A.ctx, kSeekIntervalMs, seekTimerCb, nullptr);
+}
+
+void joinOkCb(Widget, XtPointer, XtPointer)
+{
+    char *typed = XmTextGetString(XmSelectionBoxGetChild(A.joinDialog, XmDIALOG_TEXT));
+    std::string address = typed ? typed : "";
+    if (typed) XtFree(typed);
+    for (const net::HostInfo &h : A.hosts)
+        if (hostLabel(h) == address) address = h.address + ":" + std::to_string(h.port);
+    std::string host;
+    int port = 0;
+    if (!net::splitAddress(address, net::kDefaultPort, host, port)) {
+        XBell(A.dpy, 0);
+        return;
+    }
+    closeJoinDialog();
+    joinGame(address);
+}
+
+void joinDialogCb(Widget, XtPointer, XtPointer)
+{
+    if (A.joinDialog) {
+        XtManageChild(A.joinDialog);
+        return;
+    }
+    Arg a[12];
+    int n = 0;
+    XmString title = xs(tr({"Join a Network Game", "Netzwerkspiel beitreten"}));
+    XmString listLabel = xs(tr({"Games found on the local network:", "Im lokalen Netz gefundene Spiele:"}));
+    XmString textLabel = xs(tr({"Game, or the host's address (name or number, optionally :port):",
+                                "Spiel oder Adresse des Gastgebers (Name oder Nummer, wahlweise :Port):"}));
+    XmString ok = xs(tr({"Join", "Beitreten"}));
+    XmString apply = xs(tr({"Search Again", "Erneut suchen"}));
+    XmString cancel = xs(tr({"Cancel", "Abbrechen"}));
+    XtSetArg(a[n], XmNdialogTitle, title); n++;
+    XtSetArg(a[n], XmNlistLabelString, listLabel); n++;
+    XtSetArg(a[n], XmNselectionLabelString, textLabel); n++;
+    XtSetArg(a[n], XmNokLabelString, ok); n++;
+    XtSetArg(a[n], XmNapplyLabelString, apply); n++;
+    XtSetArg(a[n], XmNcancelLabelString, cancel); n++;
+    XtSetArg(a[n], XmNautoUnmanage, False); n++;
+    XtSetArg(a[n], XmNmustMatch, False); n++;
+    XtSetArg(a[n], XmNlistVisibleItemCount, 5); n++;
+    A.joinDialog = XmCreateSelectionDialog(A.top, const_cast<char *>("joinDialog"), a, n);
+    for (XmString s : {title, listLabel, textLabel, ok, apply, cancel}) XmStringFree(s);
+    XtUnmanageChild(XmSelectionBoxGetChild(A.joinDialog, XmDIALOG_HELP_BUTTON));
+    XtManageChild(XmSelectionBoxGetChild(A.joinDialog, XmDIALOG_APPLY_BUTTON));
+    XtAddCallback(A.joinDialog, XmNokCallback, joinOkCb, nullptr);
+    XtAddCallback(A.joinDialog, XmNapplyCallback, [](Widget, XtPointer, XtPointer) { seekStart(); }, nullptr);
+    XtAddCallback(A.joinDialog, XmNcancelCallback, [](Widget, XtPointer, XtPointer) { closeJoinDialog(); }, nullptr);
+    XtManageChild(A.joinDialog);
+    seekStart();
+}
+
+void nameOkCb(Widget w, XtPointer, XtPointer)
+{
+    char *typed = XmTextGetString(XmSelectionBoxGetChild(w, XmDIALOG_TEXT));
+    A.playerName = net::cleanName(typed ? typed : "");
+    if (typed) XtFree(typed);
+    S.set("name", A.playerName);
+    XtDestroyWidget(XtParent(w));
+    setMessage(trf({"Your name in network games is now \"%1\".", "Dein Name in Netzwerkspielen ist jetzt \"%1\"."},
+                   A.playerName));
+}
+
+void nameDialogCb(Widget, XtPointer, XtPointer)
+{
+    Arg a[8];
+    int n = 0;
+    XmString title = xs(tr({"Player Name", "Spielername"}));
+    XmString label = xs(tr({"Your name in network games:", "Dein Name in Netzwerkspielen:"}));
+    XmString value = xs(A.playerName);
+    XmString cancel = xs(tr({"Cancel", "Abbrechen"}));
+    XtSetArg(a[n], XmNdialogTitle, title); n++;
+    XtSetArg(a[n], XmNselectionLabelString, label); n++;
+    XtSetArg(a[n], XmNtextString, value); n++;
+    XtSetArg(a[n], XmNcancelLabelString, cancel); n++;
+    XtSetArg(a[n], XmNautoUnmanage, False); n++;
+    Widget dlg = XmCreatePromptDialog(A.top, const_cast<char *>("nameDialog"), a, n);
+    for (XmString s : {title, label, value, cancel}) XmStringFree(s);
+    XtUnmanageChild(XmSelectionBoxGetChild(dlg, XmDIALOG_HELP_BUTTON));
+    XtVaSetValues(XmSelectionBoxGetChild(dlg, XmDIALOG_TEXT), XmNmaxLength, int(net::kMaxName), NULL);
+    XtAddCallback(dlg, XmNokCallback, nameOkCb, nullptr);
+    XtAddCallback(dlg, XmNcancelCallback, [](Widget w, XtPointer, XtPointer) { XtDestroyWidget(XtParent(w)); }, nullptr);
+    XtManageChild(dlg);
+}
+
+void hostCb(Widget, XtPointer, XtPointer) { hostGame(); }
+
+// The New Game button: against the same player again while a network game
+// is connected, otherwise a game against the computer.
+void newButtonCb(Widget, XtPointer, XtPointer)
+{
+    if (!netLive()) {
+        newGame(Mode::Computer);
+        return;
+    }
+    if (A.phase != Phase::Over || !A.session.rematch()) {
+        setMessage(tr({"A network game is running. The Game menu leaves it and starts another game.",
+                       "Es l\xC3\xA4uft ein Netzwerkspiel. Das Men\xC3\xBC Spiel verl\xC3\xA4sst es und startet ein anderes."}));
+        return;
+    }
+    netRoundUi();
+    setMessage(trf({"You asked %1 for a rematch. Place your ships, then press Start Battle.",
+                    "Revanche bei %1 angefragt. Stelle deine Schiffe auf, dann \"Gefecht beginnen\"."},
+                   peerName()));
+    netPump();
+}
+
 // ---------------------------------------------------------------- menu callbacks
 
 void newComputerCb(Widget, XtPointer, XtPointer) { newGame(Mode::Computer); }
 void newDemoCb(Widget, XtPointer, XtPointer) { newGame(Mode::Demo); }
-void exitCb(Widget, XtPointer, XtPointer) { std::exit(0); }
+void exitCb(Widget, XtPointer, XtPointer)
+{
+    netClose(true); // tell the other player
+    std::exit(0);
+}
 void startCb(Widget, XtPointer, XtPointer) { startBattle(); }
 
 void randomCb(Widget, XtPointer, XtPointer)
 {
-    if (A.phase != Phase::Placing) return;
+    if (A.phase != Phase::Placing || placementLocked()) return;
     A.dragType = -1;
     myFleet().randomize(A.rng, A.match.rules);
     placementChanged();
@@ -898,7 +1385,7 @@ void randomCb(Widget, XtPointer, XtPointer)
 
 void clearCb(Widget, XtPointer, XtPointer)
 {
-    if (A.phase != Phase::Placing) return;
+    if (A.phase != Phase::Placing || placementLocked()) return;
     A.dragType = -1;
     myFleet().clear();
     setMessage(tr({"Place your five ships on the sea, then press Start Battle.",
@@ -1019,6 +1506,9 @@ void buildUi()
     menuItem(game, {"New Game against the Computer", "Neues Spiel gegen den Computer"}, newComputerCb, "<Key>F2", "F2");
     menuItem(game, {"Demo: Computer against Computer", "Demo: Computer gegen Computer"}, newDemoCb, "<Key>F3", "F3");
     sep(game);
+    menuItem(game, {"Host a Network Game", "Netzwerkspiel anbieten"}, hostCb, "<Key>F5", "F5");
+    menuItem(game, {"Join a Network Game...", "Netzwerkspiel beitreten..."}, joinDialogCb, "<Key>F6", "F6");
+    sep(game);
     A.miRandom = menuItem(game, {"Random Placement", "Zuf\xC3\xA4llig aufstellen"}, randomCb, "Ctrl<Key>r", "Ctrl+R");
     A.miStart = menuItem(game, {"Start Battle", "Gefecht beginnen"}, startCb, "Ctrl<Key>b", "Ctrl+B");
     sep(game);
@@ -1037,6 +1527,8 @@ void buildUi()
     toggleItem(opts, {"Ships May Touch", "Schiffe d\xC3\xBCrfen sich ber\xC3\xBChren"}, A.rules.mayTouch, touchCb);
     sep(opts);
     toggleItem(opts, {"Animated Water and Effects", "Bewegtes Wasser und Effekte"}, A.animate, animateCb);
+    sep(opts);
+    menuItem(opts, {"Player Name...", "Spielername..."}, nameDialogCb);
 
     Widget helpCascade = nullptr;
     Widget help = pulldown(bar, {"Help", "Hilfe"}, 'H', &helpCascade);
@@ -1058,7 +1550,7 @@ void buildUi()
                                          XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM,
                                          XmNbottomAttachment, XmATTACH_WIDGET, XmNbottomWidget, A.message,
                                          XmNpacking, XmPACK_TIGHT, XmNadjustLast, False, NULL);
-    button(row, {"New Game", "Neues Spiel"}, newComputerCb);
+    button(row, {"New Game", "Neues Spiel"}, newButtonCb);
     A.btnRandom = button(row, {"Random Placement", "Zuf\xC3\xA4llig aufstellen"}, randomCb);
     A.btnClear = button(row, {"Clear", "Leeren"}, clearCb);
     A.btnStart = button(row, {"Start Battle", "Gefecht beginnen"}, startCb);
@@ -1086,11 +1578,14 @@ int main(int argc, char **argv)
     A.top = XtVaAppInitialize(&A.ctx, "ck-seabattle", NULL, 0, &argc, argv, NULL, XmNallowShellResize, False, NULL);
     A.dpy = XtDisplay(A.top);
 
-    bool demo = false;
+    bool demo = false, host = false;
+    std::string join;
     int demoShots = 0;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc) A.dumpPath = argv[++i];
         else if (std::strcmp(argv[i], "--demo") == 0) demo = true;
+        else if (std::strcmp(argv[i], "--host") == 0) host = true;
+        else if (std::strcmp(argv[i], "--join") == 0 && i + 1 < argc) join = argv[++i];
         else if (std::strcmp(argv[i], "--demo-shots") == 0 && i + 1 < argc) demoShots = std::atoi(argv[++i]);
     }
 
@@ -1113,6 +1608,11 @@ int main(int argc, char **argv)
     A.rules.salvo = S.getInt("salvo", 0) != 0;
     A.rules.mayTouch = S.getInt("touch", 1) != 0;
     A.animate = S.getInt("animate", 1) != 0;
+    {
+        const passwd *pw = getpwuid(getuid());
+        const char *envName = std::getenv("CK_SEABATTLE_NAME");
+        A.playerName = net::cleanName(envName && *envName ? envName : S.get("name", pw && pw->pw_name ? pw->pw_name : ""));
+    }
 
     A.profile = std::getenv("CK_SEABATTLE_PROFILE") != nullptr;
     const char *envSeed = std::getenv("CK_SEABATTLE_SEED");
@@ -1135,6 +1635,8 @@ int main(int argc, char **argv)
         stepTimerCb(nullptr, nullptr);
     }
     A.effects.clear();
+    if (host) hostGame();
+    else if (!join.empty()) joinGame(join);
     XtAppMainLoop(A.ctx);
     return 0;
 }

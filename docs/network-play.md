@@ -25,7 +25,7 @@ Games using it: [Cards](games/ck-cards.md#network-play) and [Sea Battle](games/c
 
 | Variable | Effect |
 | --- | --- |
-| `CK_NET_NAME` | Player name for this process, instead of the saved one (two instances on one machine). |
+| `CK_NET_NAME` | Player name for this process, instead of the saved one (two instances on one machine). While it is set, the saved name is not changed. |
 
 ## Ports and discovery
 

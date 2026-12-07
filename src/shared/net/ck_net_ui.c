@@ -75,6 +75,8 @@ void ck_net_ui_player_name(char *out, size_t out_len)
 void ck_net_ui_save_player_name(const char *name)
 {
     char clean[CK_NET_NAME_MAX], enc[CK_NET_NAME_MAX * 3 + 2];
+    const char *env = getenv("CK_NET_NAME");
+    if (env && *env) return; /* a name given for this process only is not kept */
     ck_net_clean_name(name, clean, sizeof clean);
     ck_net_encode(clean, enc, sizeof enc);
     config_write_string(CK_NET_CONF, "player_name", enc);

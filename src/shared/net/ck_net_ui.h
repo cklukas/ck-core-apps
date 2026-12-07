@@ -37,6 +37,7 @@ const char *ck_net_ui_label(CkNetLabel which);
 /* The player's name: CK_NET_NAME from the environment (for tests with two
  * instances), else the saved name, else the login name. */
 void ck_net_ui_player_name(char *out, size_t out_len);
+/* Keeps the name for all games; does nothing while CK_NET_NAME is set. */
 void ck_net_ui_save_player_name(const char *name);
 
 /* A plain message box ("The connection was lost."). */

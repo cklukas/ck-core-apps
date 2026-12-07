@@ -2,6 +2,7 @@
 
 ## 2026-12-07
 
+- Network play (`src/shared/net`): a player name given with `CK_NET_NAME` is used for that process only and no longer written to `net.conf` by the host and join dialogs.
 - Add a **shared network play library** for the games (`src/shared/net`), so hosting, finding and joining a game work and look the same everywhere:
   - `ck_net`: non-blocking, line-framed TCP connections with a per-game maximum line length, a dual-stack listener that moves to the next free port, discovery of hosts on the local network by one UDP beacon for all games (port 24247, `CKNET? 1 <app>`), percent-encoding, address parsing and name cleaning; no X11.
   - `ck_net_ui`: the common menu wording, the **Host Network Game** and **Join Network Game** dialogs (list of found games, manual address, player name kept once for all games in `~/.config/ck-core/net.conf`), and listener, beacon and connections served from the Xt loop without threads.

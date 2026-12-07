@@ -7,6 +7,12 @@
   - Beginner help for the table and for each game, a **Hint** that marks one good move and gives its reason, and a **Train Mode** that always shows a tip and explains refused moves; all texts in English and German.
   - Vector card faces, court figures, backs and empty places drawn with Cairo at the exact pixel size, following `XmGetWidgetScale` (100 %–200 % and in between, live scale changes) and the window size; presented with `XPutImage` on X11 and in the Wayland session.
   - Registered as `make ck-cards`, in the CDE Applications subpanel (`CkCardsCtrl`, action `CkCards`, icons `ck-cards.{l,m}.pm` from `make regen-cards-icons`), and in `make check` (`ck-cards-core-test`, `ck-cards-render-test`). Documented in `docs/games/ck-cards.md`.
+- **`ck-cards`**: add the poker and banking games and **Cribbage**, completing the set of 32 games:
+  - **Five-Card Draw** (limit), **Texas Hold'em** (no limit) and **Omaha** (pot limit) for four players with chips, rising blinds, all-in and side pots; tips state the hand, its estimated chance to win and the price of a call.
+  - **Blackjack** with double and split and basic-strategy tips, **Baccarat** (Punto Banco) with the third-card table explained step by step.
+  - **Cribbage** for two with a vector peg board, pegging play, Go, the show in three steps, and tips for the crib based on every possible starter card.
+  - Chips are drawn as vector stacks. Beginner rules in English and German for all six games.
+- **`ck-cards`**: the message area now has several lines. Tips are wrapped to the window width instead of being cut off, train mode shows what happened together with the tip, and a tip that means a button highlights that button.
 - **`ck-cards`**: add the melding games **Rummy**, **Gin Rummy** and **Canasta**:
   - Rummy with melds and lay-offs on the table; Gin Rummy with an always-arranged hand, knock, gin, undercut and an open showdown; Canasta for two with 108 cards, wild cards, red and black Threes, the frozen pile, the first-meld minimum, canasta bonuses and the two-canasta rule for going out.
   - Melds are offered as buttons (and by dragging cards onto combinations), so no multi-card selection is needed; hints explain what to draw, meld and discard. Beginner rules in English and German.

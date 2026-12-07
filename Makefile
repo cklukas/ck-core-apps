@@ -183,7 +183,7 @@ GRAB_PW_LIBS := $(shell pkg-config --libs libpipewire-0.3 2>/dev/null)
 GRAB_REC_FLAGS := $(if $(GRAB_AV_LIBS),-DCK_HAVE_AVCODEC $(GRAB_AV_CFLAGS),) $(if $(GRAB_PW_LIBS),-DCK_HAVE_PIPEWIRE $(GRAB_PW_CFLAGS),)
 GRAB_REC_LIBS := $(GRAB_AV_LIBS) $(GRAB_PW_LIBS) -lpthread
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-todo-gui-test $(BUILD_DIR)/ck-table-selection-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET) $(WL_VIDEO_PDF_TEST_TARGET)
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-todo-gui-test $(BUILD_DIR)/ck-net-test $(BUILD_DIR)/ck-table-selection-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET) $(WL_VIDEO_PDF_TEST_TARGET)
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -198,6 +198,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	fi
 	$(BUILD_DIR)/ck-table-selection-test
 	$(BUILD_DIR)/ck-todo-gui-test
+	$(BUILD_DIR)/ck-net-test
 	$(BUILD_DIR)/ck-launch-test
 	$(BUILD_DIR)/ck-calc-test
 	$(BUILD_DIR)/ck-calc-dd-test
@@ -935,6 +936,15 @@ $(BIN_DIR)/ck-todo-gui: src/ck-todo-gui/ck-todo-gui.cpp \
 # ck-nibbles (Motif/X11 game, with CDE session dependency)
 $(BIN_DIR)/ck-nibbles: src/games/ck-nibbles/ck-nibbles.c src/shared/about_dialog.c src/shared/about_dialog.h src/shared/session_utils.c src/shared/session_utils.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/games/ck-nibbles/ck-nibbles.c src/shared/about_dialog.c src/shared/session_utils.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS)
+
+# Network play shared by the games: transport (no X11) and Motif host/join dialogs.
+CK_NET_SRCS := src/shared/net/ck_net.c
+CK_NET_UI_SRCS := src/shared/net/ck_net_ui.c
+CK_NET_HDRS := src/shared/net/ck_net.h src/shared/net/ck_net_ui.h
+
+$(BUILD_DIR)/ck-net-test: tests/ck_net_test.c $(CK_NET_SRCS) $(CK_NET_HDRS)
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/ck_net_test.c $(CK_NET_SRCS) -o $@
 
 # ck-mines (Motif/X11 game, with CDE session dependency)
 $(BIN_DIR)/ck-mines: src/games/ck-mines/ck-mines.c src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)

@@ -71,5 +71,6 @@ nav:
   - title: Development
     pages:
       - docs/architecture.md
+      - docs/network-play.md
       - docs/build.md
       - docs/ci.md

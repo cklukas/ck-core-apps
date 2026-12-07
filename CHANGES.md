@@ -2,6 +2,11 @@
 
 ## 2026-12-07
 
+- Add **`ck-cards`** (`src/games/ck-cards`), a C++ Motif card game suite next to `ck-mines` and `ck-nibbles`, starting with **Klondike**:
+  - One card table for all games: drag and drop, click-to-select, double-click to send a card home, unlimited undo/redo, numbered reproducible deals, per-game statistics in `~/.config/ck-core/ck-cards.conf`.
+  - Beginner help for the table and for each game, a **Hint** that marks one good move and gives its reason, and a **Train Mode** that always shows a tip and explains refused moves; all texts in English and German.
+  - Vector card faces, court figures, backs and empty places drawn with Cairo at the exact pixel size, following `XmGetWidgetScale` (100 %–200 % and in between, live scale changes) and the window size; presented with `XPutImage` on X11 and in the Wayland session.
+  - Registered as `make ck-cards`, in the CDE Applications subpanel (`CkCardsCtrl`, action `CkCards`, icons `ck-cards.{l,m}.pm` from `make regen-cards-icons`), and in `make check` (`ck-cards-core-test`, `ck-cards-render-test`). Documented in `docs/games/ck-cards.md`.
 - **`ck-status`** (`src/ck-status/ck-status.c`): scale the console window (`780×540` base, expanded to fit the 5-tab bar and clamped to screen bounds), header summary strip (`58px` base), power fuel-gauge canvas (`60px` base), Cairo card/gauge font sizes and padding, SNI icon pixmaps (`24px` base), and notification/media/pairing dialogs with `src/shared/dpi_utils.h` (`ck_dpi_get_widget_scale` and `ck_dpi_register_scale_change`). Strengthened `--check-layout` to verify that the tab bar fits without clipping and that `headerCanvas` scales with DPI.
 
 ## 2026-12-06

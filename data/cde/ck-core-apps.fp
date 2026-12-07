@@ -548,7 +548,7 @@ CONTROL InfoHelpCtrl
   TYPE                  icon
   CONTAINER_NAME        AppsSubpanel
   CONTAINER_TYPE        SUBPANEL
-  POSITION_HINTS        6
+  POSITION_HINTS        7
   ICON                  Fphelp
   LABEL                 Help & Information
   PUSH_ACTION           Dthelpview
@@ -563,7 +563,7 @@ CONTROL OnItemHelpCtrl
   TYPE                  icon
   CONTAINER_NAME        AppsSubpanel
   CONTAINER_TYPE        SUBPANEL
-  POSITION_HINTS        7
+  POSITION_HINTS        8
   ICON                  DthonFP
   LABEL                 On Item Help
   PUSH_ACTION           FPOnItemHelp
@@ -576,7 +576,7 @@ CONTROL CkAboutCtrl
   TYPE                  icon
   CONTAINER_NAME        AppsSubpanel
   CONTAINER_TYPE        SUBPANEL
-  POSITION_HINTS        8
+  POSITION_HINTS        9
   ICON                  ck-core
   LABEL                 About CK-Core
   PUSH_ACTION           CkAbout

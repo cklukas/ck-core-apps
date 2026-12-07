@@ -32,7 +32,7 @@ program. In short:
   - `ck-status`: notifications, tray, battery, Wi-Fi, Bluetooth and the media-player popup.
   - `ck-browser`: CEF web browser.
   - Also `ck-clock`, `ck-load`, `ck-eyes` and `ck-coins`.
-- **Games and demos.** `ck-mines`, `ck-nibbles` and `ck-plasma-1`.
+- **Games and demos.** `ck-mines`, `ck-cards`, `ck-nibbles` and `ck-plasma-1`.
 
 `ck-clock`, `ck-load`, `ck-eyes`, `ck-browser`, `ck-coins`, `ck-midi`, the
 media players and the `ck-plasma-1` demo draw high-resolution dynamic window

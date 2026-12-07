@@ -38,7 +38,7 @@ features:
     link: tools/ck-calc.md
   - icon: ":video_game:"
     title: Games and demos
-    details: Mines, Nibbles and multi-process animated Plasma exercise the same native Motif/X11 desktop stack.
+    details: Mines, Cards, Nibbles and multi-process animated Plasma exercise the same native Motif/X11 desktop stack.
     link: games/ck-mines.md
   - icon: ":desktop_computer:"
     title: CK Core CDE

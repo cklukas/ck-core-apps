@@ -96,7 +96,7 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(BIN_DIR)/ck-plasma-1 \
             $(if $(VIDEO_LIBS),$(BIN_DIR)/ck-video,)
 
-.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-audio-assets uninstall-audio-assets install-video-assets uninstall-video-assets install-browser install-cde-panel uninstall-cde-panel check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-todo-gui ck-mixer ck-sound ck-midi ck-audio ck-video ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines ck-plasma-1
+.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-audio-assets uninstall-audio-assets install-video-assets uninstall-video-assets install-browser install-cde-panel uninstall-cde-panel check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-todo-gui ck-mixer ck-sound ck-midi ck-audio ck-video ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines  ck-plasma-1
 
 all: $(PROGRAMS)
 

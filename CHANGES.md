@@ -7,6 +7,11 @@
   - Beginner help for the table and for each game, a **Hint** that marks one good move and gives its reason, and a **Train Mode** that always shows a tip and explains refused moves; all texts in English and German.
   - Vector card faces, court figures, backs and empty places drawn with Cairo at the exact pixel size, following `XmGetWidgetScale` (100 %–200 % and in between, live scale changes) and the window size; presented with `XPutImage` on X11 and in the Wayland session.
   - Registered as `make ck-cards`, in the CDE Applications subpanel (`CkCardsCtrl`, action `CkCards`, icons `ck-cards.{l,m}.pm` from `make regen-cards-icons`), and in `make check` (`ck-cards-core-test`, `ck-cards-render-test`). Documented in `docs/games/ck-cards.md`.
+- **`ck-cards`**: add the remaining patience games **FreeCell**, **Spider** (1, 2 and 4 suits), **Yukon**, **Canfield**, **Golf**, **TriPeaks** and **Pyramid**, each with beginner rules in English and German, explained refusals and hints:
+  - Patience hints now come from a bounded best-first search that stops at every face-down card and stock draw, so a hint uses only what the player can see; the reason names the consequence of the move.
+  - Every face-up card can be dragged; a card that may not move or is dropped on a wrong place flies back. Dragging works in the Wayland session (pointer motion is tracked without a button grab).
+  - The window no longer changes its size when a card is clicked after a manual resize.
+  - Fanned columns overlap a little less, so the suit under each rank stays visible.
 - **`ck-status`** (`src/ck-status/ck-status.c`): scale the console window (`780×540` base, expanded to fit the 5-tab bar and clamped to screen bounds), header summary strip (`58px` base), power fuel-gauge canvas (`60px` base), Cairo card/gauge font sizes and padding, SNI icon pixmaps (`24px` base), and notification/media/pairing dialogs with `src/shared/dpi_utils.h` (`ck_dpi_get_widget_scale` and `ck_dpi_register_scale_change`). Strengthened `--check-layout` to verify that the tab bar fits without clipping and that `headerCanvas` scales with DPI.
 
 ## 2026-12-06

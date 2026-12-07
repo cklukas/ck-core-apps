@@ -7,6 +7,10 @@
   - Beginner help for the table and for each game, a **Hint** that marks one good move and gives its reason, and a **Train Mode** that always shows a tip and explains refused moves; all texts in English and German.
   - Vector card faces, court figures, backs and empty places drawn with Cairo at the exact pixel size, following `XmGetWidgetScale` (100 %–200 % and in between, live scale changes) and the window size; presented with `XPutImage` on X11 and in the Wayland session.
   - Registered as `make ck-cards`, in the CDE Applications subpanel (`CkCardsCtrl`, action `CkCards`, icons `ck-cards.{l,m}.pm` from `make regen-cards-icons`), and in `make check` (`ck-cards-core-test`, `ck-cards-render-test`). Documented in `docs/games/ck-cards.md`.
+- **`ck-cards`**: add the melding games **Rummy**, **Gin Rummy** and **Canasta**:
+  - Rummy with melds and lay-offs on the table; Gin Rummy with an always-arranged hand, knock, gin, undercut and an open showdown; Canasta for two with 108 cards, wild cards, red and black Threes, the frozen pile, the first-meld minimum, canasta bonuses and the two-canasta rule for going out.
+  - Melds are offered as buttons (and by dragging cards onto combinations), so no multi-card selection is needed; hints explain what to draw, meld and discard. Beginner rules in English and German.
+  - The deck gains two vector Jokers (red and black).
 - **`ck-cards`**: add the shedding games **Crazy Eights**, **Mau-Mau**, **President** and **Durak** on a new shared table engine (`src/games/ck-cards/engine/shed`):
   - Crazy Eights and Mau-Mau with stock, draw and pass, wild cards that name a suit, Mau-Mau's Seven (draw two, can be passed on) and Eight (skip), and penalty scoring to 100; President with sets of equal rank, passing, titles and the card trade between five rounds; Durak for two with trump card, attack, adding by rank, defence, taking and drawing up.
   - Each game has beginner rules, explained refusals and hints with reasons in English and German. Mau-Mau can be played with the German-suited deck.

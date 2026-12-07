@@ -92,6 +92,7 @@ $output/bin/ck-eyes
 $output/bin/ck-coins
 $output/bin/ck-nibbles
 $output/bin/ck-mines
+$output/bin/ck-seabattle
 $output/bin/ck-plasma-1
 "
 if pkg-config --exists libavformat libavcodec libswscale libswresample libavutil; then

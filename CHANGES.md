@@ -11,6 +11,11 @@
   - Every person sees the table from the own seat with the others' names at their places; a guest is sent only its own and the open cards. Hints and Train Mode work for guests.
   - `CK_CARDS_HOST=1` and `CK_CARDS_JOIN=address` start hosting or joining at once. `make check` runs `ck-cards-net-test`, which plays every shareable game with guests through the wire format.
   - In poker the match now ends when one player holds all chips or no person has chips left.
+- Add **`ck-seabattle`** (`src/games/ck-seabattle`), the fleet game **Sea Battle** (German *Schiffe versenken*, also known as Battleships):
+  - Two 10 × 10 grids and the classic fleet (Carrier 5, Battleship 4, Cruiser 3, Submarine 3, Destroyer 2); ships are dragged onto the sea and turned with a right click, or placed at random. Optional rules **Salvo** and **Ships May Touch**.
+  - A computer opponent at three levels (random; checkerboard search with hunt and target; probability density) and a computer-against-computer demo. Games played and won per level are kept in `~/.config/ck-core/ck-seabattle.conf`.
+  - Vector graphics drawn with Cairo: the own sea in perspective with raised ships, an upright target board with white and red pegs, hit cells with fire and smoke, splashes and explosions, and slowly moving water inside the sea only; the rest of the window follows the desktop palette. Sharp at 100 %–200 % via `XmGetWidgetScale`, on X11 and in the Wayland session. All texts in English and German.
+  - Registered as `make ck-seabattle`, in the CDE Applications subpanel (`CkSeaBattleCtrl`, action `CkSeaBattle`, icons `ck-seabattle.{l,m}.pm` from `make regen-seabattle-icons`), and in `make check` (`ck-seabattle-core-test`, `ck-seabattle-render-test`). Documented in `docs/games/ck-seabattle.md`.
 - Add **`ck-cards`** (`src/games/ck-cards`), a C++ Motif card game suite next to `ck-mines` and `ck-nibbles`, starting with **Klondike**:
   - One card table for all games: drag and drop, click-to-select, double-click to send a card home, unlimited undo/redo, numbered reproducible deals, per-game statistics in `~/.config/ck-core/ck-cards.conf`.
   - Beginner help for the table and for each game, a **Hint** that marks one good move and gives its reason, and a **Train Mode** that always shows a tip and explains refused moves; all texts in English and German.

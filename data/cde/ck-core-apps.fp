@@ -543,12 +543,25 @@ CONTROL CkNibblesCtrl
   HELP_VOLUME           FPanel
 }
 
-CONTROL InfoHelpCtrl
+CONTROL CkSeaBattleCtrl
 {
   TYPE                  icon
   CONTAINER_NAME        AppsSubpanel
   CONTAINER_TYPE        SUBPANEL
   POSITION_HINTS        7
+  ICON                  ck-seabattle
+  LABEL                 Sea Battle
+  PUSH_ACTION           CkSeaBattle
+  HELP_TOPIC            FPOnItemAppMgr
+  HELP_VOLUME           FPanel
+}
+
+CONTROL InfoHelpCtrl
+{
+  TYPE                  icon
+  CONTAINER_NAME        AppsSubpanel
+  CONTAINER_TYPE        SUBPANEL
+  POSITION_HINTS        8
   ICON                  Fphelp
   LABEL                 Help & Information
   PUSH_ACTION           Dthelpview
@@ -563,7 +576,7 @@ CONTROL OnItemHelpCtrl
   TYPE                  icon
   CONTAINER_NAME        AppsSubpanel
   CONTAINER_TYPE        SUBPANEL
-  POSITION_HINTS        8
+  POSITION_HINTS        9
   ICON                  DthonFP
   LABEL                 On Item Help
   PUSH_ACTION           FPOnItemHelp
@@ -576,7 +589,7 @@ CONTROL CkAboutCtrl
   TYPE                  icon
   CONTAINER_NAME        AppsSubpanel
   CONTAINER_TYPE        SUBPANEL
-  POSITION_HINTS        9
+  POSITION_HINTS        10
   ICON                  ck-core
   LABEL                 About CK-Core
   PUSH_ACTION           CkAbout

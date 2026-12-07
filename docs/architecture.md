@@ -69,6 +69,7 @@ Outside CDE session checkpoints, persistent user settings and caches live under 
 | `~/.config/ck-core/ck-midi.view` | `ck-midi` | `show_channels` and `loop` preferences |
 | `~/.local/share/ck-core/soundfonts/` | `ck-sound`, `ck-midi` | User-downloaded General MIDI `.sf2` and `.sf3` SoundFont banks |
 | `~/.config/ck-core/ck-mines.conf` | `ck-mines` | Difficulty preset, board size/scale, question-mark toggle, and fastest times |
+| `~/.config/ck-core/ck-seabattle.conf` | `ck-seabattle` | Computer level, rule and animation toggles, games played and won per level |
 | `~/.config/ck-core/bookmarks.html` | `ck-browser` | Netscape-format bookmarks with inline base64 PNG favicons |
 | `~/.config/ck-core/ck-browser.homepage` | `ck-browser` | Custom browser homepage URL |
 | `~/.config/ck-core/ck-browser.lastsession` | `ck-browser` | Last closed tab list for **Navigate → Restore Session** |

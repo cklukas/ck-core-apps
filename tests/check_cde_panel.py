@@ -22,6 +22,7 @@ REQUIRED_ACTIONS = {
     "CkGrab",
     "CkCalc",
     "CkCharMap",
+    "CkSeaBattle",
     "CkAdmin",
     "CkTasks",
     "CkStatus",
@@ -76,6 +77,7 @@ APP_PANEL_ICONS = {
     "ck-core",
     "ck-nibbles",
     "ck-mines",
+    "ck-seabattle",
 }
 
 

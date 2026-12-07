@@ -339,6 +339,17 @@ ACTION CkNibbles
         DESCRIPTION     Play CK Core Nibbles (ck-nibbles).
 }
 
+ACTION CkSeaBattle
+{
+        LABEL           Sea Battle
+        ICON            ck-seabattle
+        ARG_COUNT       0
+        TYPE            COMMAND
+        WINDOW_TYPE     NO_STDIO
+        EXEC_STRING     ck-seabattle
+        DESCRIPTION     Sink the enemy fleet (ck-seabattle).
+}
+
 ACTION CkAbout
 {
         LABEL           About CK-Core

@@ -93,10 +93,11 @@ PROGRAMS := $(BIN_DIR)/ck-about \
             $(if $(CEF_AVAILABLE),$(BIN_DIR)/ck-browser,) \
             $(BIN_DIR)/ck-nibbles \
             $(BIN_DIR)/ck-mines \
+            $(BIN_DIR)/ck-seabattle \
             $(BIN_DIR)/ck-plasma-1 \
             $(if $(VIDEO_LIBS),$(BIN_DIR)/ck-video,)
 
-.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-audio-assets uninstall-audio-assets install-video-assets uninstall-video-assets install-browser install-cde-panel uninstall-cde-panel check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-todo-gui ck-mixer ck-sound ck-midi ck-audio ck-video ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines  ck-plasma-1
+.PHONY: all clean stage-soundfont install-toolbar-icons uninstall-toolbar-icons install-midi-assets uninstall-midi-assets install-audio-assets uninstall-audio-assets install-video-assets uninstall-video-assets install-browser install-cde-panel uninstall-cde-panel check check-motif regen-grab-icon ck-about ck-load ck-tasks ck-todo-gui ck-mixer ck-sound ck-midi ck-audio ck-video ck-clock ck-calc ck-character-map ck-grab ck-status ck-admin ck-pkg-install ck-launch ck-polkit-agent ck-view ck-pdf ck-magnifier ck-browser ck-eyes ck-coins ck-nibbles ck-mines  ck-seabattle regen-seabattle-icons ck-plasma-1
 
 all: $(PROGRAMS)
 
@@ -183,7 +184,7 @@ GRAB_PW_LIBS := $(shell pkg-config --libs libpipewire-0.3 2>/dev/null)
 GRAB_REC_FLAGS := $(if $(GRAB_AV_LIBS),-DCK_HAVE_AVCODEC $(GRAB_AV_CFLAGS),) $(if $(GRAB_PW_LIBS),-DCK_HAVE_PIPEWIRE $(GRAB_PW_CFLAGS),)
 GRAB_REC_LIBS := $(GRAB_AV_LIBS) $(GRAB_PW_LIBS) -lpthread
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-todo-gui-test $(BUILD_DIR)/ck-net-test $(BUILD_DIR)/ck-table-selection-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET) $(WL_VIDEO_PDF_TEST_TARGET)
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-todo-gui-test $(BUILD_DIR)/ck-net-test $(BUILD_DIR)/ck-seabattle-core-test $(BUILD_DIR)/ck-seabattle-render-test $(BUILD_DIR)/ck-table-selection-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET) $(WL_VIDEO_PDF_TEST_TARGET)
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -199,6 +200,8 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-table-selection-test
 	$(BUILD_DIR)/ck-todo-gui-test
 	$(BUILD_DIR)/ck-net-test
+	$(BUILD_DIR)/ck-seabattle-core-test $(BUILD_DIR)
+	$(BUILD_DIR)/ck-seabattle-render-test
 	$(BUILD_DIR)/ck-launch-test
 	$(BUILD_DIR)/ck-calc-test
 	$(BUILD_DIR)/ck-calc-dd-test
@@ -435,6 +438,7 @@ ck-eyes: $(BIN_DIR)/ck-eyes
 ck-coins: $(BIN_DIR)/ck-coins
 ck-nibbles: $(BIN_DIR)/ck-nibbles
 ck-mines: $(BIN_DIR)/ck-mines
+ck-seabattle: $(BIN_DIR)/ck-seabattle
 ck-plasma-1: $(BIN_DIR)/ck-plasma-1
 
 $(BIN_DIR):
@@ -946,6 +950,41 @@ $(BUILD_DIR)/ck-net-test: tests/ck_net_test.c $(CK_NET_SRCS) $(CK_NET_HDRS)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/ck_net_test.c $(CK_NET_SRCS) -o $@
 
+# ck-seabattle (Motif/X11 Sea Battle game; C++ core without X11, Cairo vector scene)
+CK_SEABATTLE_DIR := src/games/ck-seabattle
+CK_SEABATTLE_CORE_SRCS := $(wildcard $(CK_SEABATTLE_DIR)/core/*.cpp)
+CK_SEABATTLE_VIEW_SRCS := $(CK_SEABATTLE_DIR)/ui/sea_render.cpp $(CK_SEABATTLE_DIR)/ui/board_view.cpp
+CK_SEABATTLE_TEXT_SRCS := $(wildcard $(CK_SEABATTLE_DIR)/text/*.cpp)
+CK_SEABATTLE_HDRS := $(wildcard $(CK_SEABATTLE_DIR)/core/*.hpp) \
+                     $(wildcard $(CK_SEABATTLE_DIR)/text/*.hpp) \
+                     $(wildcard $(CK_SEABATTLE_DIR)/ui/*.hpp)
+
+$(BUILD_DIR)/ck-seabattle-core-test: tests/ck_seabattle_core_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) tests/ck_seabattle_core_test.cpp $(CK_SEABATTLE_CORE_SRCS) -o $@
+
+$(BUILD_DIR)/ck-seabattle-render-test: tests/ck_seabattle_render_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_VIEW_SRCS) $(CK_SEABATTLE_HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(CAIRO_CFLAGS) tests/ck_seabattle_render_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_VIEW_SRCS) -o $@ $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) -lm
+
+$(BIN_DIR)/ck-seabattle: $(CK_SEABATTLE_DIR)/ui/main.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_VIEW_SRCS) \
+                         $(CK_SEABATTLE_TEXT_SRCS) $(CK_SEABATTLE_HDRS) $(CK_SEABATTLE_DIR)/ck-seabattle.l.pm \
+                         src/shared/about_dialog.c src/shared/about_dialog.h \
+                         src/shared/config_utils.c src/shared/config_utils.h src/shared/dpi_utils.h | $(BIN_DIR)
+	@mkdir -p $(BUILD_DIR)/ck-seabattle
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/about_dialog.c -o $(BUILD_DIR)/ck-seabattle/about_dialog.o
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/config_utils.c -o $(BUILD_DIR)/ck-seabattle/config_utils.o
+	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CAIRO_CFLAGS) $(CK_SEABATTLE_DIR)/ui/main.cpp \
+		$(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_VIEW_SRCS) $(CK_SEABATTLE_TEXT_SRCS) \
+		$(BUILD_DIR)/ck-seabattle/about_dialog.o $(BUILD_DIR)/ck-seabattle/config_utils.o \
+		-o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) -lm
+
+# The icons are committed; run this after changing tools/make_icons.cpp.
+regen-seabattle-icons:
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(CAIRO_CFLAGS) $(CK_SEABATTLE_DIR)/tools/make_icons.cpp -o $(BUILD_DIR)/ck-seabattle-make-icons $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) -lm
+	$(BUILD_DIR)/ck-seabattle-make-icons $(CK_SEABATTLE_DIR)
+
 # ck-mines (Motif/X11 game, with CDE session dependency)
 $(BIN_DIR)/ck-mines: src/games/ck-mines/ck-mines.c src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) src/games/ck-mines/ck-mines.c src/shared/session_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS)
@@ -1073,7 +1112,9 @@ CDE_PANEL_ICONS := \
 	src/games/ck-nibbles/images/ck-nibbles.m.pm \
 	src/games/ck-nibbles/images/ck-nibbles.s.pm \
 	src/games/ck-mines/ck-mines.l.pm \
-	src/games/ck-mines/ck-mines.m.pm
+	src/games/ck-mines/ck-mines.m.pm \
+	src/games/ck-seabattle/ck-seabattle.l.pm \
+	src/games/ck-seabattle/ck-seabattle.m.pm
 
 install-cde-panel:
 	install -d "$(CDE_PANEL_TYPES_DEST)" "$(CDE_PANEL_ICONS_DEST)"

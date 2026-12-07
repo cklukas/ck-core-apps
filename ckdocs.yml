@@ -66,6 +66,7 @@ nav:
   - title: Games & Demos
     pages:
       - docs/games/ck-mines.md
+      - docs/games/ck-seabattle.md
       - docs/games/ck-nibbles.md
       - docs/games/ck-plasma.md
   - title: Development

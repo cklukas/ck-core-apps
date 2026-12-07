@@ -52,7 +52,7 @@ make check
 
 ## Building individual tools and `ck-browser`
 
-Any application can be built individually by target name (`ck-about`, `ck-load`, `ck-tasks`, `ck-mixer`, `ck-sound`, `ck-midi`, `ck-audio`, `ck-video`, `ck-clock`, `ck-calc`, `ck-character-map`, `ck-grab`, `ck-view`, `ck-pdf`, `ck-launch`, `ck-polkit-agent`, `ck-status`, `ck-eyes`, `ck-coins`, `ck-nibbles`, `ck-mines`, `ck-cards`, `ck-plasma-1`, `ck-browser`).
+Any application can be built individually by target name (`ck-about`, `ck-load`, `ck-tasks`, `ck-mixer`, `ck-sound`, `ck-midi`, `ck-audio`, `ck-video`, `ck-clock`, `ck-calc`, `ck-character-map`, `ck-grab`, `ck-view`, `ck-pdf`, `ck-launch`, `ck-polkit-agent`, `ck-status`, `ck-eyes`, `ck-coins`, `ck-nibbles`, `ck-mines`, `ck-cards`, `ck-seabattle`, `ck-plasma-1`, `ck-browser`).
 
 To stage the default General MIDI SoundFont (`TimGM6mb.sf2`, 5.7 MB, GPL-2.0) into `third_party/soundfonts/` outside Git history so out-of-the-box offline MIDI synthesis is ready immediately, run `./download_soundfont.sh` (or `make stage-soundfont`). Install or remove the MIDI/sound symbolic icons, demo `.mid` files, and staged SoundFont with `make install-midi-assets` / `make uninstall-midi-assets`.
 

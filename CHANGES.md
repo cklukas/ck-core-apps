@@ -2,6 +2,10 @@
 
 ## 2026-12-07
 
+- **`ck-cards`**: network play now covers **every game with more than one seat**; added are Hearts, Pinochle, Schafkopf, Doppelkopf and Bridge (up to four people), Skat and Tarock (up to three), and Rummy, Gin Rummy, Canasta and Cribbage (two):
+  - Hearts: the people choose their cards for passing one after the other, each seeing only the own choice. Skat and Tarock: a person who wins the auction takes the skat or talon, discards and names the game. Bridge: a person who is declarer also plays a dummy held by a person. Cribbage: both people lay away for the crib.
+  - When a person leaves in the middle of passing, bidding or discarding, the computer finishes that step for the seat. At the end of a match every person reads the own result.
+  - `ck-cards-net-test` additionally lets the guests leave at 40 different points of a hand in every shareable game.
 - Network play (`src/shared/net`): a player name given with `CK_NET_NAME` is used for that process only and no longer written to `net.conf` by the host and join dialogs.
 - Add a **shared network play library** for the games (`src/shared/net`), so hosting, finding and joining a game work and look the same everywhere:
   - `ck_net`: non-blocking, line-framed TCP connections with a per-game maximum line length, a dual-stack listener that moves to the next free port, discovery of hosts on the local network by one UDP beacon for all games (port 24247, `CKNET? 1 <app>`), percent-encoding, address parsing and name cleaning; no X11.

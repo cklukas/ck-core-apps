@@ -11,6 +11,9 @@
   - Every person sees the table from the own seat with the others' names at their places; a guest is sent only its own and the open cards. Hints and Train Mode work for guests.
   - `CK_CARDS_HOST=1` and `CK_CARDS_JOIN=address` start hosting or joining at once. `make check` runs `ck-cards-net-test`, which plays every shareable game with guests through the wire format.
   - In poker the match now ends when one player holds all chips or no person has chips left.
+- **`ck-seabattle`**: network play now uses the shared network library (`src/shared/net`) instead of its own connection and search code:
+  - **Game → Host Network Game...**, **Join Network Game...** and **Leave Network Game** with the dialogs, wording and player name (`~/.config/ck-core/net.conf`, `CK_NET_NAME`) common to all games; the join dialog lists only Sea Battle games and shows the host's rules. **Options → Player Name...**, the `name` setting and `CK_SEABATTLE_NAME` are gone.
+  - Hosts are found through the shared `CKNET` question on UDP 24247; the game's own messages and their checks are unchanged. `ck-seabattle-net-test` plays its matches over the library's connections.
 - Add **`ck-seabattle`** (`src/games/ck-seabattle`), the fleet game **Sea Battle** (German *Schiffe versenken*, also known as Battleships):
   - Two 10 × 10 grids and the classic fleet (Carrier 5, Battleship 4, Cruiser 3, Submarine 3, Destroyer 2); ships are dragged onto the sea and turned with a right click, or placed at random. Optional rules **Salvo** and **Ships May Touch**.
   - A computer opponent at three levels (random; checkerboard search with hunt and target; probability density) and a computer-against-computer demo. Games played and won per level are kept in `~/.config/ck-core/ck-seabattle.conf`.

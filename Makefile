@@ -970,20 +970,27 @@ $(BUILD_DIR)/ck-seabattle-render-test: tests/ck_seabattle_render_test.cpp $(CK_S
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(CAIRO_CFLAGS) tests/ck_seabattle_render_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_VIEW_SRCS) -o $@ $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) -lm
 
-$(BUILD_DIR)/ck-seabattle-net-test: tests/ck_seabattle_net_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_NET_SRCS) $(CK_SEABATTLE_HDRS)
-	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) tests/ck_seabattle_net_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_NET_SRCS) -o $@
+$(BUILD_DIR)/ck-seabattle-net-test: tests/ck_seabattle_net_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_NET_SRCS) $(CK_SEABATTLE_HDRS) \
+                                    $(CK_NET_SRCS) $(CK_NET_HDRS)
+	@mkdir -p $(BUILD_DIR)/ck-seabattle
+	$(CC) $(CFLAGS) -c src/shared/net/ck_net.c -o $(BUILD_DIR)/ck-seabattle/ck_net_test.o
+	$(CXX) $(CXXFLAGS) tests/ck_seabattle_net_test.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_NET_SRCS) \
+		$(BUILD_DIR)/ck-seabattle/ck_net_test.o -o $@
 
 $(BIN_DIR)/ck-seabattle: $(CK_SEABATTLE_DIR)/ui/main.cpp $(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_VIEW_SRCS) \
                          $(CK_SEABATTLE_TEXT_SRCS) $(CK_SEABATTLE_NET_SRCS) $(CK_SEABATTLE_HDRS) $(CK_SEABATTLE_DIR)/ck-seabattle.l.pm \
                          src/shared/about_dialog.c src/shared/about_dialog.h \
-                         src/shared/config_utils.c src/shared/config_utils.h src/shared/dpi_utils.h | $(BIN_DIR)
+                         src/shared/config_utils.c src/shared/config_utils.h src/shared/dpi_utils.h \
+                         $(CK_NET_SRCS) $(CK_NET_UI_SRCS) $(CK_NET_HDRS) | $(BIN_DIR)
 	@mkdir -p $(BUILD_DIR)/ck-seabattle
+	$(CC) $(CFLAGS) -c src/shared/net/ck_net.c -o $(BUILD_DIR)/ck-seabattle/ck_net.o
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/net/ck_net_ui.c -o $(BUILD_DIR)/ck-seabattle/ck_net_ui.o
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/about_dialog.c -o $(BUILD_DIR)/ck-seabattle/about_dialog.o
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) -c src/shared/config_utils.c -o $(BUILD_DIR)/ck-seabattle/config_utils.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CAIRO_CFLAGS) $(CK_SEABATTLE_DIR)/ui/main.cpp \
 		$(CK_SEABATTLE_CORE_SRCS) $(CK_SEABATTLE_VIEW_SRCS) $(CK_SEABATTLE_TEXT_SRCS) $(CK_SEABATTLE_NET_SRCS) \
 		$(BUILD_DIR)/ck-seabattle/about_dialog.o $(BUILD_DIR)/ck-seabattle/config_utils.o \
+		$(BUILD_DIR)/ck-seabattle/ck_net.o $(BUILD_DIR)/ck-seabattle/ck_net_ui.o \
 		-o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) -lm
 
 # The icons are committed; run this after changing tools/make_icons.cpp.

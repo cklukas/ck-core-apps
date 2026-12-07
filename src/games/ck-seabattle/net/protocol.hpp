@@ -11,7 +11,7 @@
 namespace cksb::net {
 
 constexpr int kVersion = 1;
-constexpr int kDefaultPort = 24247; // TCP for the game, UDP for finding hosts
+constexpr int kDefaultPort = 24247; // TCP port a host waits on by default
 constexpr size_t kMaxLine = 256;
 constexpr size_t kMaxName = 24; // bytes
 

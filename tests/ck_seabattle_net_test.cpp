@@ -1,15 +1,13 @@
 // ck-seabattle: network play without a window. Checks the message parser,
-// the conversation rules, a whole match between two programs' worth of
-// state over a real TCP connection on this machine, and host discovery.
+// the conversation rules and whole matches between two programs' worth of
+// state over a real TCP connection on this machine, made with the shared
+// network library (which has its own test for transport and discovery).
 #include "../src/games/ck-seabattle/core/ai.hpp"
-#include "../src/games/ck-seabattle/net/discovery.hpp"
-#include "../src/games/ck-seabattle/net/peer.hpp"
 #include "../src/games/ck-seabattle/net/session.hpp"
+#include "../src/shared/net/ck_net.h"
 
 #include <cstdio>
 #include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 using namespace cksb;
 using namespace cksb::net;
@@ -82,50 +80,29 @@ static void testProtocol()
     const std::string cut = cleanName("x" + umlauts);
     CHECK(cut.size() <= kMaxName && (static_cast<unsigned char>(cut.back()) & 0xC0) == 0x80);
     CHECK((cut.size() - 1) % 2 == 0);
-
-    std::string host;
-    int port = 0;
-    CHECK(splitAddress("example", 7, host, port) && host == "example" && port == 7);
-    CHECK(splitAddress(" 192.168.1.20:2000 ", 7, host, port) && host == "192.168.1.20" && port == 2000);
-    CHECK(splitAddress("fe80::1", 7, host, port) && host == "fe80::1" && port == 7);
-    CHECK(splitAddress("[::1]:2001", 7, host, port) && host == "::1" && port == 2001);
-    CHECK(splitAddress("[::1]", 7, host, port) && host == "::1" && port == 7);
-    CHECK(!splitAddress("", 7, host, port));
-    CHECK(!splitAddress("host:", 7, host, port));
-    CHECK(!splitAddress("host:0", 7, host, port));
-    CHECK(!splitAddress("host:70000", 7, host, port));
-    CHECK(!splitAddress("host:12a", 7, host, port));
-    CHECK(!splitAddress("[::1", 7, host, port));
-
-    HostInfo info;
-    Rules salvo;
-    salvo.salvo = true;
-    salvo.mayTouch = false;
-    CHECK(beaconReply(24247, "Anna Maria", salvo) == "CKSB! 1 24247 1 0 Anna Maria");
-    CHECK(parseBeaconReply("CKSB! 1 24247 1 0 Anna Maria", info));
-    CHECK(info.port == 24247 && info.rules.salvo && !info.rules.mayTouch && info.name == "Anna Maria");
-    CHECK(!parseBeaconReply("CKSB! 2 24247 1 0 Anna", info));
-    CHECK(!parseBeaconReply("CKSB! 1 0 1 0 Anna", info));
-    CHECK(!parseBeaconReply("CKSB! 1 99999 1 0 Anna", info));
-    CHECK(!parseBeaconReply("CKSB! 1 24247 1 Anna", info));
-    CHECK(!parseBeaconReply("CKSB? 1", info));
 }
 
 // One program: its match, the conversation and the connection.
 struct Player {
     Match match;
     Session session{match};
-    Peer peer;
+    CkNetConn *conn = nullptr;
     Rng rng;
     Level level;
     std::vector<Event> seen;
     bool closed = false;
 
     Player(uint64_t seed, Level l) : rng(seed), level(l) {}
+    ~Player() { ck_net_conn_close(conn); }
+    void hangUp()
+    {
+        ck_net_conn_close(conn);
+        conn = nullptr;
+    }
 
     void flush()
     {
-        for (const std::string &l : session.out) peer.send(l);
+        for (const std::string &l : session.out) CHECK(ck_net_conn_send(conn, l.c_str()) == 0);
         session.out.clear();
         for (const Event &e : session.events) seen.push_back(e);
         session.events.clear();
@@ -160,25 +137,31 @@ template <class Done> static bool pump(Player &a, Player &b, Done done)
         Player *ps[2] = {&a, &b};
         pollfd fds[2];
         for (int i = 0; i < 2; ++i) {
-            fds[i].fd = ps[i]->peer.fd();
-            fds[i].events = POLLIN | (ps[i]->peer.wantWrite() ? POLLOUT : 0);
+            fds[i].fd = ps[i]->conn ? ck_net_conn_fd(ps[i]->conn) : -1;
+            fds[i].events = POLLIN | (ps[i]->conn && ck_net_conn_want_write(ps[i]->conn) ? POLLOUT : 0);
             fds[i].revents = 0;
         }
         if (poll(fds, 2, 2000) <= 0) return false;
         for (int i = 0; i < 2; ++i) {
             Player &p = *ps[i];
-            if (fds[i].revents & POLLOUT) CHECK(p.peer.onWritable());
+            if (!p.conn) continue;
+            if (fds[i].revents & POLLOUT) CHECK(ck_net_conn_writable(p.conn) == 0);
             if (fds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
-                std::vector<std::string> lines;
-                const bool open = p.peer.onReadable(lines);
-                for (const std::string &l : lines) {
-                    const bool ok = p.session.handle(l);
-                    if (!ok) std::fprintf(stderr, "refused \"%s\": %s\n", l.c_str(), p.session.error().c_str());
+                const auto onLine = [](const char *line, void *data) -> int {
+                    Player &q = *static_cast<Player *>(data);
+                    const bool ok = q.session.handle(line);
+                    if (!ok) std::fprintf(stderr, "refused \"%s\": %s\n", line, q.session.error().c_str());
                     CHECK(ok);
-                }
-                if (!open) p.closed = true;
+                    return 0;
+                };
+                if (ck_net_conn_read(p.conn, onLine, &p) != 0) p.closed = true;
             }
-            p.act();
+            if (!p.closed) {
+                p.act();
+            } else { // the last lines may have arrived together with the end
+                for (const Event &e : p.session.events) p.seen.push_back(e);
+                p.session.events.clear();
+            }
         }
     }
     return false;
@@ -186,17 +169,18 @@ template <class Done> static bool pump(Player &a, Player &b, Done done)
 
 static void connectPair(Player &host, Player &guest)
 {
-    std::string err;
-    CHECK(host.peer.listen(0, err));
-    CHECK(host.peer.port() > 0);
-    CHECK(guest.peer.connect("127.0.0.1:" + std::to_string(host.peer.port()), kDefaultPort, err));
-    pollfd lf{host.peer.listenFd(), POLLIN, 0};
+    char err[160] = "";
+    CkNetListener *l = ck_net_listen(0, 1, err, sizeof err);
+    CHECK(l && ck_net_listener_port(l) > 0);
+    if (!l) return;
+    const std::string address = "127.0.0.1:" + std::to_string(ck_net_listener_port(l));
+    guest.conn = ck_net_connect(address.c_str(), kDefaultPort, kMaxLine, err, sizeof err);
+    CHECK(guest.conn);
+    pollfd lf{ck_net_listener_fd(l), POLLIN, 0};
     CHECK(poll(&lf, 1, 2000) == 1);
-    CHECK(host.peer.accept());
-    CHECK(host.peer.listenFd() < 0); // nobody else is served
-    pollfd gf{guest.peer.fd(), POLLOUT, 0};
-    CHECK(poll(&gf, 1, 2000) == 1);
-    CHECK(guest.peer.onWritable() && guest.peer.connected());
+    host.conn = ck_net_accept(l, kMaxLine);
+    CHECK(host.conn);
+    ck_net_listener_close(l); // nobody else is served
 }
 
 static void testMatch(bool salvo)
@@ -252,8 +236,8 @@ static void testMatch(bool salvo)
     // Leaving ends it for the other side too.
     Msg bye;
     bye.type = MsgType::Bye;
-    host.peer.send(encode(bye));
-    host.peer.close();
+    CHECK(ck_net_conn_send(host.conn, encode(bye).c_str()) == 0);
+    host.hangUp();
     pump(host, guest, [&] { return guest.closed; });
     CHECK(guest.closed);
     CHECK(guest.count(Event::Left) == 1 && guest.session.state() == Session::State::Idle);
@@ -362,70 +346,6 @@ static void testCheat()
     CHECK(!s.handle("RESULT 4 4 sunk 4 4 4 h")); // a destroyer sunk by its first hit
 }
 
-static void testLongLine()
-{
-    Player host(1, Level::Easy), guest(2, Level::Easy);
-    connectPair(host, guest);
-    const std::string flood(1000, 'A'); // no line end
-    CHECK(send(guest.peer.fd(), flood.data(), flood.size(), 0) == ssize_t(flood.size()));
-    pollfd pf{host.peer.fd(), POLLIN, 0};
-    CHECK(poll(&pf, 1, 2000) == 1);
-    std::vector<std::string> lines;
-    CHECK(!host.peer.onReadable(lines) && lines.empty());
-
-    // Nobody listens: connecting fails without blocking.
-    Peer lonely, taken;
-    std::string err;
-    CHECK(taken.listen(0, err));
-    const int port = taken.port();
-    taken.close();
-    if (lonely.connect("127.0.0.1:" + std::to_string(port), kDefaultPort, err)) {
-        pollfd lf{lonely.fd(), POLLOUT, 0};
-        poll(&lf, 1, 2000);
-        CHECK(!lonely.onWritable());
-    }
-    CHECK(!lonely.connect("", kDefaultPort, err));
-}
-
-static void testBeacon()
-{
-    // A port of our own so a running game does not answer.
-    const int udp = 30000 + int(getpid() % 20000);
-    Beacon host, guest;
-    Rules rules;
-    rules.salvo = true;
-    if (!host.answer(udp, 24250, "Kapit\xC3\xA4n Nemo", rules)) {
-        std::printf("ck-seabattle net test: UDP port %d is taken, discovery not checked\n", udp);
-        return;
-    }
-    CHECK(guest.seek());
-    guest.ask(udp);
-    std::vector<HostInfo> found, none;
-    for (int i = 0; i < 20 && found.empty(); ++i) {
-        pollfd fds[2] = {{host.fd(), POLLIN, 0}, {guest.fd(), POLLIN, 0}};
-        if (poll(fds, 2, 500) <= 0) {
-            guest.ask(udp);
-            continue;
-        }
-        if (fds[0].revents & POLLIN) host.onReadable(none);
-        if (fds[1].revents & POLLIN) guest.onReadable(found);
-    }
-    CHECK(none.empty());
-    CHECK(found.size() == 1);
-    if (!found.empty()) {
-        CHECK(found[0].port == 24250 && found[0].name == "Kapit\xC3\xA4n Nemo");
-        CHECK(found[0].rules.salvo && found[0].rules.mayTouch);
-        CHECK(!found[0].address.empty());
-        // The same host is listed once however often it answers.
-        guest.ask(udp);
-        pollfd hf{host.fd(), POLLIN, 0};
-        if (poll(&hf, 1, 1000) == 1) host.onReadable(none);
-        pollfd gf{guest.fd(), POLLIN, 0};
-        if (poll(&gf, 1, 1000) == 1) guest.onReadable(found);
-        CHECK(found.size() == 1);
-    }
-}
-
 int main()
 {
     testProtocol();
@@ -433,8 +353,6 @@ int main()
     testCheat();
     testMatch(false);
     testMatch(true);
-    testLongLine();
-    testBeacon();
     if (failures) {
         std::fprintf(stderr, "ck-seabattle net test: %d failure(s)\n", failures);
         return 1;

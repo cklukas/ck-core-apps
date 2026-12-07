@@ -1,5 +1,9 @@
 # Changes
 
+## 2026-12-07
+
+- **`ck-status`** (`src/ck-status/ck-status.c`): scale the console window (`780×540` base, expanded to fit the 5-tab bar and clamped to screen bounds), header summary strip (`58px` base), power fuel-gauge canvas (`60px` base), Cairo card/gauge font sizes and padding, SNI icon pixmaps (`24px` base), and notification/media/pairing dialogs with `src/shared/dpi_utils.h` (`ck_dpi_get_widget_scale` and `ck_dpi_register_scale_change`). Strengthened `--check-layout` to verify that the tab bar fits without clipping and that `headerCanvas` scales with DPI.
+
 ## 2026-12-06
 
 - Round 2 Modern Motif, 2× HiDPI, and live theme-switching fixes across **`ck-mixer`**, **`ck-calc`**, and **`tests/ck_table_selection_test.c`**:

@@ -11,6 +11,7 @@
 
 #include "../shared/about_dialog.h"
 #include "../shared/cde_palette.h"
+#include "../shared/dpi_utils.h"
 #include "../shared/session_utils.h"
 
 #include <X11/Xatom.h>
@@ -87,6 +88,8 @@ typedef struct {
 
     /* Console widgets */
     Widget main_win;
+    Widget work_form;
+    Widget tab_rc;
     Widget header_canvas;
     Widget tab_buttons[CK_TAB_COUNT];
     Widget tab_pages[CK_TAB_COUNT];
@@ -514,13 +517,14 @@ static void ensure_wifi_dialog(void) {
     XtSetArg(args[n], XmNtransientFor, g_app.toplevel); n++;
     g_app.wifi_dlg_shell = XmCreateDialogShell(g_app.toplevel, "wifiConnectShell", args, n);
 
+    double sc = ck_dpi_get_widget_scale(g_app.toplevel);
     Widget rc = XtVaCreateManagedWidget(
         "wifiDlgRC", xmRowColumnWidgetClass, g_app.wifi_dlg_shell,
         XmNorientation, XmVERTICAL,
-        XmNmarginWidth, 14,
-        XmNmarginHeight, 12,
-        XmNspacing, 6,
-        XmNwidth, 430,
+        XmNmarginWidth, ck_dpi_scale_dim(14, sc),
+        XmNmarginHeight, ck_dpi_scale_dim(12, sc),
+        XmNspacing, ck_dpi_scale_dim(6, sc),
+        XmNwidth, ck_dpi_scale_dim(430, sc),
         NULL
     );
 
@@ -734,13 +738,14 @@ static void ensure_secret_dialog(void) {
     XtSetArg(args[n], XmNtransientFor, g_app.toplevel); n++;
     g_app.secret_dlg_shell = XmCreateDialogShell(g_app.toplevel, "nmSecretAgentShell", args, n);
 
+    double sc = ck_dpi_get_widget_scale(g_app.toplevel);
     Widget rc = XtVaCreateManagedWidget(
         "secDlgRC", xmRowColumnWidgetClass, g_app.secret_dlg_shell,
         XmNorientation, XmVERTICAL,
-        XmNmarginWidth, 14,
-        XmNmarginHeight, 12,
-        XmNspacing, 6,
-        XmNwidth, 400,
+        XmNmarginWidth, ck_dpi_scale_dim(14, sc),
+        XmNmarginHeight, ck_dpi_scale_dim(12, sc),
+        XmNspacing, ck_dpi_scale_dim(6, sc),
+        XmNwidth, ck_dpi_scale_dim(400, sc),
         NULL
     );
 
@@ -864,13 +869,14 @@ static void ensure_bt_agent_dialog(void) {
     XtSetArg(args[n], XmNtransientFor, g_app.toplevel); n++;
     g_app.bt_dlg_shell = XmCreateDialogShell(g_app.toplevel, "bluezAgentShell", args, n);
 
+    double sc = ck_dpi_get_widget_scale(g_app.toplevel);
     Widget rc = XtVaCreateManagedWidget(
         "btDlgRC", xmRowColumnWidgetClass, g_app.bt_dlg_shell,
         XmNorientation, XmVERTICAL,
-        XmNmarginWidth, 14,
-        XmNmarginHeight, 12,
-        XmNspacing, 8,
-        XmNwidth, 400,
+        XmNmarginWidth, ck_dpi_scale_dim(14, sc),
+        XmNmarginHeight, ck_dpi_scale_dim(12, sc),
+        XmNspacing, ck_dpi_scale_dim(8, sc),
+        XmNwidth, ck_dpi_scale_dim(400, sc),
         NULL
     );
 
@@ -1392,19 +1398,20 @@ static void ensure_toast_banner(void) {
         XmNallowShellResize, True,
         NULL
     );
+    double sc = ck_dpi_get_widget_scale(g_app.toplevel);
     Widget outer = XtVaCreateManagedWidget(
         "toastFrame", xmFrameWidgetClass, g_app.toast_shell,
         XmNshadowType, XmSHADOW_OUT,
-        XmNshadowThickness, 3,
-        XmNwidth, 356,
+        XmNshadowThickness, ck_dpi_scale_dim(3, sc),
+        XmNwidth, ck_dpi_scale_dim(356, sc),
         NULL
     );
     Widget rc = XtVaCreateManagedWidget(
         "toastRC", xmRowColumnWidgetClass, outer,
         XmNorientation, XmVERTICAL,
-        XmNmarginWidth, 10,
-        XmNmarginHeight, 8,
-        XmNspacing, 4,
+        XmNmarginWidth, ck_dpi_scale_dim(10, sc),
+        XmNmarginHeight, ck_dpi_scale_dim(8, sc),
+        XmNspacing, ck_dpi_scale_dim(4, sc),
         NULL
     );
     g_app.toast_app_lbl = XtVaCreateManagedWidget("toastApp", xmLabelWidgetClass, rc,
@@ -1582,19 +1589,20 @@ static void ensure_media_popup(void) {
         XmNallowShellResize, True,
         NULL
     );
+    double sc = ck_dpi_get_widget_scale(g_app.toplevel);
     Widget outer = XtVaCreateManagedWidget(
         "mediaPopupFrame", xmFrameWidgetClass, g_app.media_popup_shell,
         XmNshadowType, XmSHADOW_OUT,
-        XmNshadowThickness, 3,
-        XmNwidth, 356,
+        XmNshadowThickness, ck_dpi_scale_dim(3, sc),
+        XmNwidth, ck_dpi_scale_dim(356, sc),
         NULL
     );
     Widget rc = XtVaCreateManagedWidget(
         "mediaPopupRC", xmRowColumnWidgetClass, outer,
         XmNorientation, XmVERTICAL,
-        XmNmarginWidth, 10,
-        XmNmarginHeight, 8,
-        XmNspacing, 5,
+        XmNmarginWidth, ck_dpi_scale_dim(10, sc),
+        XmNmarginHeight, ck_dpi_scale_dim(8, sc),
+        XmNspacing, ck_dpi_scale_dim(5, sc),
         NULL
     );
     g_app.media_popup_hdr_lbl = XtVaCreateManagedWidget(
@@ -1820,32 +1828,37 @@ static void draw_header_strip_cb(Widget w, XtPointer client_data, XtPointer call
     }
     snprintf(vals[3], sizeof(vals[3]), "%d unread  |  %d tray", m->unread_count, m->sni_count);
 
-    double gap = 8.0;
+    double sc = ck_dpi_get_widget_scale(w);
+    double gap = floor(8.0 * sc);
+    double pad_v = floor(6.0 * sc);
     double card_w = ((double)ww - gap * 5.0) / 4.0;
-    double card_h = (double)wh - 12.0;
+    double card_h = fmax(24.0 * sc, (double)wh - pad_v * 2.0);
+    double clip_pad = fmax(2.0, floor(2.0 * sc));
 
     for (int i = 0; i < 4; ++i) {
         double cx = gap + i * (card_w + gap);
-        double cy = 6.0;
+        double cy = pad_v;
         cairo_set_source_rgb(cr, 0.14, 0.17, 0.20);
         cairo_rectangle(cr, cx, cy, card_w, card_h);
         cairo_fill(cr);
         draw_bevel_box(cr, cx, cy, card_w, card_h, true);
 
         cairo_save(cr);
-        cairo_rectangle(cr, cx + 2.0, cy + 2.0, fmax(1.0, card_w - 4.0), fmax(1.0, card_h - 4.0));
+        cairo_rectangle(cr, cx + clip_pad, cy + clip_pad,
+                        fmax(1.0, card_w - clip_pad * 2.0),
+                        fmax(1.0, card_h - clip_pad * 2.0));
         cairo_clip(cr);
 
         cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
-        cairo_set_font_size(cr, 10.0);
+        cairo_set_font_size(cr, 10.0 * sc);
         cairo_set_source_rgb(cr, 0.72, 0.79, 0.84);
-        cairo_move_to(cr, cx + 8.0, cy + 16.0);
+        cairo_move_to(cr, cx + 8.0 * sc, cy + 16.0 * sc);
         cairo_show_text(cr, titles[i]);
 
-        cairo_set_font_size(cr, 11.5);
+        cairo_set_font_size(cr, 11.5 * sc);
         if ((i == 3 && m->unread_count > 0)) cairo_set_source_rgb(cr, 0.98, 0.72, 0.22);
         else cairo_set_source_rgb(cr, 0.34, 0.90, 0.62);
-        cairo_move_to(cr, cx + 8.0, cy + 36.0);
+        cairo_move_to(cr, cx + 8.0 * sc, cy + 36.0 * sc);
         cairo_show_text(cr, vals[i]);
         cairo_restore(cr);
     }
@@ -1883,19 +1896,21 @@ static void draw_power_gauge_cb(Widget w, XtPointer client_data, XtPointer call_
 
     const CkBatteryState *b = &g_app.model.battery;
     const CkSystemLoadState *ld = &g_app.model.load;
+    double sc = ck_dpi_get_widget_scale(w);
+    double plug_sz = floor(40.0 * sc);
 
     if (b->present) {
         int pct = (b->capacity_pct >= 0) ? b->capacity_pct : 0;
-        double bat_h = fmax(28.0, fmin(38.0, (double)wh - 24.0));
+        double bat_h = fmax(28.0 * sc, fmin(38.0 * sc, (double)wh - 24.0 * sc));
         double bat_w = floor(bat_h * 2.35);
-        double bx = 16.0;
+        double bx = floor(16.0 * sc);
         double by = floor(((double)wh - bat_h) * 0.5);
         draw_aa_battery_cell(cr, bx, by, bat_w, bat_h, pct, b->ac_online);
 
-        double info_x = bx + bat_w + floor(bat_h * 0.24) + 16.0;
+        double info_x = bx + bat_w + floor(bat_h * 0.24) + floor(16.0 * sc);
         if (b->ac_online) {
-            draw_ac_plug_sprite(cr, info_x, floor(((double)wh - 40.0) * 0.5), 40.0, true);
-            info_x += 52.0;
+            draw_ac_plug_sprite(cr, info_x, floor(((double)wh - plug_sz) * 0.5), plug_sz, true);
+            info_x += floor(52.0 * sc);
         }
 
         char line1[128], line2[160];
@@ -1906,17 +1921,17 @@ static void draw_power_gauge_cb(Widget w, XtPointer client_data, XtPointer call_
                  ld->load_1m, ld->load_5m, ld->load_15m);
 
         cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
-        cairo_set_font_size(cr, 14.0);
+        cairo_set_font_size(cr, 14.0 * sc);
         cairo_set_source_rgb(cr, 0.34, 0.90, 0.62);
         cairo_move_to(cr, info_x, (double)wh * 0.43);
         cairo_show_text(cr, line1);
 
-        cairo_set_font_size(cr, 11.5);
+        cairo_set_font_size(cr, 11.5 * sc);
         cairo_set_source_rgb(cr, 0.78, 0.84, 0.88);
         cairo_move_to(cr, info_x, (double)wh * 0.74);
         cairo_show_text(cr, line2);
     } else {
-        draw_ac_plug_sprite(cr, 16.0, floor(((double)wh - 40.0) * 0.5), 40.0, true);
+        draw_ac_plug_sprite(cr, floor(16.0 * sc), floor(((double)wh - plug_sz) * 0.5), plug_sz, true);
 
         char line1[128], line2[160];
         snprintf(line1, sizeof(line1), "AC MAINS ONLINE  —  Desktop Workstation");
@@ -1924,14 +1939,14 @@ static void draw_power_gauge_cb(Widget w, XtPointer client_data, XtPointer call_
                  ld->cpu_usage_pct, ld->cpu_cores, ld->load_1m, ld->load_5m, ld->load_15m);
 
         cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
-        cairo_set_font_size(cr, 13.5);
+        cairo_set_font_size(cr, 13.5 * sc);
         cairo_set_source_rgb(cr, 0.34, 0.90, 0.62);
-        cairo_move_to(cr, 68.0, (double)wh * 0.43);
+        cairo_move_to(cr, floor(68.0 * sc), (double)wh * 0.43);
         cairo_show_text(cr, line1);
 
-        cairo_set_font_size(cr, 11.5);
+        cairo_set_font_size(cr, 11.5 * sc);
         cairo_set_source_rgb(cr, 0.78, 0.84, 0.88);
-        cairo_move_to(cr, 68.0, (double)wh * 0.75);
+        cairo_move_to(cr, floor(68.0 * sc), (double)wh * 0.75);
         cairo_show_text(cr, line2);
     }
 
@@ -1941,7 +1956,7 @@ static void draw_power_gauge_cb(Widget w, XtPointer client_data, XtPointer call_
 
 static Pixmap create_pixmap_from_argb(const uint32_t *argb, int w, int h) {
     if (!g_app.dpy || !argb || w <= 0 || h <= 0) return None;
-    int dst_sz = 24;
+    int dst_sz = ck_dpi_scale_px(24, ck_dpi_get_widget_scale(g_app.toplevel));
     Pixmap pm = XCreatePixmap(g_app.dpy, XtWindow(g_app.toplevel),
                               (unsigned int)dst_sz, (unsigned int)dst_sz, (unsigned int)g_app.depth);
     cairo_surface_t *dst = cairo_xlib_surface_create(g_app.dpy, pm, g_app.visual, dst_sz, dst_sz);
@@ -3709,12 +3724,21 @@ static void build_console_ui(void) {
     XtVaSetValues(mbar, XmNmenuHelpWidget, help_cas, NULL);
     add_menu_item(help_pd, "About System Status...", about_cb, NULL);
 
+    double sc = ck_dpi_get_widget_scale(g_app.toplevel);
+    Dimension init_w = ck_dpi_scale_dim(780, sc);
+    Dimension init_h = ck_dpi_scale_dim(540, sc);
+    int max_w = DisplayWidth(g_app.dpy, g_app.screen_num) - 64;
+    int max_h = DisplayHeight(g_app.dpy, g_app.screen_num) - 96;
+    if (max_w > 400 && (int)init_w > max_w) init_w = (Dimension)max_w;
+    if (max_h > 300 && (int)init_h > max_h) init_h = (Dimension)max_h;
+
     Widget work = XtVaCreateManagedWidget(
         "workForm", xmFormWidgetClass, g_app.main_win,
-        XmNwidth, 750,
-        XmNheight, 530,
+        XmNwidth, init_w,
+        XmNheight, init_h,
         NULL
     );
+    g_app.work_form = work;
     XtVaSetValues(g_app.main_win, XmNmenuBar, mbar, XmNworkWindow, work, NULL);
 
     Widget hdr_frame = XtVaCreateManagedWidget(
@@ -3722,14 +3746,14 @@ static void build_console_ui(void) {
         XmNtopAttachment, XmATTACH_FORM,
         XmNleftAttachment, XmATTACH_FORM,
         XmNrightAttachment, XmATTACH_FORM,
-        XmNtopOffset, 8,
-        XmNleftOffset, 10,
-        XmNrightOffset, 10,
+        XmNtopOffset, ck_dpi_scale_px(8, sc),
+        XmNleftOffset, ck_dpi_scale_px(10, sc),
+        XmNrightOffset, ck_dpi_scale_px(10, sc),
         XmNshadowType, XmSHADOW_OUT,
         NULL
     );
     g_app.header_canvas = XtVaCreateManagedWidget("headerCanvas", xmDrawingAreaWidgetClass, hdr_frame,
-                                                  XmNheight, 58, NULL);
+                                                  XmNheight, ck_dpi_scale_dim(58, sc), NULL);
     XtAddCallback(g_app.header_canvas, XmNexposeCallback, draw_header_strip_cb, NULL);
     XtAddCallback(g_app.header_canvas, XmNresizeCallback, draw_header_strip_cb, NULL);
     XtAddEventHandler(g_app.header_canvas, ButtonPressMask, False, header_strip_click_eh, NULL);
@@ -3738,14 +3762,15 @@ static void build_console_ui(void) {
         "tabBar", xmRowColumnWidgetClass, work,
         XmNorientation, XmHORIZONTAL,
         XmNpacking, XmPACK_TIGHT,
-        XmNspacing, 4,
+        XmNspacing, ck_dpi_scale_dim(4, sc),
         XmNtopAttachment, XmATTACH_WIDGET,
         XmNtopWidget, hdr_frame,
-        XmNtopOffset, 8,
+        XmNtopOffset, ck_dpi_scale_px(8, sc),
         XmNleftAttachment, XmATTACH_FORM,
-        XmNleftOffset, 10,
+        XmNleftOffset, ck_dpi_scale_px(10, sc),
         NULL
     );
+    g_app.tab_rc = tab_rc;
     const char *tab_names[CK_TAB_COUNT] = {
         "Overview", "Notifications & Tray", "Power & Battery", "Network & Wi-Fi", "Bluetooth"
     };
@@ -3949,7 +3974,7 @@ static void build_console_ui(void) {
         XmNtopAttachment, XmATTACH_FORM,
         XmNleftAttachment, XmATTACH_FORM,
         XmNrightAttachment, XmATTACH_FORM,
-        XmNheight, 60, NULL
+        XmNheight, ck_dpi_scale_dim(60, sc), NULL
     );
     XtAddCallback(g_app.pwr_canvas, XmNexposeCallback, draw_power_gauge_cb, NULL);
     XtAddCallback(g_app.pwr_canvas, XmNresizeCallback, draw_power_gauge_cb, NULL);
@@ -4199,6 +4224,70 @@ static void build_console_ui(void) {
     switch_to_tab(g_app.current_tab);
 }
 
+static void apply_console_scale_metrics(double sc) {
+    if (g_app.gauge_mode || !g_app.toplevel) return;
+    if (!(sc == sc) || sc < 1.0 || sc > 4.0) sc = ck_dpi_get_widget_scale(g_app.toplevel);
+
+    if (g_app.header_canvas) {
+        XtVaSetValues(g_app.header_canvas, XmNheight, ck_dpi_scale_dim(58, sc), NULL);
+    }
+    if (g_app.pwr_canvas) {
+        XtVaSetValues(g_app.pwr_canvas, XmNheight, ck_dpi_scale_dim(60, sc), NULL);
+    }
+    if (g_app.work_form) {
+        int want_w = ck_dpi_scale_px(780, sc);
+        int want_h = ck_dpi_scale_px(540, sc);
+        if (g_app.tab_rc) {
+            XtWidgetGeometry pref;
+            memset(&pref, 0, sizeof(pref));
+            (void)XtQueryGeometry(g_app.tab_rc, NULL, &pref);
+            int tab_w = (int)pref.width + ck_dpi_scale_px(24, sc);
+            if (tab_w > want_w) want_w = tab_w;
+        }
+        int max_w = DisplayWidth(g_app.dpy, g_app.screen_num) - 64;
+        int max_h = DisplayHeight(g_app.dpy, g_app.screen_num) - 96;
+        if (max_w > 400 && want_w > max_w) want_w = max_w;
+        if (max_h > 300 && want_h > max_h) want_h = max_h;
+
+        Dimension cur_w = 0, cur_h = 0;
+        XtVaGetValues(g_app.work_form, XmNwidth, &cur_w, XmNheight, &cur_h, NULL);
+        if ((int)cur_w < want_w || (int)cur_h < want_h) {
+            Dimension nw = (Dimension)((int)cur_w < want_w ? want_w : (int)cur_w);
+            Dimension nh = (Dimension)((int)cur_h < want_h ? want_h : (int)cur_h);
+            XtVaSetValues(g_app.work_form, XmNwidth, nw, XmNheight, nh, NULL);
+            if (XtIsRealized(g_app.toplevel)) {
+                Dimension sh_w = 0, sh_h = 0, mb_h = 0;
+                Widget mb = NULL;
+                XtVaGetValues(g_app.toplevel, XmNwidth, &sh_w, XmNheight, &sh_h, NULL);
+                if (g_app.main_win) {
+                    XtVaGetValues(g_app.main_win, XmNmenuBar, &mb, NULL);
+                    if (mb) XtVaGetValues(mb, XmNheight, &mb_h, NULL);
+                }
+                int want_sh_h = (int)nh + (int)mb_h + ck_dpi_scale_px(8, sc);
+                if (max_h > 300 && want_sh_h > max_h) want_sh_h = max_h;
+                if ((int)sh_w < (int)nw || (int)sh_h < want_sh_h) {
+                    XtVaSetValues(g_app.toplevel,
+                                  XmNwidth, (Dimension)((int)sh_w < (int)nw ? (int)nw : (int)sh_w),
+                                  XmNheight, (Dimension)((int)sh_h < want_sh_h ? want_sh_h : (int)sh_h),
+                                  NULL);
+                }
+            }
+        }
+    }
+    if (g_app.header_canvas && XtIsRealized(g_app.header_canvas)) {
+        draw_header_strip_cb(g_app.header_canvas, NULL, NULL);
+    }
+    if (g_app.pwr_canvas && XtIsRealized(g_app.pwr_canvas)) {
+        draw_power_gauge_cb(g_app.pwr_canvas, NULL, NULL);
+    }
+}
+
+static void status_scale_cb(Widget w, double old_scale, double new_scale, XtPointer closure) {
+    (void)w; (void)closure;
+    if (fabs(new_scale - old_scale) < 0.02) return;
+    apply_console_scale_metrics(new_scale);
+}
+
 static CkStatusTab parse_tab_arg(const char *s) {
     if (!s) return CK_TAB_OVERVIEW;
     if (strcasecmp(s, "notifications") == 0 || strcasecmp(s, "tray") == 0 || strcasecmp(s, "notify") == 0)
@@ -4319,6 +4408,10 @@ int main(int argc, char **argv) {
     }
 
     XtRealizeWidget(g_app.toplevel);
+    if (!g_app.gauge_mode) {
+        apply_console_scale_metrics(ck_dpi_get_widget_scale(g_app.toplevel));
+        (void)ck_dpi_register_scale_change(g_app.toplevel, status_scale_cb, NULL);
+    }
     refresh_theme_colors(g_app.toplevel);
     XtAddEventHandler(g_app.toplevel, PropertyChangeMask, False, status_prop_eh, NULL);
 
@@ -4355,6 +4448,30 @@ int main(int argc, char **argv) {
         refresh_all_ui();
         XSync(g_app.dpy, False);
 
+        if (g_app.work_form && g_app.tab_rc) {
+            Dimension wf_w = 0, tr_w = 0;
+            Position tr_x = 0;
+            XtVaGetValues(g_app.work_form, XmNwidth, &wf_w, NULL);
+            XtVaGetValues(g_app.tab_rc, XmNx, &tr_x, XmNwidth, &tr_w, NULL);
+            if ((int)tr_x + (int)tr_w > (int)wf_w) {
+                fprintf(stderr, "FAIL: tabBar clipped (%d+%u > workForm width %u)\n",
+                        (int)tr_x, (unsigned)tr_w, (unsigned)wf_w);
+                ck_status_dbus_shutdown(&g_app.model);
+                return 1;
+            }
+        }
+        if (g_app.header_canvas) {
+            double sc = ck_dpi_get_widget_scale(g_app.toplevel);
+            Dimension hc_h = 0;
+            XtVaGetValues(g_app.header_canvas, XmNheight, &hc_h, NULL);
+            Dimension want_hc = ck_dpi_scale_dim(58, sc);
+            if (hc_h < want_hc) {
+                fprintf(stderr, "FAIL: headerCanvas height %u < expected %u at scale %.2f\n",
+                        (unsigned)hc_h, (unsigned)want_hc, sc);
+                ck_status_dbus_shutdown(&g_app.model);
+                return 1;
+            }
+        }
         Widget p0 = g_app.tab_pages[CK_TAB_OVERVIEW];
         Dimension p0_w = 0, p0_h = 0;
         WidgetList children = NULL;

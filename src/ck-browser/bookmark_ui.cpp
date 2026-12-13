@@ -52,6 +52,8 @@ struct BookmarkManagerContext {
     Widget open_button = NULL;
     Widget edit_button = NULL;
     Widget delete_button = NULL;
+    Widget move_up_button = NULL;
+    Widget move_down_button = NULL;
     Widget rename_group_button = NULL;
     Widget delete_group_button = NULL;
     std::vector<BookmarkGroup *> group_entries;
@@ -120,6 +122,8 @@ void bookmark_manager_refresh_group_list(BookmarkManagerContext *ctx, BookmarkGr
 void on_bookmark_manager_open(Widget w, XtPointer client_data, XtPointer call_data);
 void on_bookmark_manager_edit(Widget w, XtPointer client_data, XtPointer call_data);
 void on_bookmark_manager_delete(Widget w, XtPointer client_data, XtPointer call_data);
+void on_bookmark_manager_move_up(Widget w, XtPointer client_data, XtPointer call_data);
+void on_bookmark_manager_move_down(Widget w, XtPointer client_data, XtPointer call_data);
 void on_bookmark_manager_new_group(Widget w, XtPointer client_data, XtPointer call_data);
 void bookmark_manager_new_group_confirm_cb(Widget button, XtPointer client_data, XtPointer call_data);
 void bookmark_manager_new_group_cancel_cb(Widget button, XtPointer client_data, XtPointer call_data);
@@ -725,6 +729,34 @@ void bookmark_manager_clear_entry_widgets(BookmarkManagerContext *ctx)
     if (ctx->delete_button) {
         XtSetSensitive(ctx->delete_button, False);
     }
+    if (ctx->move_up_button) {
+        XtSetSensitive(ctx->move_up_button, False);
+    }
+    if (ctx->move_down_button) {
+        XtSetSensitive(ctx->move_down_button, False);
+    }
+}
+
+void update_bookmark_manager_move_buttons(BookmarkManagerContext *ctx)
+{
+    if (!ctx) return;
+    Boolean can_up = False;
+    Boolean can_down = False;
+    if (ctx->selected_entry && !ctx->entry_items.empty()) {
+        for (size_t i = 0; i < ctx->entry_items.size(); ++i) {
+            if (ctx->entry_items[i] == ctx->selected_entry) {
+                can_up = (i > 0) ? True : False;
+                can_down = (i + 1 < ctx->entry_items.size()) ? True : False;
+                break;
+            }
+        }
+    }
+    if (ctx->move_up_button) {
+        XtSetSensitive(ctx->move_up_button, can_up);
+    }
+    if (ctx->move_down_button) {
+        XtSetSensitive(ctx->move_down_button, can_down);
+    }
 }
 
 void bookmark_manager_entry_activate_cb(Widget w, XtPointer client_data, XtPointer call_data)
@@ -747,15 +779,17 @@ void bookmark_manager_entry_activate_cb(Widget w, XtPointer client_data, XtPoint
     if (ctx->delete_button) {
         XtSetSensitive(ctx->delete_button, enabled);
     }
+    update_bookmark_manager_move_buttons(ctx);
 }
 
-void bookmark_manager_update_entry_list(BookmarkManagerContext *ctx)
+void bookmark_manager_update_entry_list(BookmarkManagerContext *ctx, BookmarkEntry *preferred_entry = NULL)
 {
     if (!ctx || !ctx->bookmark_list) return;
     bookmark_manager_clear_entry_widgets(ctx);
     if (!ctx->selected_group) return;
     Pixel bg = 0;
     XtVaGetValues(ctx->bookmark_list, XmNbackground, &bg, NULL);
+    Widget preferred_widget = NULL;
     for (const auto &entry : ctx->selected_group->entries) {
         if (!entry) continue;
         std::string label;
@@ -782,12 +816,14 @@ void bookmark_manager_update_entry_list(BookmarkManagerContext *ctx)
         XtAddCallback(item, XmNactivateCallback, bookmark_manager_entry_activate_cb, ctx);
         ctx->bookmark_entry_widgets.push_back(item);
         ctx->entry_items.push_back(entry.get());
-    }
-    if (!ctx->bookmark_entry_widgets.empty()) {
-        Widget first = ctx->bookmark_entry_widgets[0];
-        if (first) {
-            bookmark_manager_entry_activate_cb(first, ctx, NULL);
+        if (preferred_entry && entry.get() == preferred_entry) {
+            preferred_widget = item;
         }
+    }
+    Widget target = preferred_widget ? preferred_widget
+                                     : (!ctx->bookmark_entry_widgets.empty() ? ctx->bookmark_entry_widgets[0] : NULL);
+    if (target) {
+        bookmark_manager_entry_activate_cb(target, ctx, NULL);
     }
 }
 
@@ -1034,6 +1070,32 @@ void on_bookmark_manager_delete(Widget w, XtPointer client_data, XtPointer call_
     ctx->selected_entry = NULL;
     ctx->selected_entry_widget = NULL;
     bookmark_manager_update_entry_list(ctx);
+    ck_browser_bookmark_ui_rebuild();
+    save_bookmarks_and_refresh_mtime();
+}
+
+void on_bookmark_manager_move_up(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)call_data;
+    BookmarkManagerContext *ctx = (BookmarkManagerContext *)client_data;
+    if (!ctx || !ctx->selected_group || !ctx->selected_entry) return;
+    BookmarkEntry *kept = ctx->selected_entry;
+    if (!move_bookmark_entry_up(ctx->selected_group, kept)) return;
+    bookmark_manager_update_entry_list(ctx, kept);
+    ck_browser_bookmark_ui_rebuild();
+    save_bookmarks_and_refresh_mtime();
+}
+
+void on_bookmark_manager_move_down(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)call_data;
+    BookmarkManagerContext *ctx = (BookmarkManagerContext *)client_data;
+    if (!ctx || !ctx->selected_group || !ctx->selected_entry) return;
+    BookmarkEntry *kept = ctx->selected_entry;
+    if (!move_bookmark_entry_down(ctx->selected_group, kept)) return;
+    bookmark_manager_update_entry_list(ctx, kept);
     ck_browser_bookmark_ui_rebuild();
     save_bookmarks_and_refresh_mtime();
 }
@@ -1748,6 +1810,24 @@ void ck_browser_show_bookmark_manager_dialog()
     XtAddCallback(delete_button, XmNactivateCallback, on_bookmark_manager_delete, ctx);
     ctx->delete_button = delete_button;
     XtManageChild(delete_button);
+
+    XmString move_up_label = UiBuilder::make_string("Move Up");
+    Widget move_up_button = XmCreatePushButtonGadget(button_row, xm_name("bookmarkManagerMoveUp"), NULL, 0);
+    XtVaSetValues(move_up_button, XmNlabelString, move_up_label, NULL);
+    XmStringFree(move_up_label);
+    XtSetSensitive(move_up_button, False);
+    XtAddCallback(move_up_button, XmNactivateCallback, on_bookmark_manager_move_up, ctx);
+    ctx->move_up_button = move_up_button;
+    XtManageChild(move_up_button);
+
+    XmString move_down_label = UiBuilder::make_string("Move Down");
+    Widget move_down_button = XmCreatePushButtonGadget(button_row, xm_name("bookmarkManagerMoveDown"), NULL, 0);
+    XtVaSetValues(move_down_button, XmNlabelString, move_down_label, NULL);
+    XmStringFree(move_down_label);
+    XtSetSensitive(move_down_button, False);
+    XtAddCallback(move_down_button, XmNactivateCallback, on_bookmark_manager_move_down, ctx);
+    ctx->move_down_button = move_down_button;
+    XtManageChild(move_down_button);
 
     XmString cancel_label = UiBuilder::make_string("Cancel");
     Widget cancel_button = XmCreatePushButtonGadget(button_row, xm_name("bookmarkManagerCancel"), NULL, 0);

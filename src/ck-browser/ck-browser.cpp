@@ -3939,6 +3939,10 @@ bool handle_browser_keyboard_shortcut(int vk, uint32_t modifiers)
             return true;
         }
         if (shift) {
+            if (vk == 'A') {
+                on_quick_tab_switcher(NULL, NULL, NULL);
+                return true;
+            }
             if (vk == 'N') {
                 on_new_private_window(NULL, NULL, NULL);
                 return true;
@@ -4018,6 +4022,22 @@ void on_security_status_activate(Widget w, XtPointer client_data, XtPointer call
     if (tab) {
         ck_browser_show_ssl_certificate_dialog(g_toplevel, tab);
     }
+}
+
+void on_open_cookie_inspector_menu(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    ck_browser_show_cookie_inspector_dialog(g_toplevel);
+}
+
+void on_quick_tab_switcher(Widget w, XtPointer client_data, XtPointer call_data)
+{
+    (void)w;
+    (void)client_data;
+    (void)call_data;
+    ck_browser_show_tab_switcher_dialog(g_toplevel);
 }
 
 void on_open_preferences_menu(Widget w, XtPointer client_data, XtPointer call_data)

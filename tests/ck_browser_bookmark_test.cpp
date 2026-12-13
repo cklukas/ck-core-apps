@@ -246,12 +246,60 @@ static void test_file_save_load_roundtrip()
     replace_bookmark_root(nullptr);
 }
 
+static void test_reorder_bookmarks_and_roundtrip()
+{
+    auto root = std::make_unique<BookmarkGroup>();
+    root->name = "Bookmarks";
+
+    auto add_entry = [&](const char *name, const char *url) -> BookmarkEntry * {
+        auto e = std::make_unique<BookmarkEntry>();
+        e->name = name;
+        e->url = url;
+        BookmarkEntry *ptr = e.get();
+        root->entries.push_back(std::move(e));
+        return ptr;
+    };
+
+    BookmarkEntry *a = add_entry("Alpha", "https://alpha.example/");
+    BookmarkEntry *b = add_entry("Beta", "https://beta.example/");
+    BookmarkEntry *c = add_entry("Gamma", "https://gamma.example/");
+
+    /* Boundary checks */
+    assert(!move_bookmark_entry_up(root.get(), a));
+    assert(!move_bookmark_entry_down(root.get(), c));
+    assert(!move_bookmark_entry_up(nullptr, b));
+    assert(!move_bookmark_entry_down(root.get(), nullptr));
+
+    /* Move Beta up -> [Beta, Alpha, Gamma] */
+    assert(move_bookmark_entry_up(root.get(), b));
+    assert(root->entries[0].get() == b);
+    assert(root->entries[1].get() == a);
+    assert(root->entries[2].get() == c);
+
+    /* Move Alpha down -> [Beta, Gamma, Alpha] */
+    assert(move_bookmark_entry_down(root.get(), a));
+    assert(root->entries[0].get() == b);
+    assert(root->entries[1].get() == c);
+    assert(root->entries[2].get() == a);
+
+    /* Order persists through Netscape HTML serialize + parse roundtrip */
+    std::string html = serialize_netscape_bookmarks(root.get());
+    auto parsed = std::make_unique<BookmarkGroup>();
+    parsed->name = "Bookmarks";
+    parse_netscape_bookmarks(html, parsed.get());
+    assert(parsed->entries.size() == 3);
+    assert(parsed->entries[0]->name == "Beta");
+    assert(parsed->entries[1]->name == "Gamma");
+    assert(parsed->entries[2]->name == "Alpha");
+}
+
 int main()
 {
     test_html_escape_roundtrip();
     test_netscape_roundtrip_and_nesting();
     test_lowercase_and_malformed_html();
     test_tree_mutations_and_queries();
+    test_reorder_bookmarks_and_roundtrip();
     test_file_save_load_roundtrip();
     printf("ck_browser_bookmark_test: all checks passed\n");
     return 0;

@@ -15,6 +15,8 @@
 void ck_browser_dialogs_init(Widget toplevel);
 void ck_browser_dialogs_register_downloads_button(Widget button);
 void ck_browser_show_downloads_dialog();
+void ck_browser_show_cookie_inspector_dialog(Widget parent_override = NULL);
+void ck_browser_show_tab_switcher_dialog(Widget parent_override = NULL);
 void ck_browser_clear_saved_permissions();
 
 bool ck_browser_handle_before_download(CefRefPtr<CefDownloadItem> item,

@@ -146,6 +146,12 @@ static void on_prefs_clear_cookies(Widget w, XtPointer cd, XtPointer call)
     }
 }
 
+static void on_prefs_manage_cookies(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)cd; (void)call;
+    ck_browser_show_cookie_inspector_dialog();
+}
+
 static void on_prefs_clear_zoom(Widget w, XtPointer cd, XtPointer call)
 {
     (void)w; (void)cd; (void)call;
@@ -604,6 +610,7 @@ void ck_browser_show_preferences_dialog(Widget toplevel, const PreferencesCallba
     };
     add_priv_btn("privClearHistory", "Clear Browsing History", on_prefs_clear_history);
     add_priv_btn("privClearPerms", "Clear Saved Site Permissions", on_prefs_clear_perms);
+    add_priv_btn("privManageCookies", "Manage Cookies & Site Data...", on_prefs_manage_cookies);
     add_priv_btn("privClearCookies", "Clear All Cookies", on_prefs_clear_cookies);
     add_priv_btn("privClearZoom", "Clear Per-Site Zoom Levels", on_prefs_clear_zoom);
 

@@ -40,14 +40,18 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
   - `CefKeyboardHandler` intercepts browser shortcuts even when focus is inside the embedded Chromium viewport.
 - **Downloads Manager & native Motif web dialogs:**
   - Auto-saves downloads to `~/Downloads` (with `file (1).ext` collision numbering) or prompts via `XmFileSelectionDialog` when configured in Preferences.
-  - **Downloads Manager (`Ctrl+J`)**: Lists active and completed downloads (with a `"No downloads yet."` empty state) with **Pause / Resume**, **Cancel**, **Open File**, **Show in Folder** (`dtfile` with `xdg-open` fallback), and **Clear Completed**.
+  - **Downloads Manager (`Ctrl+J`)**: Lists active and completed downloads (with a `"No downloads yet."` empty state) with an inline visual progress bar and percentage (`[#####-----]  50%`) alongside byte counts, plus **Pause / Resume**, **Cancel**, **Open File**, **Show in Folder** (`dtfile` with `xdg-open` fallback), and **Clear Completed**.
   - Native Motif dialogs for JavaScript `alert` / `confirm` / `prompt` / `beforeunload`, `<input type="file">` file choosers, HTTP Basic/Digest authentication (masked password), and site permission requests with a **"Remember for this site"** option. All secondary dialogs wire `Enter` (default action), `Esc` (cancel/close), and `WM_DELETE_WINDOW` consistently.
   - **Unicode & international URL display:** Shares an Xft Unicode `XmRenderTable` across tabs, the address bar, status bar, Bookmarks Bar, Bookmark Manager, History Manager, Downloads Manager, and autocomplete lists, and decodes valid non-ASCII UTF-8 percent-encoded URL paths and queries for readable display while preserving raw URLs for navigation and copy.
 - **Browsing History (`Ctrl+H`) & Preferences (`Edit → Preferences...`):**
   - Searchable History Manager backed by `ck-browser-history.tsv` with Open, Open in New Tab, Delete, and Clear History.
-  - Tabbed Preferences dialog (**General**, **Search**, **Downloads**, **Privacy**) persisted in `ck-browser.conf`, including clearing history, saved site permissions, and cookies.
+  - Tabbed Preferences dialog (**General**, **Search**, **Downloads**, **Privacy**, **Network**) persisted in `ck-browser.conf`, including clearing history, saved site permissions, and opening the **Cookies & Site Data Inspector** (`Edit → Cookies & Site Data...` or `Preferences → Privacy → Manage Cookies & Site Data...`) to filter, inspect, and delete cookies per site or globally.
+- **Quick Tab Switcher (`Ctrl+Shift+A`):**
+  - Keyboard-driven filterable Motif dialog (`Navigate → Switch Tab...`) listing all open tabs (title + URL) with `Up`/`Down`/`Enter`/`Esc` navigation for fast switching in multi-tab sessions.
 - **Bookmarks & live cross-window sync:**
-  - Stores bookmarks in standard Netscape HTML format (`bookmarks.html`) with nested folders, inline base64 PNG favicons, and `SHOW_IN_MENU` flags, polling every second to stay synchronized across windows.
+  - Stores bookmarks in standard Netscape HTML format (`bookmarks.html`) with nested folders, inline base64 PNG favicons, **Move Up / Move Down** entry reordering in the Bookmark Manager, and `SHOW_IN_MENU` flags, polling every second to stay synchronized across windows.
+- **Sandbox auto-detection:**
+  - Enables Chromium's sandbox automatically when unprivileged Linux user namespaces or a root-owned `04755` setuid `chrome-sandbox` binary are available, and falls back cleanly to `no_sandbox = 1` when restricted (e.g. AppArmor userns restriction, containers, root user, `--no-sandbox`, or `CK_BROWSER_NO_SANDBOX=1`).
 - **Context menu, Printing & Developer Tools:**
   - Supports **Print... (`Ctrl+P`)**, **Print to PDF...**, **View Page Source (`Ctrl+U`)**, **Full Screen (`F11`)**, and **Developer Tools (`F12` / `Ctrl+Shift+I` / right-click Inspect)**.
 - **Native Wayland & XWayland integration:**
@@ -74,6 +78,7 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
 | `Alt+Left` / `Alt+Right` | **Navigate → Go Back / Go Forward** |
 | `Ctrl+R` / `F5` | **Navigate → Reload Page** |
 | `Ctrl+L` | **Navigate → Open URL** (focus and select address bar) |
+| `Ctrl+Shift+A` | **Navigate → Switch Tab...** (Quick Tab Switcher) |
 | `Ctrl+H` | **Navigate → History...** |
 | `Ctrl+D` | **Bookmarks → Add Page...** |
 | `Ctrl+1` .. `Ctrl+9` | Open the first nine pinned **Bookmarks** menu favorites |
@@ -112,6 +117,7 @@ ck-browser [-session <id>] [--ck-new-window] [--ck-private] [--ck-open-url=<url>
 | `--ck-private` | Launches a Private window with ephemeral cookies and no history recording. |
 | `--ck-open-url=<url>` | Opens the specified URL on startup (used automatically when moving a tab or link to a new window). |
 | `--ck-cache-suffix=<suffix>` | Appends `-<suffix>` to CEF's cache path so concurrent multi-window browser processes do not contend on Chromium's cache lock. |
+| `--no-sandbox` | Explicitly disables Chromium's sandbox (also configurable via `CK_BROWSER_NO_SANDBOX=1`). |
 
 ## Configuration and runtime files
 

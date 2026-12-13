@@ -37,6 +37,8 @@ void collect_bookmark_menu_entries(BookmarkGroup *group, std::vector<BookmarkEnt
 BookmarkEntry *find_bookmark_by_url(BookmarkGroup *group, const std::string &url, BookmarkGroup **out_group);
 BookmarkGroup *find_bookmark_parent_group(BookmarkGroup *group, BookmarkEntry *entry);
 std::unique_ptr<BookmarkEntry> detach_bookmark_entry_from_group(BookmarkGroup *group, BookmarkEntry *entry);
+bool move_bookmark_entry_up(BookmarkGroup *group, BookmarkEntry *entry);
+bool move_bookmark_entry_down(BookmarkGroup *group, BookmarkEntry *entry);
 BookmarkGroup *find_parent_group(BookmarkGroup *root, BookmarkGroup *target);
 bool is_group_descendant_or_same(BookmarkGroup *candidate, BookmarkGroup *ancestor);
 void move_all_bookmarks_from_subtree(BookmarkGroup *source, BookmarkGroup *target);

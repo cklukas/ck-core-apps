@@ -226,6 +226,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     XtVaCreateManagedWidget("editSepFind", xmSeparatorGadgetClass, edit_menu, NULL);
     Widget edit_find = create_menu_item(edit_menu, "editFind", "Find in Page...");
     XtVaCreateManagedWidget("editSepPrefs", xmSeparatorGadgetClass, edit_menu, NULL);
+    Widget edit_cookies = create_menu_item(edit_menu, "editCookies", "Cookies & Site Data...");
     Widget edit_prefs = create_menu_item(edit_menu, "editPreferences", "Preferences...");
 
     /* Navigate menu */
@@ -234,6 +235,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     Widget nav_forward = create_menu_item(nav_menu, "navForward", "Go Forward");
     Widget nav_reload = create_menu_item(nav_menu, "navReload", "Reload Page");
     Widget nav_open_url = create_menu_item(nav_menu, "navOpenUrl", "Open URL");
+    Widget nav_switch_tab = create_menu_item(nav_menu, "navSwitchTab", "Switch Tab...");
     XtVaCreateManagedWidget("navSepHistory", xmSeparatorGadgetClass, nav_menu, NULL);
     Widget nav_history = create_menu_item(nav_menu, "navHistory", "History...");
     Widget nav_restore = create_menu_item(nav_menu, "navRestoreSession", "Restore Session");
@@ -299,6 +301,7 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     set_menu_accelerator(nav_forward, "Alt<Key>osfRight", "Alt+Right");
     set_menu_accelerator(nav_reload, "Ctrl<Key>R", "Ctrl+R");
     set_menu_accelerator(nav_open_url, "Ctrl<Key>L", "Ctrl+L");
+    set_menu_accelerator(nav_switch_tab, "Ctrl Shift<Key>A", "Ctrl+Shift+A");
     set_menu_accelerator(nav_history, "Ctrl<Key>H", "Ctrl+H");
 
     set_menu_accelerator(bookmark_add, "Ctrl<Key>D", "Ctrl+D");
@@ -353,12 +356,14 @@ Widget createMenuBar(Widget parent, MenuHandles *handles_out)
     XtAddCallback(edit_select_all, XmNactivateCallback, on_edit_select_all, NULL);
     XtAddCallback(edit_copy_link, XmNactivateCallback, on_copy_page_link, NULL);
     XtAddCallback(edit_find, XmNactivateCallback, on_find_in_page_menu, NULL);
+    XtAddCallback(edit_cookies, XmNactivateCallback, on_open_cookie_inspector_menu, NULL);
     XtAddCallback(edit_prefs, XmNactivateCallback, on_open_preferences_menu, NULL);
 
     XtAddCallback(nav_back, XmNactivateCallback, on_go_back_menu, NULL);
     XtAddCallback(nav_forward, XmNactivateCallback, on_go_forward_menu, NULL);
     XtAddCallback(nav_reload, XmNactivateCallback, on_reload_menu, NULL);
     XtAddCallback(nav_open_url, XmNactivateCallback, on_enter_url, NULL);
+    XtAddCallback(nav_switch_tab, XmNactivateCallback, on_quick_tab_switcher, NULL);
     XtAddCallback(nav_history, XmNactivateCallback, on_open_history_menu, NULL);
     XtAddCallback(nav_restore, XmNactivateCallback, on_restore_session, NULL);
 

@@ -165,6 +165,34 @@ std::unique_ptr<BookmarkEntry> detach_bookmark_entry_from_group(BookmarkGroup *g
     return nullptr;
 }
 
+bool move_bookmark_entry_up(BookmarkGroup *group, BookmarkEntry *entry)
+{
+    if (!group || !entry) return false;
+    auto &entries = group->entries;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].get() == entry) {
+            if (i == 0) return false;
+            std::swap(entries[i], entries[i - 1]);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool move_bookmark_entry_down(BookmarkGroup *group, BookmarkEntry *entry)
+{
+    if (!group || !entry) return false;
+    auto &entries = group->entries;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].get() == entry) {
+            if (i + 1 >= entries.size()) return false;
+            std::swap(entries[i], entries[i + 1]);
+            return true;
+        }
+    }
+    return false;
+}
+
 BookmarkGroup *find_parent_group(BookmarkGroup *root, BookmarkGroup *target)
 {
     if (!root || !target) return NULL;

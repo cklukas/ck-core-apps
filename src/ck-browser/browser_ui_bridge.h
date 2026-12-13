@@ -49,6 +49,8 @@ void on_find_prev(Widget, XtPointer, XtPointer);
 void on_find_match_case(Widget, XtPointer, XtPointer);
 void on_find_close(Widget, XtPointer, XtPointer);
 void on_open_preferences_menu(Widget, XtPointer, XtPointer);
+void on_open_cookie_inspector_menu(Widget, XtPointer, XtPointer);
+void on_quick_tab_switcher(Widget, XtPointer, XtPointer);
 void on_open_history_menu(Widget, XtPointer, XtPointer);
 void on_toggle_bookmarks_bar(Widget, XtPointer, XtPointer);
 void on_toggle_status_bar(Widget, XtPointer, XtPointer);

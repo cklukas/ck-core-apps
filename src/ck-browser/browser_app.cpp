@@ -6,6 +6,7 @@
 #include "history_ui.h"
 #include "ipc_server.h"
 #include "browser_ui_bridge.h"
+#include "sandbox_utils.h"
 #include "tab_manager.h"
 #include "wayland_input.h"
 #include "wayland_surface.h"
@@ -2271,6 +2272,7 @@ int BrowserApp::run_cef_preflight(int argc, char *argv[], CefRefPtr<CefApp> cef_
     }
 
     state->has_startup_url = parse_startup_url_arg(argc, argv, &state->startup_url);
+    state->no_sandbox_requested = ck_browser_has_no_sandbox_arg(argc, argv);
     parse_cache_suffix_arg(argc, argv, &state->cache_suffix);
     for (int i = 1; i < argc; ++i) {
         if (!argv[i]) continue;
@@ -2301,7 +2303,27 @@ bool BrowserApp::initialize_cef(const BrowserPreflightState &preflight,
                                 const char *subprocess_path)
 {
     CefSettings settings;
-    settings.no_sandbox = 1;
+    std::string exe_dir;
+    if (subprocess_path && subprocess_path[0] != '\0') {
+        std::string sp(subprocess_path);
+        size_t slash = sp.rfind('/');
+        if (slash != std::string::npos && slash > 0) {
+            exe_dir = sp.substr(0, slash);
+        }
+    }
+    const char *sandbox_argv[2] = {"ck-browser", "--no-sandbox"};
+    SandboxDecision sandbox_decision = ck_browser_detect_sandbox_policy(
+        preflight.no_sandbox_requested ? 2 : 1,
+        sandbox_argv,
+        exe_dir.empty() ? nullptr : exe_dir.c_str());
+    settings.no_sandbox = sandbox_decision.use_sandbox ? 0 : 1;
+    if (sandbox_decision.use_sandbox && !sandbox_decision.suid_sandbox_path.empty()) {
+        setenv("CHROME_DEVEL_SANDBOX", sandbox_decision.suid_sandbox_path.c_str(), 0);
+    }
+    fprintf(stderr, "[ck-browser] sandbox policy: %s (no_sandbox=%d, %s)\n",
+            sandbox_decision.mode.c_str(),
+            settings.no_sandbox,
+            sandbox_decision.reason.c_str());
     settings.external_message_pump = 1;
     settings.command_line_args_disabled = 1;
     settings.windowless_rendering_enabled = motif_wayland_active_ ? 1 : 0;

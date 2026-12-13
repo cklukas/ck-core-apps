@@ -25,6 +25,7 @@ struct BrowserPreflightState {
     std::string homepage_url;
     BrowserPaths cef_paths;
     bool force_disable_gpu = false;
+    bool no_sandbox_requested = false;
     bool private_mode = false;
     bool force_new_window = false;
     SessionData *session_data = nullptr;

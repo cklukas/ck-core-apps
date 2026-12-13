@@ -1,5 +1,6 @@
 #include "browser_dialogs.h"
 
+#include <X11/keysym.h>
 #include <Xm/DialogS.h>
 #include <Xm/FileSB.h>
 #include <Xm/Form.h>
@@ -13,11 +14,15 @@
 #include <Xm/TextF.h>
 #include <Xm/ToggleB.h>
 
+#include <include/cef_cookie.h>
+#include <include/cef_task.h>
+
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <set>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -26,8 +31,10 @@ extern "C" {
 #include "../shared/config_utils.h"
 }
 #include "browser_ui_bridge.h"
+#include "cookie_utils.h"
 #include "download_utils.h"
 #include "permission_store.h"
+#include "tab_manager.h"
 
 namespace {
 
@@ -93,8 +100,9 @@ static void refresh_downloads_ui()
     for (const auto &d : g_downloads) {
         if (d.in_progress && !d.complete && !d.canceled) {
             active++;
-            if (d.percent >= 0 && d.percent <= 100) {
-                pct_sum += d.percent;
+            int pct = ck_browser_compute_download_percent(d.received_bytes, d.total_bytes, d.percent);
+            if (pct >= 0 && pct <= 100) {
+                pct_sum += pct;
                 pct_count++;
             }
         }
@@ -123,23 +131,14 @@ static void refresh_downloads_ui()
             XmStringFree(placeholder);
         } else {
             for (const auto &d : g_downloads) {
-                std::string state;
-                if (d.complete) {
-                    state = "Completed";
-                } else if (d.canceled) {
-                    state = "Canceled";
-                } else if (d.paused) {
-                    state = "Paused";
-                } else if (d.percent >= 0) {
-                    state = std::to_string(d.percent) + "%";
-                } else {
-                    state = "Downloading";
-                }
-                std::string size_str = ck_browser_format_bytes(d.received_bytes);
-                if (d.total_bytes > 0) {
-                    size_str += " / " + ck_browser_format_bytes(d.total_bytes);
-                }
-                std::string row = d.filename + "  [" + state + " - " + size_str + "]";
+                std::string row = ck_browser_format_download_row(
+                    d.filename,
+                    d.received_bytes,
+                    d.total_bytes,
+                    d.percent,
+                    d.complete,
+                    d.canceled,
+                    d.paused);
                 XmString xm = make_xm(row);
                 XmListAddItemUnselected(g_downloads_list, xm, 0);
                 XmStringFree(xm);
@@ -1093,4 +1092,748 @@ bool ck_browser_handle_certificate_error(int cert_error,
     ck_browser_configure_dialog(dlg, safe_btn, safe_btn);
     XtManageChild(dlg);
     return true;
+}
+
+/* =========================================================================
+ * Per-Site Cookie & Storage Inspector
+ * ========================================================================= */
+namespace {
+
+struct CookieInspectorState {
+    Widget dialog = NULL;
+    Widget filter_field = NULL;
+    Widget summary_label = NULL;
+    Widget site_list = NULL;
+    Widget detail_list = NULL;
+    Widget delete_site_btn = NULL;
+    Widget clear_all_btn = NULL;
+    std::vector<CookieEntrySummary> all_cookies;
+    std::vector<CookieSiteGroup> filtered_groups;
+    std::string selected_site;
+    uint64_t generation = 0;
+};
+
+CookieInspectorState g_cookie_inspector;
+
+static void refresh_cookie_inspector_details()
+{
+    if (!g_cookie_inspector.detail_list || !XtIsWidget(g_cookie_inspector.detail_list)) return;
+    XmListDeleteAllItems(g_cookie_inspector.detail_list);
+
+    const CookieSiteGroup *selected = nullptr;
+    for (const auto &g : g_cookie_inspector.filtered_groups) {
+        if (g.site == g_cookie_inspector.selected_site) {
+            selected = &g;
+            break;
+        }
+    }
+    if (!selected) {
+        XmString hint = make_xm("Select a site above to inspect its cookies.");
+        XmListAddItemUnselected(g_cookie_inspector.detail_list, hint, 0);
+        XmStringFree(hint);
+        if (g_cookie_inspector.delete_site_btn) {
+            XtSetSensitive(g_cookie_inspector.delete_site_btn, False);
+        }
+        return;
+    }
+
+    for (const auto &c : selected->cookies) {
+        XmString xm = make_xm(ck_browser_format_cookie_detail(c));
+        XmListAddItemUnselected(g_cookie_inspector.detail_list, xm, 0);
+        XmStringFree(xm);
+    }
+    if (g_cookie_inspector.delete_site_btn) {
+        XtSetSensitive(g_cookie_inspector.delete_site_btn, True);
+    }
+}
+
+static void refresh_cookie_inspector_lists()
+{
+    if (!g_cookie_inspector.dialog || !g_cookie_inspector.site_list) return;
+    std::string query;
+    if (g_cookie_inspector.filter_field) {
+        char *raw = XmTextFieldGetString(g_cookie_inspector.filter_field);
+        if (raw) {
+            query = raw;
+            XtFree(raw);
+        }
+    }
+    g_cookie_inspector.filtered_groups =
+        ck_browser_group_cookies_by_site(g_cookie_inspector.all_cookies, query);
+
+    XmListDeleteAllItems(g_cookie_inspector.site_list);
+    if (g_cookie_inspector.summary_label) {
+        std::string summary = std::to_string(g_cookie_inspector.filtered_groups.size()) +
+                              " site(s), " + std::to_string(g_cookie_inspector.all_cookies.size()) +
+                              " total cookie(s)";
+        XmString xm = make_xm(summary);
+        XtVaSetValues(g_cookie_inspector.summary_label, XmNlabelString, xm, NULL);
+        XmStringFree(xm);
+    }
+
+    int select_pos = 0;
+    if (g_cookie_inspector.filtered_groups.empty()) {
+        XmString empty_xm = make_xm(query.empty() ? "No cookies stored." : "No matching sites.");
+        XmListAddItemUnselected(g_cookie_inspector.site_list, empty_xm, 0);
+        XmStringFree(empty_xm);
+        g_cookie_inspector.selected_site.clear();
+    } else {
+        for (size_t i = 0; i < g_cookie_inspector.filtered_groups.size(); ++i) {
+            const auto &g = g_cookie_inspector.filtered_groups[i];
+            std::string row = g.site + "  (" + std::to_string(g.cookies.size()) +
+                              (g.cookies.size() == 1 ? " cookie)" : " cookies)");
+            XmString xm = make_xm(row);
+            XmListAddItemUnselected(g_cookie_inspector.site_list, xm, 0);
+            XmStringFree(xm);
+            if (!g_cookie_inspector.selected_site.empty() && g.site == g_cookie_inspector.selected_site) {
+                select_pos = (int)i + 1;
+            }
+        }
+        if (select_pos == 0) {
+            select_pos = 1;
+            g_cookie_inspector.selected_site = g_cookie_inspector.filtered_groups[0].site;
+        }
+        XmListSelectPos(g_cookie_inspector.site_list, select_pos, False);
+    }
+    if (g_cookie_inspector.clear_all_btn) {
+        XtSetSensitive(g_cookie_inspector.clear_all_btn,
+                       g_cookie_inspector.all_cookies.empty() ? False : True);
+    }
+    refresh_cookie_inspector_details();
+}
+
+class CookieUiApplyTask : public CefTask {
+public:
+    CookieUiApplyTask(uint64_t gen, std::vector<CookieEntrySummary> cookies)
+        : generation_(gen), cookies_(std::move(cookies)) {}
+
+    void Execute() override
+    {
+        if (!g_cookie_inspector.dialog || g_cookie_inspector.generation != generation_) {
+            return;
+        }
+        g_cookie_inspector.all_cookies = std::move(cookies_);
+        refresh_cookie_inspector_lists();
+    }
+
+private:
+    uint64_t generation_;
+    std::vector<CookieEntrySummary> cookies_;
+    IMPLEMENT_REFCOUNTING(CookieUiApplyTask);
+};
+
+class CookieCollectorVisitor : public CefCookieVisitor {
+public:
+    explicit CookieCollectorVisitor(uint64_t gen) : generation_(gen) {}
+
+    ~CookieCollectorVisitor() override
+    {
+        if (!dispatched_) {
+            dispatch();
+        }
+    }
+
+    bool Visit(const CefCookie &cookie,
+               int count,
+               int total,
+               bool &deleteCookie) override
+    {
+        (void)deleteCookie;
+        CookieEntrySummary entry;
+        entry.domain = CefString(&cookie.domain).ToString();
+        entry.name = CefString(&cookie.name).ToString();
+        entry.path = CefString(&cookie.path).ToString();
+        entry.secure = (cookie.secure != 0);
+        entry.httponly = (cookie.httponly != 0);
+        entry.has_expires = (cookie.has_expires != 0);
+        collected_.push_back(std::move(entry));
+        if (total <= 0 || count + 1 >= total) {
+            dispatch();
+        }
+        return true;
+    }
+
+private:
+    void dispatch()
+    {
+        if (dispatched_) return;
+        dispatched_ = true;
+        CefPostTask(TID_UI, new CookieUiApplyTask(generation_, std::move(collected_)));
+    }
+
+    uint64_t generation_;
+    std::vector<CookieEntrySummary> collected_;
+    bool dispatched_ = false;
+    IMPLEMENT_REFCOUNTING(CookieCollectorVisitor);
+};
+
+static void request_cookie_inspector_reload();
+
+class CookieReloadTask : public CefTask {
+public:
+    explicit CookieReloadTask(uint64_t gen) : generation_(gen) {}
+    void Execute() override
+    {
+        if (g_cookie_inspector.dialog && g_cookie_inspector.generation == generation_) {
+            request_cookie_inspector_reload();
+        }
+    }
+private:
+    uint64_t generation_;
+    IMPLEMENT_REFCOUNTING(CookieReloadTask);
+};
+
+class CookieDeleteDoneCallback : public CefDeleteCookiesCallback {
+public:
+    explicit CookieDeleteDoneCallback(uint64_t gen) : generation_(gen) {}
+    void OnComplete(int num_deleted) override
+    {
+        (void)num_deleted;
+        CefPostTask(TID_UI, new CookieReloadTask(generation_));
+    }
+private:
+    uint64_t generation_;
+    IMPLEMENT_REFCOUNTING(CookieDeleteDoneCallback);
+};
+
+static void request_cookie_inspector_reload()
+{
+    if (!g_cookie_inspector.dialog) return;
+    ++g_cookie_inspector.generation;
+    uint64_t gen = g_cookie_inspector.generation;
+    CefRefPtr<CefCookieManager> mgr = CefCookieManager::GetGlobalManager(nullptr);
+    if (!mgr) {
+        g_cookie_inspector.all_cookies.clear();
+        refresh_cookie_inspector_lists();
+        return;
+    }
+    if (g_cookie_inspector.summary_label) {
+        XmString loading = make_xm("Loading cookies...");
+        XtVaSetValues(g_cookie_inspector.summary_label, XmNlabelString, loading, NULL);
+        XmStringFree(loading);
+    }
+    CefRefPtr<CookieCollectorVisitor> visitor = new CookieCollectorVisitor(gen);
+    if (!mgr->VisitAllCookies(visitor)) {
+        g_cookie_inspector.all_cookies.clear();
+        refresh_cookie_inspector_lists();
+    }
+}
+
+static void on_cookie_filter_changed(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)cd; (void)call;
+    refresh_cookie_inspector_lists();
+}
+
+static void on_cookie_site_selected(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)cd;
+    XmListCallbackStruct *cbs = (XmListCallbackStruct *)call;
+    if (!cbs || cbs->item_position <= 0 ||
+        cbs->item_position > (int)g_cookie_inspector.filtered_groups.size()) {
+        return;
+    }
+    g_cookie_inspector.selected_site =
+        g_cookie_inspector.filtered_groups[(size_t)(cbs->item_position - 1)].site;
+    refresh_cookie_inspector_details();
+}
+
+static void on_cookie_delete_site(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)cd; (void)call;
+    if (g_cookie_inspector.selected_site.empty()) return;
+    CefRefPtr<CefCookieManager> mgr = CefCookieManager::GetGlobalManager(nullptr);
+    if (!mgr) return;
+
+    const CookieSiteGroup *target = nullptr;
+    for (const auto &g : g_cookie_inspector.filtered_groups) {
+        if (g.site == g_cookie_inspector.selected_site) {
+            target = &g;
+            break;
+        }
+    }
+    if (!target) return;
+
+    uint64_t gen = g_cookie_inspector.generation;
+    std::string site_name = target->site;
+    for (size_t i = 0; i < target->cookies.size(); ++i) {
+        const auto &c = target->cookies[i];
+        std::string url = ck_browser_cookie_delete_url(c.domain, c.path, c.secure);
+        if (url.empty()) continue;
+        CefRefPtr<CefDeleteCookiesCallback> cb =
+            (i + 1 == target->cookies.size()) ? new CookieDeleteDoneCallback(gen) : nullptr;
+        mgr->DeleteCookies(url, c.name, cb);
+    }
+    set_status_label_text((std::string("Deleted cookies for ") + site_name).c_str());
+}
+
+static void on_cookie_clear_all(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)cd; (void)call;
+    CefRefPtr<CefCookieManager> mgr = CefCookieManager::GetGlobalManager(nullptr);
+    if (!mgr) return;
+    uint64_t gen = g_cookie_inspector.generation;
+    mgr->DeleteCookies("", "", new CookieDeleteDoneCallback(gen));
+    set_status_label_text("All cookies cleared");
+}
+
+static void on_cookie_refresh(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)cd; (void)call;
+    request_cookie_inspector_reload();
+}
+
+static void on_cookie_close(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)cd; (void)call;
+    if (g_cookie_inspector.dialog) {
+        XtUnmanageChild(g_cookie_inspector.dialog);
+    }
+}
+
+static void on_cookie_destroy(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)cd; (void)call;
+    g_cookie_inspector.dialog = NULL;
+    g_cookie_inspector.filter_field = NULL;
+    g_cookie_inspector.summary_label = NULL;
+    g_cookie_inspector.site_list = NULL;
+    g_cookie_inspector.detail_list = NULL;
+    g_cookie_inspector.delete_site_btn = NULL;
+    g_cookie_inspector.clear_all_btn = NULL;
+    g_cookie_inspector.all_cookies.clear();
+    g_cookie_inspector.filtered_groups.clear();
+    g_cookie_inspector.selected_site.clear();
+    ++g_cookie_inspector.generation;
+}
+
+/* =========================================================================
+ * Quick Tab Switcher (Ctrl+Shift+A)
+ * ========================================================================= */
+struct TabSwitcherContext {
+    Widget dialog = NULL;
+    Widget filter_field = NULL;
+    Widget list = NULL;
+    std::vector<TabSwitcherItem> all_items;
+    std::vector<TabSwitcherItem> visible_items;
+    std::vector<BrowserTab *> all_tabs;
+};
+
+static Widget g_tab_switcher_dialog = NULL;
+
+static void tab_switcher_rebuild_list(TabSwitcherContext *ctx)
+{
+    if (!ctx || !ctx->list) return;
+    std::string query;
+    if (ctx->filter_field) {
+        char *raw = XmTextFieldGetString(ctx->filter_field);
+        if (raw) {
+            query = raw;
+            XtFree(raw);
+        }
+    }
+    ctx->visible_items = ck_browser_filter_tab_switcher_items(ctx->all_items, query);
+    XmListDeleteAllItems(ctx->list);
+    if (ctx->visible_items.empty()) {
+        XmString none_xm = make_xm("No matching open tabs.");
+        XmListAddItemUnselected(ctx->list, none_xm, 0);
+        XmStringFree(none_xm);
+        return;
+    }
+    for (const auto &item : ctx->visible_items) {
+        XmString xm = make_xm(ck_browser_format_tab_switcher_row(item));
+        XmListAddItemUnselected(ctx->list, xm, 0);
+        XmStringFree(xm);
+    }
+    XmListSelectPos(ctx->list, 1, False);
+}
+
+static void tab_switcher_activate_selected(TabSwitcherContext *ctx)
+{
+    if (!ctx || !ctx->list || ctx->visible_items.empty()) {
+        if (ctx && ctx->dialog) ck_browser_destroy_dialog_widget(ctx->dialog);
+        return;
+    }
+    int *pos = NULL;
+    int count = 0;
+    int sel_idx = 0;
+    if (XmListGetSelectedPos(ctx->list, &pos, &count) && count > 0) {
+        sel_idx = pos[0] - 1;
+    }
+    if (pos) XtFree((char *)pos);
+    if (sel_idx < 0 || sel_idx >= (int)ctx->visible_items.size()) {
+        sel_idx = 0;
+    }
+    int tab_index = ctx->visible_items[(size_t)sel_idx].index;
+    BrowserTab *target_tab = nullptr;
+    if (tab_index >= 0 && tab_index < (int)ctx->all_tabs.size()) {
+        target_tab = ctx->all_tabs[(size_t)tab_index];
+    }
+    Widget dlg = ctx->dialog;
+    if (dlg) {
+        ck_browser_destroy_dialog_widget(dlg);
+    }
+    if (target_tab) {
+        /* Verify tab is still alive in TabManager before selecting. */
+        const auto &tabs = TabManager::instance().tabs();
+        for (const auto &t : tabs) {
+            if (t.get() == target_tab) {
+                select_tab_page(target_tab);
+                set_current_tab(target_tab);
+                break;
+            }
+        }
+    }
+}
+
+static void on_tab_switcher_filter_changed(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)call;
+    tab_switcher_rebuild_list((TabSwitcherContext *)cd);
+}
+
+static void on_tab_switcher_activate(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)call;
+    tab_switcher_activate_selected((TabSwitcherContext *)cd);
+}
+
+static void on_tab_switcher_cancel(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)call;
+    TabSwitcherContext *ctx = (TabSwitcherContext *)cd;
+    if (ctx && ctx->dialog) {
+        ck_browser_destroy_dialog_widget(ctx->dialog);
+    }
+}
+
+static void on_tab_switcher_key_press(Widget w, XtPointer cd, XEvent *event, Boolean *cont)
+{
+    (void)w;
+    TabSwitcherContext *ctx = (TabSwitcherContext *)cd;
+    if (!ctx || !event || event->type != KeyPress) return;
+    KeySym ks = XLookupKeysym(&event->xkey, 0);
+    if (ks == XK_Escape) {
+        if (ctx->dialog) ck_browser_destroy_dialog_widget(ctx->dialog);
+        if (cont) *cont = False;
+        return;
+    }
+    if (ks == XK_Return || ks == XK_KP_Enter) {
+        tab_switcher_activate_selected(ctx);
+        if (cont) *cont = False;
+        return;
+    }
+    if ((ks == XK_Down || ks == XK_Up) && ctx->list && !ctx->visible_items.empty()) {
+        int *pos = NULL;
+        int count = 0;
+        int cur = 1;
+        if (XmListGetSelectedPos(ctx->list, &pos, &count) && count > 0) {
+            cur = pos[0];
+        }
+        if (pos) XtFree((char *)pos);
+        int total = (int)ctx->visible_items.size();
+        int next = (ks == XK_Down) ? (cur < total ? cur + 1 : 1) : (cur > 1 ? cur - 1 : total);
+        XmListSelectPos(ctx->list, next, False);
+        XmListSetPos(ctx->list, next);
+        if (cont) *cont = False;
+    }
+}
+
+static void on_tab_switcher_destroy(Widget w, XtPointer cd, XtPointer call)
+{
+    (void)w; (void)call;
+    TabSwitcherContext *ctx = (TabSwitcherContext *)cd;
+    if (ctx && g_tab_switcher_dialog == ctx->dialog) {
+        g_tab_switcher_dialog = NULL;
+    }
+    delete ctx;
+}
+
+} // namespace
+
+void ck_browser_show_cookie_inspector_dialog(Widget parent_override)
+{
+    Widget parent = parent_override ? parent_override : (g_dialogs_toplevel ? g_dialogs_toplevel : get_toplevel_widget());
+    if (!parent) return;
+
+    if (g_cookie_inspector.dialog && XtIsWidget(g_cookie_inspector.dialog)) {
+        XtManageChild(g_cookie_inspector.dialog);
+        Widget shell = XtParent(g_cookie_inspector.dialog);
+        if (shell && XtWindow(shell)) {
+            XRaiseWindow(XtDisplay(shell), XtWindow(shell));
+        }
+        request_cookie_inspector_reload();
+        return;
+    }
+
+    Arg args[6];
+    int n = 0;
+    XmString title = make_xm("Cookies & Site Data Inspector");
+    XtSetArg(args[n], XmNdialogTitle, title); n++;
+    XtSetArg(args[n], XmNautoUnmanage, False); n++;
+    XtSetArg(args[n], XmNwidth, 640); n++;
+    XtSetArg(args[n], XmNheight, 460); n++;
+    Widget form = XmCreateFormDialog(parent, const_cast<char *>("cookieInspectorDialog"), args, n);
+    XmStringFree(title);
+    g_cookie_inspector.dialog = form;
+    XtAddCallback(form, XmNdestroyCallback, on_cookie_destroy, NULL);
+
+    XmString filter_lbl_xm = make_xm("Filter:");
+    Widget filter_lbl = XtVaCreateManagedWidget("cookieFilterLbl", xmLabelGadgetClass, form,
+                                                XmNlabelString, filter_lbl_xm,
+                                                XmNtopAttachment, XmATTACH_FORM,
+                                                XmNtopOffset, 12,
+                                                XmNleftAttachment, XmATTACH_FORM,
+                                                XmNleftOffset, 10,
+                                                NULL);
+    XmStringFree(filter_lbl_xm);
+
+    XmString refresh_xm = make_xm("Refresh");
+    Widget refresh_btn = XtVaCreateManagedWidget("cookieRefreshBtn", xmPushButtonWidgetClass, form,
+                                                 XmNlabelString, refresh_xm,
+                                                 XmNmarginWidth, 10,
+                                                 XmNmarginHeight, 3,
+                                                 XmNtopAttachment, XmATTACH_FORM,
+                                                 XmNtopOffset, 8,
+                                                 XmNrightAttachment, XmATTACH_FORM,
+                                                 XmNrightOffset, 10,
+                                                 NULL);
+    XmStringFree(refresh_xm);
+    XtAddCallback(refresh_btn, XmNactivateCallback, on_cookie_refresh, NULL);
+
+    g_cookie_inspector.filter_field = XtVaCreateManagedWidget("cookieFilterField", xmTextFieldWidgetClass, form,
+                                                              XmNcolumns, 32,
+                                                              XmNtopAttachment, XmATTACH_FORM,
+                                                              XmNtopOffset, 8,
+                                                              XmNleftAttachment, XmATTACH_WIDGET,
+                                                              XmNleftWidget, filter_lbl,
+                                                              XmNleftOffset, 8,
+                                                              XmNrightAttachment, XmATTACH_WIDGET,
+                                                              XmNrightWidget, refresh_btn,
+                                                              XmNrightOffset, 8,
+                                                              NULL);
+    ck_browser_apply_unicode_font(g_cookie_inspector.filter_field);
+    XtAddCallback(g_cookie_inspector.filter_field, XmNvalueChangedCallback, on_cookie_filter_changed, NULL);
+
+    XmString sum_xm = make_xm("Loading cookies...");
+    g_cookie_inspector.summary_label = XtVaCreateManagedWidget("cookieSummaryLbl", xmLabelGadgetClass, form,
+                                                               XmNlabelString, sum_xm,
+                                                               XmNalignment, XmALIGNMENT_BEGINNING,
+                                                               XmNtopAttachment, XmATTACH_WIDGET,
+                                                               XmNtopWidget, g_cookie_inspector.filter_field,
+                                                               XmNtopOffset, 6,
+                                                               XmNleftAttachment, XmATTACH_FORM,
+                                                               XmNleftOffset, 10,
+                                                               XmNrightAttachment, XmATTACH_FORM,
+                                                               XmNrightOffset, 10,
+                                                               NULL);
+    XmStringFree(sum_xm);
+
+    Widget btn_row = XmCreateRowColumn(form, const_cast<char *>("cookieBtnRow"), NULL, 0);
+    XtVaSetValues(btn_row,
+                  XmNorientation, XmHORIZONTAL,
+                  XmNspacing, 8,
+                  XmNbottomAttachment, XmATTACH_FORM,
+                  XmNbottomOffset, 10,
+                  XmNleftAttachment, XmATTACH_FORM,
+                  XmNleftOffset, 10,
+                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNrightOffset, 10,
+                  NULL);
+    XtManageChild(btn_row);
+
+    auto add_btn = [&](const char *name, const char *lbl, XtCallbackProc cb) -> Widget {
+        XmString xm = make_xm(lbl);
+        Widget b = XtVaCreateManagedWidget(name, xmPushButtonWidgetClass, btn_row,
+                                           XmNlabelString, xm,
+                                           XmNmarginWidth, 10,
+                                           XmNmarginHeight, 4,
+                                           NULL);
+        XmStringFree(xm);
+        XtAddCallback(b, XmNactivateCallback, cb, NULL);
+        return b;
+    };
+    g_cookie_inspector.delete_site_btn = add_btn("cookieDeleteSiteBtn", "Delete Site Cookies", on_cookie_delete_site);
+    g_cookie_inspector.clear_all_btn = add_btn("cookieClearAllBtn", "Clear All Cookies", on_cookie_clear_all);
+    Widget close_btn = add_btn("cookieCloseBtn", "Close", on_cookie_close);
+
+    Arg largs[6];
+    int ln = 0;
+    XtSetArg(largs[ln], XmNselectionPolicy, XmBROWSE_SELECT); ln++;
+    XtSetArg(largs[ln], XmNvisibleItemCount, 8); ln++;
+    g_cookie_inspector.site_list = XmCreateScrolledList(form, const_cast<char *>("cookieSiteList"), largs, ln);
+    ck_browser_apply_unicode_font(g_cookie_inspector.site_list);
+    XtAddCallback(g_cookie_inspector.site_list, XmNbrowseSelectionCallback, on_cookie_site_selected, NULL);
+    XtVaSetValues(XtParent(g_cookie_inspector.site_list),
+                  XmNtopAttachment, XmATTACH_WIDGET,
+                  XmNtopWidget, g_cookie_inspector.summary_label,
+                  XmNtopOffset, 6,
+                  XmNleftAttachment, XmATTACH_FORM,
+                  XmNleftOffset, 10,
+                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNrightOffset, 10,
+                  XmNbottomAttachment, XmATTACH_POSITION,
+                  XmNbottomPosition, 54,
+                  NULL);
+    XtManageChild(g_cookie_inspector.site_list);
+
+    XmString det_lbl_xm = make_xm("Cookies for selected site:");
+    Widget det_lbl = XtVaCreateManagedWidget("cookieDetailLbl", xmLabelGadgetClass, form,
+                                             XmNlabelString, det_lbl_xm,
+                                             XmNalignment, XmALIGNMENT_BEGINNING,
+                                             XmNtopAttachment, XmATTACH_WIDGET,
+                                             XmNtopWidget, XtParent(g_cookie_inspector.site_list),
+                                             XmNtopOffset, 8,
+                                             XmNleftAttachment, XmATTACH_FORM,
+                                             XmNleftOffset, 10,
+                                             NULL);
+    XmStringFree(det_lbl_xm);
+
+    Arg dargs[4];
+    int dn = 0;
+    XtSetArg(dargs[dn], XmNselectionPolicy, XmBROWSE_SELECT); dn++;
+    XtSetArg(dargs[dn], XmNvisibleItemCount, 6); dn++;
+    g_cookie_inspector.detail_list = XmCreateScrolledList(form, const_cast<char *>("cookieDetailList"), dargs, dn);
+    ck_browser_apply_unicode_font(g_cookie_inspector.detail_list);
+    XtVaSetValues(XtParent(g_cookie_inspector.detail_list),
+                  XmNtopAttachment, XmATTACH_WIDGET,
+                  XmNtopWidget, det_lbl,
+                  XmNtopOffset, 4,
+                  XmNleftAttachment, XmATTACH_FORM,
+                  XmNleftOffset, 10,
+                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNrightOffset, 10,
+                  XmNbottomAttachment, XmATTACH_WIDGET,
+                  XmNbottomWidget, btn_row,
+                  XmNbottomOffset, 10,
+                  NULL);
+    XtManageChild(g_cookie_inspector.detail_list);
+
+    ck_browser_configure_dialog(form, close_btn, close_btn, on_cookie_close, NULL);
+    XtManageChild(form);
+    request_cookie_inspector_reload();
+}
+
+void ck_browser_show_tab_switcher_dialog(Widget parent_override)
+{
+    Widget parent = parent_override ? parent_override : (g_dialogs_toplevel ? g_dialogs_toplevel : get_toplevel_widget());
+    if (!parent) return;
+
+    if (g_tab_switcher_dialog && XtIsWidget(g_tab_switcher_dialog)) {
+        ck_browser_destroy_dialog_widget(g_tab_switcher_dialog);
+        g_tab_switcher_dialog = NULL;
+    }
+
+    TabSwitcherContext *ctx = new TabSwitcherContext();
+    const auto &tabs = TabManager::instance().tabs();
+    BrowserTab *current = get_selected_tab();
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        BrowserTab *tab = tabs[i].get();
+        if (!tab) continue;
+        TabSwitcherItem item;
+        item.index = (int)ctx->all_tabs.size();
+        item.title = !tab->title_full.empty() ? tab->title_full : (!tab->base_title.empty() ? tab->base_title : "New Tab");
+        const char *u = display_url_for_tab(tab);
+        item.url = u ? u : "";
+        item.is_current = (tab == current);
+        ctx->all_items.push_back(std::move(item));
+        ctx->all_tabs.push_back(tab);
+    }
+
+    Arg args[6];
+    int n = 0;
+    XmString title = make_xm("Switch Tab (Ctrl+Shift+A)");
+    XtSetArg(args[n], XmNdialogTitle, title); n++;
+    XtSetArg(args[n], XmNautoUnmanage, False); n++;
+    XtSetArg(args[n], XmNwidth, 580); n++;
+    XtSetArg(args[n], XmNheight, 360); n++;
+    Widget form = XmCreateFormDialog(parent, const_cast<char *>("tabSwitcherDialog"), args, n);
+    XmStringFree(title);
+    ctx->dialog = form;
+    g_tab_switcher_dialog = form;
+    XtAddCallback(form, XmNdestroyCallback, on_tab_switcher_destroy, ctx);
+
+    XmString hint_xm = make_xm("Type to filter open tabs (Up/Down to select, Enter to switch, Esc to close):");
+    Widget hint_lbl = XtVaCreateManagedWidget("tabSwitcherHint", xmLabelGadgetClass, form,
+                                              XmNlabelString, hint_xm,
+                                              XmNalignment, XmALIGNMENT_BEGINNING,
+                                              XmNtopAttachment, XmATTACH_FORM,
+                                              XmNtopOffset, 10,
+                                              XmNleftAttachment, XmATTACH_FORM,
+                                              XmNleftOffset, 10,
+                                              XmNrightAttachment, XmATTACH_FORM,
+                                              XmNrightOffset, 10,
+                                              NULL);
+    XmStringFree(hint_xm);
+
+    ctx->filter_field = XtVaCreateManagedWidget("tabSwitcherFilter", xmTextFieldWidgetClass, form,
+                                                XmNcolumns, 44,
+                                                XmNtopAttachment, XmATTACH_WIDGET,
+                                                XmNtopWidget, hint_lbl,
+                                                XmNtopOffset, 6,
+                                                XmNleftAttachment, XmATTACH_FORM,
+                                                XmNleftOffset, 10,
+                                                XmNrightAttachment, XmATTACH_FORM,
+                                                XmNrightOffset, 10,
+                                                NULL);
+    ck_browser_apply_unicode_font(ctx->filter_field);
+    XtAddCallback(ctx->filter_field, XmNvalueChangedCallback, on_tab_switcher_filter_changed, ctx);
+    XtAddCallback(ctx->filter_field, XmNactivateCallback, on_tab_switcher_activate, ctx);
+    XtAddEventHandler(ctx->filter_field, KeyPressMask, False, on_tab_switcher_key_press, ctx);
+
+    Widget btn_row = XmCreateRowColumn(form, const_cast<char *>("tabSwitcherBtns"), NULL, 0);
+    XtVaSetValues(btn_row,
+                  XmNorientation, XmHORIZONTAL,
+                  XmNspacing, 8,
+                  XmNbottomAttachment, XmATTACH_FORM,
+                  XmNbottomOffset, 10,
+                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNrightOffset, 10,
+                  NULL);
+    XtManageChild(btn_row);
+
+    XmString ok_xm = make_xm("Switch");
+    Widget ok_btn = XtVaCreateManagedWidget("tabSwitcherOk", xmPushButtonWidgetClass, btn_row,
+                                            XmNlabelString, ok_xm,
+                                            XmNmarginWidth, 14,
+                                            XmNmarginHeight, 4,
+                                            NULL);
+    XmStringFree(ok_xm);
+    XtAddCallback(ok_btn, XmNactivateCallback, on_tab_switcher_activate, ctx);
+
+    XmString cancel_xm = make_xm("Cancel");
+    Widget cancel_btn = XtVaCreateManagedWidget("tabSwitcherCancel", xmPushButtonWidgetClass, btn_row,
+                                                XmNlabelString, cancel_xm,
+                                                XmNmarginWidth, 14,
+                                                XmNmarginHeight, 4,
+                                                NULL);
+    XmStringFree(cancel_xm);
+    XtAddCallback(cancel_btn, XmNactivateCallback, on_tab_switcher_cancel, ctx);
+
+    Arg largs[4];
+    int ln = 0;
+    XtSetArg(largs[ln], XmNselectionPolicy, XmBROWSE_SELECT); ln++;
+    XtSetArg(largs[ln], XmNvisibleItemCount, 10); ln++;
+    ctx->list = XmCreateScrolledList(form, const_cast<char *>("tabSwitcherList"), largs, ln);
+    ck_browser_apply_unicode_font(ctx->list);
+    XtAddCallback(ctx->list, XmNdefaultActionCallback, on_tab_switcher_activate, ctx);
+    XtAddEventHandler(ctx->list, KeyPressMask, False, on_tab_switcher_key_press, ctx);
+    XtVaSetValues(XtParent(ctx->list),
+                  XmNtopAttachment, XmATTACH_WIDGET,
+                  XmNtopWidget, ctx->filter_field,
+                  XmNtopOffset, 8,
+                  XmNleftAttachment, XmATTACH_FORM,
+                  XmNleftOffset, 10,
+                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNrightOffset, 10,
+                  XmNbottomAttachment, XmATTACH_WIDGET,
+                  XmNbottomWidget, btn_row,
+                  XmNbottomOffset, 10,
+                  NULL);
+    XtManageChild(ctx->list);
+
+    tab_switcher_rebuild_list(ctx);
+    ck_browser_configure_dialog(form, ok_btn, cancel_btn, on_tab_switcher_cancel, ctx);
+    XtManageChild(form);
+    XmProcessTraversal(ctx->filter_field, XmTRAVERSE_CURRENT);
 }

@@ -42,6 +42,8 @@ int main()
     assert(ck_browser_cookie_delete_url(".example.com", "/auth", true) == "https://example.com/auth");
     assert(ck_browser_cookie_delete_url("example.com", "", false) == "http://example.com/");
     assert(ck_browser_cookie_delete_url("example.com", "sub", false) == "http://example.com/sub");
+    assert(ck_browser_cookie_delete_url("::1", "/", false) == "http://[::1]/");
+    assert(ck_browser_cookie_delete_url("[::1]", "/api", true) == "https://[::1]/api");
     assert(ck_browser_cookie_delete_url("", "/", true).empty());
 
     /* Cookie detail formatting */

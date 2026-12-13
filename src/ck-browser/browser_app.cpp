@@ -2318,7 +2318,7 @@ bool BrowserApp::initialize_cef(const BrowserPreflightState &preflight,
         exe_dir.empty() ? nullptr : exe_dir.c_str());
     settings.no_sandbox = sandbox_decision.use_sandbox ? 0 : 1;
     if (sandbox_decision.use_sandbox && !sandbox_decision.suid_sandbox_path.empty()) {
-        setenv("CHROME_DEVEL_SANDBOX", sandbox_decision.suid_sandbox_path.c_str(), 0);
+        setenv("CHROME_DEVEL_SANDBOX", sandbox_decision.suid_sandbox_path.c_str(), 1);
     }
     fprintf(stderr, "[ck-browser] sandbox policy: %s (no_sandbox=%d, %s)\n",
             sandbox_decision.mode.c_str(),

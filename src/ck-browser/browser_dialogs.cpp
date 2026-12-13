@@ -1228,10 +1228,12 @@ public:
 
     ~CookieCollectorVisitor() override
     {
-        if (!dispatched_) {
+        if (!dispatched_ && !canceled_) {
             dispatch();
         }
     }
+
+    void cancel() { canceled_ = true; }
 
     bool Visit(const CefCookie &cookie,
                int count,
@@ -1264,6 +1266,7 @@ private:
     uint64_t generation_;
     std::vector<CookieEntrySummary> collected_;
     bool dispatched_ = false;
+    bool canceled_ = false;
     IMPLEMENT_REFCOUNTING(CookieCollectorVisitor);
 };
 
@@ -1314,6 +1317,7 @@ static void request_cookie_inspector_reload()
     }
     CefRefPtr<CookieCollectorVisitor> visitor = new CookieCollectorVisitor(gen);
     if (!mgr->VisitAllCookies(visitor)) {
+        visitor->cancel();
         g_cookie_inspector.all_cookies.clear();
         refresh_cookie_inspector_lists();
     }
@@ -1356,13 +1360,25 @@ static void on_cookie_delete_site(Widget w, XtPointer cd, XtPointer call)
 
     uint64_t gen = g_cookie_inspector.generation;
     std::string site_name = target->site;
-    for (size_t i = 0; i < target->cookies.size(); ++i) {
-        const auto &c = target->cookies[i];
+    std::vector<std::pair<std::string, std::string>> deletions;
+    deletions.reserve(target->cookies.size());
+    for (const auto &c : target->cookies) {
         std::string url = ck_browser_cookie_delete_url(c.domain, c.path, c.secure);
-        if (url.empty()) continue;
+        if (!url.empty()) {
+            deletions.emplace_back(std::move(url), c.name);
+        }
+    }
+    bool reload_scheduled = false;
+    for (size_t i = 0; i < deletions.size(); ++i) {
+        bool is_last = (i + 1 == deletions.size());
         CefRefPtr<CefDeleteCookiesCallback> cb =
-            (i + 1 == target->cookies.size()) ? new CookieDeleteDoneCallback(gen) : nullptr;
-        mgr->DeleteCookies(url, c.name, cb);
+            is_last ? new CookieDeleteDoneCallback(gen) : nullptr;
+        if (mgr->DeleteCookies(deletions[i].first, deletions[i].second, cb) && is_last) {
+            reload_scheduled = true;
+        }
+    }
+    if (!reload_scheduled) {
+        request_cookie_inspector_reload();
     }
     set_status_label_text((std::string("Deleted cookies for ") + site_name).c_str());
 }
@@ -1778,8 +1794,6 @@ void ck_browser_show_tab_switcher_dialog(Widget parent_override)
                                                 NULL);
     ck_browser_apply_unicode_font(ctx->filter_field);
     XtAddCallback(ctx->filter_field, XmNvalueChangedCallback, on_tab_switcher_filter_changed, ctx);
-    XtAddCallback(ctx->filter_field, XmNactivateCallback, on_tab_switcher_activate, ctx);
-    XtAddEventHandler(ctx->filter_field, KeyPressMask, False, on_tab_switcher_key_press, ctx);
 
     Widget btn_row = XmCreateRowColumn(form, const_cast<char *>("tabSwitcherBtns"), NULL, 0);
     XtVaSetValues(btn_row,
@@ -1817,7 +1831,6 @@ void ck_browser_show_tab_switcher_dialog(Widget parent_override)
     ctx->list = XmCreateScrolledList(form, const_cast<char *>("tabSwitcherList"), largs, ln);
     ck_browser_apply_unicode_font(ctx->list);
     XtAddCallback(ctx->list, XmNdefaultActionCallback, on_tab_switcher_activate, ctx);
-    XtAddEventHandler(ctx->list, KeyPressMask, False, on_tab_switcher_key_press, ctx);
     XtVaSetValues(XtParent(ctx->list),
                   XmNtopAttachment, XmATTACH_WIDGET,
                   XmNtopWidget, ctx->filter_field,
@@ -1834,6 +1847,13 @@ void ck_browser_show_tab_switcher_dialog(Widget parent_override)
 
     tab_switcher_rebuild_list(ctx);
     ck_browser_configure_dialog(form, ok_btn, cancel_btn, on_tab_switcher_cancel, ctx);
+    /*
+     * Install key handler at XtListHead after ck_browser_configure_dialog so
+     * Up/Down/Return/Escape are intercepted before Motif's default TextField
+     * traversal/activate translations and cannot double-fire or use-after-free.
+     */
+    XtInsertEventHandler(ctx->filter_field, KeyPressMask, False, on_tab_switcher_key_press, ctx, XtListHead);
+    XtInsertEventHandler(ctx->list, KeyPressMask, False, on_tab_switcher_key_press, ctx, XtListHead);
     XtManageChild(form);
     XmProcessTraversal(ctx->filter_field, XmTRAVERSE_CURRENT);
 }

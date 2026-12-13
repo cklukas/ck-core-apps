@@ -43,7 +43,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            autoconf automake bison build-essential curl fakeroot flex gcc-14 g++-14 \
+            autoconf automake bison build-essential bzip2 curl fakeroot flex gcc-14 g++-14 \
             ksh libasound2-dev libatk1.0-dev libatk-bridge2.0-dev libatspi2.0-dev libavcodec-dev libavformat-dev libavutil-dev \
             libcairo2-dev libcups2-dev libcurl4-openssl-dev \
             libdbus-1-dev libdrm-dev libfluidsynth-dev libfontconfig1-dev libfreetype-dev libgbm-dev libgdk-pixbuf-2.0-dev libharfbuzz-dev \

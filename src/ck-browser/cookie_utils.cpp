@@ -95,6 +95,9 @@ std::string ck_browser_cookie_delete_url(const std::string &domain,
     if (host.empty()) {
         return std::string();
     }
+    if (host.find(':') != std::string::npos && host.front() != '[') {
+        host = "[" + host + "]";
+    }
     std::string clean_path = path.empty() ? "/" : path;
     if (clean_path[0] != '/') {
         clean_path.insert(clean_path.begin(), '/');

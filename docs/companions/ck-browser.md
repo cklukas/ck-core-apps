@@ -90,8 +90,9 @@ description: Multi-tab Motif web browser powered by Chromium Embedded Framework 
 Because the binary CEF distribution is large, it is fetched on demand outside Git before building `ck-browser`:
 
 ```sh
-./download_cef.sh                      # downloads latest stable linux64 or linuxarm64 CEF into third_party/cef/ (SHA-1 verified, with SwiftShader Vulkan libs)
-./download_cef.sh --version 156.0.33   # optional: pin a specific CEF or Chromium version (or set CEF_VERSION)
+./download_cef.sh                      # downloads highest stable linux64 or linuxarm64 CEF into third_party/cef/ (SHA-1 verified, with SwiftShader Vulkan libs)
+./download_cef.sh --dry-run            # prints the resolved CEF archive name and SHA-1 without downloading
+./download_cef.sh --version 158.0.7    # optional: pin a specific CEF or Chromium version (or set CEF_VERSION)
 make -j6 ck-browser \
   MOTIF_PREFIX=/opt/ck-core-motif \
   CDE_PREFIX=/opt/ck-core-cde \

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-THIRD_PARTY_DIR="$REPO_ROOT/third_party/cef"
+THIRD_PARTY_DIR="${CEF_STAGE_DIR:-$REPO_ROOT/third_party/cef}"
 INCLUDE_DIR="$THIRD_PARTY_DIR/include"
 LIB_DIR="$THIRD_PARTY_DIR/lib"
 RESOURCES_DIR="$THIRD_PARTY_DIR/resources"
@@ -10,15 +10,17 @@ LOCALES_DIR="$THIRD_PARTY_DIR/locales"
 INFO_FILE="$THIRD_PARTY_DIR/.cef_package_info"
 
 FORCE_DOWNLOAD=0
+DRY_RUN=0
 TARGET_VERSION="${CEF_VERSION:-}"
 
 usage() {
   cat <<'EOF'
-Usage: download_cef.sh [--force] [--version <ver>]
+Usage: download_cef.sh [--force] [--version <ver>] [--dry-run]
 
 Options:
   --force            Re-download and re-stage even if the target CEF package is already present.
   --version <ver>    Pin a specific CEF or Chromium version substring (or set CEF_VERSION env var).
+  --dry-run          Resolve and print the selected CEF package without downloading or staging it.
   -h, --help         Show this help message.
 EOF
 }
@@ -27,6 +29,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --force)
       FORCE_DOWNLOAD=1
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
       shift
       ;;
     --version)
@@ -55,23 +61,33 @@ done
 
 LIBCEF_DLL_DIR="$THIRD_PARTY_DIR/libcef_dll"
 
-case "$(uname -m)" in
-  aarch64|arm64) PLATFORM="linuxarm64" ;;
-  x86_64) PLATFORM="linux64" ;;
-  *)
-    echo "Unsupported architecture: $(uname -m)" >&2
-    exit 1
-    ;;
-esac
+if [[ -n "${CEF_PLATFORM:-}" ]]; then
+  PLATFORM="$CEF_PLATFORM"
+else
+  case "$(uname -m)" in
+    aarch64|arm64) PLATFORM="linuxarm64" ;;
+    x86_64) PLATFORM="linux64" ;;
+    *)
+      echo "Unsupported architecture: $(uname -m)" >&2
+      exit 1
+      ;;
+  esac
+fi
 
 INDEX_URL="https://cef-builds.spotifycdn.com/index.json"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-curl -fsSL "$INDEX_URL" -o "$TMP_DIR/index.json"
+if [[ -n "${CEF_INDEX_FILE:-}" ]]; then
+  INDEX_PATH="$CEF_INDEX_FILE"
+else
+  INDEX_PATH="$TMP_DIR/index.json"
+  curl -fsSL "$INDEX_URL" -o "$INDEX_PATH"
+fi
 
-RESOLVED_LINE="$(python3 - "$PLATFORM" "$TMP_DIR/index.json" "$TARGET_VERSION" <<'PY'
+RESOLVED_LINE="$(python3 - "$PLATFORM" "$INDEX_PATH" "$TARGET_VERSION" <<'PY'
 import json
+import re
 import sys
 
 platform = sys.argv[1]
@@ -85,26 +101,65 @@ platform_entry = data.get(platform)
 if not platform_entry:
     raise SystemExit(f"No builds published for platform {platform}")
 
-allow_beta = ("beta" in target_version.lower())
+def parse_version_tuple(raw):
+    m = re.match(r"^(\d+(?:\.\d+)*)", str(raw or "").strip())
+    if not m:
+        return ()
+    return tuple(int(part) for part in m.group(1).split("."))
 
-for build in platform_entry.get("versions", []):
-    files = build.get("files", [])
-    if not allow_beta and any("_beta" in entry.get("name", "") for entry in files):
-        continue
-    cef_ver = str(build.get("cef_version", ""))
-    chr_ver = str(build.get("chromium_version", ""))
+def extract_chromium_tuple(chr_ver, cef_ver, name):
+    key = parse_version_tuple(chr_ver)
+    if key:
+        return key
+    for text in (cef_ver, name):
+        m = re.search(r"chromium-(\d+(?:\.\d+)*)", text)
+        if m:
+            return tuple(int(part) for part in m.group(1).split("."))
+    return ()
+
+allow_beta = ("beta" in target_version.lower())
+target_is_numeric = bool(re.fullmatch(r"\d+(?:\.\d+)*", target_version))
+target_tuple = parse_version_tuple(target_version) if target_is_numeric else ()
+candidates = []
+
+for idx, build in enumerate(platform_entry.get("versions") or []):
+    files = build.get("files") or []
+    channel = str(build.get("channel") or "").strip().lower()
+    is_beta = (channel == "beta") or any("_beta" in str(entry.get("name") or "") for entry in files)
+    if not allow_beta:
+        if is_beta or (channel and channel != "stable"):
+            continue
+    cef_ver = str(build.get("cef_version") or "")
+    chr_ver = str(build.get("chromium_version") or "")
+    cef_key = parse_version_tuple(cef_ver)
     for entry in files:
         if entry.get("type") != "standard":
             continue
-        name = entry.get("name", "")
+        name = str(entry.get("name") or "")
+        if not name:
+            continue
+        chr_key = extract_chromium_tuple(chr_ver, cef_ver, name)
         if target_version:
-            if (target_version not in cef_ver and
-                target_version not in chr_ver and
-                target_version not in name):
-                continue
-        sha1 = entry.get("sha1", "")
-        print(f"{name}\t{sha1}")
-        sys.exit(0)
+            if target_is_numeric:
+                n = len(target_tuple)
+                if cef_key[:n] != target_tuple and chr_key[:n] != target_tuple:
+                    continue
+            else:
+                if (target_version not in cef_ver and
+                    target_version not in chr_ver and
+                    target_version not in name and
+                    target_version.lower() != channel):
+                    continue
+        sha1 = str(entry.get("sha1") or "")
+        # Prefer highest semantic Chromium version, then CEF version, then
+        # earliest index entry (most recently published build) on ties.
+        candidates.append((chr_key, cef_key, -idx, name, sha1))
+
+if candidates:
+    candidates.sort(reverse=True)
+    _, _, _, name, sha1 = candidates[0]
+    print(f"{name}\t{sha1}")
+    sys.exit(0)
 
 if target_version:
     raise SystemExit(f"No standard CEF build matching version '{target_version}' found for {platform}")
@@ -123,6 +178,11 @@ if [[ -z "$PACKAGE_NAME" ]]; then
   exit 1
 fi
 
+if [[ $DRY_RUN -eq 1 ]]; then
+  printf '%s\t%s\n' "$PACKAGE_NAME" "$PACKAGE_SHA1"
+  exit 0
+fi
+
 if [[ -f "$INFO_FILE" && $FORCE_DOWNLOAD -eq 0 ]]; then
   PREV_NAME="$(grep -E '^CEF_PACKAGE_NAME=' "$INFO_FILE" | cut -d= -f2- || true)"
   if [[ "$PREV_NAME" == "$PACKAGE_NAME" && -d "$INCLUDE_DIR/include" && -f "$LIB_DIR/libcef.so" && -f "$LIB_DIR/libvk_swiftshader.so" && -d "$LIBCEF_DLL_DIR" && -d "$RESOURCES_DIR" && -d "$LOCALES_DIR" ]]; then
@@ -131,7 +191,9 @@ if [[ -f "$INFO_FILE" && $FORCE_DOWNLOAD -eq 0 ]]; then
   fi
 fi
 
-PACKAGE_URL="https://cef-builds.spotifycdn.com/$PACKAGE_NAME"
+BASE_URL="${CEF_BASE_URL:-https://cef-builds.spotifycdn.com}"
+BASE_URL="${BASE_URL%/}"
+PACKAGE_URL="$BASE_URL/$PACKAGE_NAME"
 PACKAGE_PATH="$TMP_DIR/$PACKAGE_NAME"
 
 echo "Downloading $PACKAGE_NAME..."
@@ -153,7 +215,12 @@ if [[ -n "$PACKAGE_SHA1" ]]; then
   echo "Verified SHA-1: $ACTUAL_SHA1"
 fi
 
-tar -xjf "$PACKAGE_PATH" -C "$TMP_DIR" --exclude='*/Debug'
+case "$PACKAGE_NAME" in
+  *.tar.xz)       tar -xJf "$PACKAGE_PATH" -C "$TMP_DIR" --exclude='*/Debug' ;;
+  *.tar.bz2)      tar -xjf "$PACKAGE_PATH" -C "$TMP_DIR" --exclude='*/Debug' ;;
+  *.tar.gz|*.tgz) tar -xzf "$PACKAGE_PATH" -C "$TMP_DIR" --exclude='*/Debug' ;;
+  *)              tar -xf  "$PACKAGE_PATH" -C "$TMP_DIR" --exclude='*/Debug' ;;
+esac
 
 EXTRACTED_DIR="$(find "$TMP_DIR" -maxdepth 1 -type d -name 'cef_binary_*' | head -n 1)"
 if [[ -z "$EXTRACTED_DIR" || ! -d "$EXTRACTED_DIR" ]]; then

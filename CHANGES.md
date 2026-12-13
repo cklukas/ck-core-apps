@@ -1,5 +1,9 @@
 # Changes
 
+## 2026-12-13
+
+- **`ck-browser` / `download_cef.sh`**: sort candidate Spotify CEF builds by highest semantic `(chromium_version, cef_version)` instead of picking the first entry by build date, so `./download_cef.sh` selects the latest stable major release (e.g. CEF `158.0.7` / Chromium `158.0.8127.108`) even when an older branch had a more recent patch build. Also check `channel` in `index.json`, support `.tar.xz` archives alongside `.tar.bz2`/`.tar.gz`, add `--dry-run` (plus `CEF_INDEX_FILE` / `CEF_PLATFORM` overrides for offline testing), and wire `tests/check_download_cef.py` into `make check`.
+
 ## 2026-12-07
 
 - **`ck-cards`**: network play now covers **every game with more than one seat**; added are Hearts, Pinochle, Schafkopf, Doppelkopf and Bridge (up to four people), Skat and Tarock (up to three), and Rummy, Gin Rummy, Canasta and Cribbage (two):

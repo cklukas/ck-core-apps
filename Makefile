@@ -225,6 +225,7 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	@if test -n "$(WL_DMABUF_TEST_TARGET)"; then $(BUILD_DIR)/ck-wayland-dmabuf-test; fi
 	@if test -n "$(WL_VIDEO_PDF_TEST_TARGET)"; then $(BUILD_DIR)/ck-video-pdf-wayland-test; fi
 	python3 tests/check_cde_panel.py
+	python3 tests/check_download_cef.py
 
 $(BUILD_DIR)/ck-browser-wayland-input-test: tests/ck_browser_wayland_input_test.cpp src/ck-browser/wayland_input.cpp src/ck-browser/wayland_input.h
 	@mkdir -p $(dir $@)

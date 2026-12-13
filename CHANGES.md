@@ -2,6 +2,10 @@
 
 ## 2026-12-13
 
+- **`ck-browser` / refactor & unit tests**:
+  - Extract bookmark dialogs (Add/Edit Bookmark, Bookmark Manager, folder create/rename/delete dialogs), bookmark menu/bar builders, icon helpers, and the bookmark file monitor out of `src/ck-browser/ck-browser.cpp` into `src/ck-browser/bookmark_ui.{h,cpp}`, removing bookmark widget globals and fixing a use-after-free when logging a deleted bookmark folder name.
+  - Extract CEF-free URL helpers (`normalize_url`, `extract_host_from_url`, `percent_encode_path`) into `src/ck-browser/url_utils.{h,cpp}` (fixing `user:pass@host` authority parsing in `extract_host_from_url`), make `src/ck-browser/bookmark_manager.{h,cpp}` CEF/Motif-free with proper HTML entity unescaping and case-insensitive Netscape bookmark tag parsing, and centralize cross-module callback declarations in `browser_ui_bridge.h`.
+  - Add CEF-free unit tests `ck-browser-bookmark-test` (Netscape bookmark HTML parse/serialize roundtrips, HTML escaping/unescaping, nested folders, base64 icon roundtrips, and tree mutations) and `ck-browser-url-test` (URL normalization, host extraction, path percent-encoding, and UTF-8 display percent-decoding) wired into `make check`.
 - **`ck-browser` / `download_cef.sh`**: sort candidate Spotify CEF builds by highest semantic `(chromium_version, cef_version)` instead of picking the first entry by build date, so `./download_cef.sh` selects the latest stable major release (e.g. CEF `158.0.7` / Chromium `158.0.8127.108`) even when an older branch had a more recent patch build. Also check `channel` in `index.json`, support `.tar.xz` archives alongside `.tar.bz2`/`.tar.gz`, add `--dry-run` (plus `CEF_INDEX_FILE` / `CEF_PLATFORM` overrides for offline testing), and wire `tests/check_download_cef.py` into `make check`.
 
 ## 2026-12-07

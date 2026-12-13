@@ -26,6 +26,8 @@ bool create_scaled_window_icon_from_bgra(Display *display,
 
 #include "browser_tab.h"
 
+const char *display_url_for_tab(const BrowserTab *tab);
+
 struct ClosedTabRecord {
     std::string url;
     std::string title;

@@ -1,7 +1,6 @@
 #ifndef CK_BROWSER_BOOKMARK_MANAGER_H
 #define CK_BROWSER_BOOKMARK_MANAGER_H
 
-#include <X11/Xlib.h>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,6 +22,9 @@ struct BookmarkGroup {
 };
 
 std::string escape_html(const std::string &input);
+std::string unescape_html(const std::string &input);
+std::string serialize_netscape_bookmarks(BookmarkGroup *root);
+void parse_netscape_bookmarks(const std::string &content, BookmarkGroup *root);
 
 BookmarkGroup *ensure_bookmark_groups();
 std::unique_ptr<BookmarkGroup> create_default_bookmark_tree();

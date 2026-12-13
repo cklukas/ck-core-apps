@@ -64,9 +64,6 @@ extern "C" {
 #include "../shared/session_utils.h"
 }
 
-extern std::string load_homepage_file();
-extern bool parse_startup_url_arg(int argc, char *argv[], std::string *out_url);
-
 int run_browser_ui_loop(int argc, char *argv[], const BrowserPreflightState &preflight);
 
 static const char *window_disposition_name(cef_window_open_disposition_t disposition)

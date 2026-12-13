@@ -184,7 +184,7 @@ GRAB_PW_LIBS := $(shell pkg-config --libs libpipewire-0.3 2>/dev/null)
 GRAB_REC_FLAGS := $(if $(GRAB_AV_LIBS),-DCK_HAVE_AVCODEC $(GRAB_AV_CFLAGS),) $(if $(GRAB_PW_LIBS),-DCK_HAVE_PIPEWIRE $(GRAB_PW_CFLAGS),)
 GRAB_REC_LIBS := $(GRAB_AV_LIBS) $(GRAB_PW_LIBS) -lpthread
 
-check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-todo-gui-test $(BUILD_DIR)/ck-net-test $(BUILD_DIR)/ck-seabattle-core-test $(BUILD_DIR)/ck-seabattle-render-test $(BUILD_DIR)/ck-seabattle-net-test $(BUILD_DIR)/ck-table-selection-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET) $(WL_VIDEO_PDF_TEST_TARGET)
+check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(BUILD_DIR)/ck-admin-test $(BUILD_DIR)/ck-pkg-install-test $(BUILD_DIR)/ck-launch-test $(BUILD_DIR)/ck-polkit-agent-test $(BUILD_DIR)/ck-mixer-pulse-test $(BUILD_DIR)/ck-tasks-test $(BUILD_DIR)/ck-todo-gui-test $(BUILD_DIR)/ck-net-test $(BUILD_DIR)/ck-seabattle-core-test $(BUILD_DIR)/ck-seabattle-render-test $(BUILD_DIR)/ck-seabattle-net-test $(BUILD_DIR)/ck-table-selection-test $(BUILD_DIR)/ck-view-test $(BUILD_DIR)/ck-grab-test $(BUILD_DIR)/ck-pdf-test $(BUILD_DIR)/ck-calc-test $(BUILD_DIR)/ck-calc-dd-test $(BUILD_DIR)/ck-midi-test $(BUILD_DIR)/ck-audio-test $(BUILD_DIR)/ck-browser-env-test $(BUILD_DIR)/ck-browser-download-test $(BUILD_DIR)/ck-browser-permission-test $(BUILD_DIR)/ck-browser-history-test $(BUILD_DIR)/ck-browser-zoom-test $(BUILD_DIR)/ck-browser-blocker-test $(BUILD_DIR)/ck-browser-ipc-test $(BUILD_DIR)/ck-browser-wayland-input-test $(BUILD_DIR)/ck-browser-bookmark-test $(BUILD_DIR)/ck-browser-url-test $(VIDEO_TEST_TARGET) $(WL_DMABUF_TEST_TARGET) $(WL_VIDEO_PDF_TEST_TARGET)
 	$(BUILD_DIR)/ck-load-icon-label-state-test
 	if command -v dbus-run-session >/dev/null 2>&1; then \
 		dbus-run-session -- $(BUILD_DIR)/ck-status-test; \
@@ -222,6 +222,8 @@ check: $(BUILD_DIR)/ck-load-icon-label-state-test $(BUILD_DIR)/ck-status-test $(
 	$(BUILD_DIR)/ck-browser-blocker-test
 	$(BUILD_DIR)/ck-browser-ipc-test
 	$(BUILD_DIR)/ck-browser-wayland-input-test
+	$(BUILD_DIR)/ck-browser-bookmark-test
+	$(BUILD_DIR)/ck-browser-url-test
 	@if test -n "$(WL_DMABUF_TEST_TARGET)"; then $(BUILD_DIR)/ck-wayland-dmabuf-test; fi
 	@if test -n "$(WL_VIDEO_PDF_TEST_TARGET)"; then $(BUILD_DIR)/ck-video-pdf-wayland-test; fi
 	python3 tests/check_cde_panel.py
@@ -266,6 +268,17 @@ $(BUILD_DIR)/ck-browser-ipc-test: tests/ck_browser_ipc_test.cpp src/ck-browser/i
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) tests/ck_browser_ipc_test.cpp \
 		src/ck-browser/ipc_server.cpp -o $@
+
+$(BUILD_DIR)/ck-browser-bookmark-test: tests/ck_browser_bookmark_test.cpp src/ck-browser/bookmark_manager.cpp src/ck-browser/bookmark_manager.h src/shared/config_utils.c src/shared/config_utils.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c src/shared/config_utils.c -o $(BUILD_DIR)/ck-browser-bookmark-test-config_utils.o
+	$(CXX) $(CXXFLAGS) tests/ck_browser_bookmark_test.cpp \
+		src/ck-browser/bookmark_manager.cpp $(BUILD_DIR)/ck-browser-bookmark-test-config_utils.o -o $@
+
+$(BUILD_DIR)/ck-browser-url-test: tests/ck_browser_url_test.cpp src/ck-browser/url_utils.cpp src/ck-browser/url_utils.h src/ck-browser/history_manager.cpp src/ck-browser/history_manager.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) tests/ck_browser_url_test.cpp \
+		src/ck-browser/url_utils.cpp src/ck-browser/history_manager.cpp -o $@
 
 $(BUILD_DIR)/ck-pkg-install-test: tests/ck_pkg_install_test.c src/ck-pkg-install/ck-pkg-backend.c src/ck-pkg-install/ck-pkg-backend.h
 	@mkdir -p $(dir $@)
@@ -855,8 +868,11 @@ $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \
     src/ck-browser/wayland_surface.cpp src/ck-browser/wayland_surface.h \
     src/ck-browser/x11_env.c src/ck-browser/x11_env.h \
     src/ck-browser/tab_manager.cpp src/ck-browser/tab_manager.h \
+    src/ck-browser/url_utils.cpp src/ck-browser/url_utils.h \
     src/ck-browser/bookmark_manager.cpp src/ck-browser/bookmark_manager.h \
+    src/ck-browser/bookmark_ui.cpp src/ck-browser/bookmark_ui.h \
     src/ck-browser/ui_builder.cpp src/ck-browser/ui_builder.h \
+    src/ck-browser/browser_ui_bridge.h \
     src/shared/about_dialog.c src/shared/about_dialog.h \
     src/shared/session_utils.c src/shared/session_utils.h \
     src/shared/config_utils.c src/shared/config_utils.h \
@@ -875,6 +891,8 @@ $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \
 	$(CXX) $(CXXFLAGS) -c src/ck-browser/content_blocker.cpp -o $(BUILD_DIR)/ck-browser-content_blocker.o
 	$(CXX) $(CXXFLAGS) -c src/ck-browser/ipc_server.cpp -o $(BUILD_DIR)/ck-browser-ipc_server.o
 	$(CXX) $(CXXFLAGS) -c src/ck-browser/history_manager.cpp -o $(BUILD_DIR)/ck-browser-history_manager.o
+	$(CXX) $(CXXFLAGS) -c src/ck-browser/url_utils.cpp -o $(BUILD_DIR)/ck-browser-url_utils.o
+	$(CXX) $(CXXFLAGS) -c src/ck-browser/bookmark_manager.cpp -o $(BUILD_DIR)/ck-browser-bookmark_manager.o
 	$(CXX) $(CXXFLAGS) -c src/ck-browser/wayland_input.cpp -o $(BUILD_DIR)/ck-browser-wayland_input.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(BROWSER_WL_FLAGS) -c src/ck-browser/wayland_surface.cpp -o $(BUILD_DIR)/ck-browser-wayland_surface.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/history_ui.cpp -o $(BUILD_DIR)/ck-browser-history_ui.o
@@ -882,9 +900,9 @@ $(BIN_DIR)/ck-browser: src/ck-browser/ck-browser.cpp \
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/browser_dialogs.cpp -o $(BUILD_DIR)/ck-browser-browser_dialogs.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/browser_app.cpp -o $(BUILD_DIR)/ck-browser-browser_app.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/tab_manager.cpp -o $(BUILD_DIR)/ck-browser-tab_manager.o
-	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/bookmark_manager.cpp -o $(BUILD_DIR)/ck-browser-bookmark_manager.o
+	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/bookmark_ui.cpp -o $(BUILD_DIR)/ck-browser-bookmark_ui.o
 	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) -c src/ck-browser/ui_builder.cpp -o $(BUILD_DIR)/ck-browser-ui_builder.o
-	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) src/ck-browser/ck-browser.cpp $(BUILD_DIR)/ck-browser-about_dialog.o $(BUILD_DIR)/ck-browser-session_utils.o $(BUILD_DIR)/ck-browser-config_utils.o $(BUILD_DIR)/ck-browser-toolbar_icons.o $(BUILD_DIR)/ck-browser-x11_env.o $(BUILD_DIR)/ck-browser-download_utils.o $(BUILD_DIR)/ck-browser-permission_store.o $(BUILD_DIR)/ck-browser-zoom_store.o $(BUILD_DIR)/ck-browser-error_pages.o $(BUILD_DIR)/ck-browser-content_blocker.o $(BUILD_DIR)/ck-browser-ipc_server.o $(BUILD_DIR)/ck-browser-history_manager.o $(BUILD_DIR)/ck-browser-wayland_input.o $(BUILD_DIR)/ck-browser-wayland_surface.o $(BROWSER_WL_OBJS) $(BUILD_DIR)/ck-browser-history_ui.o $(BUILD_DIR)/ck-browser-preferences_dialog.o $(BUILD_DIR)/ck-browser-browser_dialogs.o $(BUILD_DIR)/ck-browser-browser_app.o $(BUILD_DIR)/ck-browser-tab_manager.o $(BUILD_DIR)/ck-browser-bookmark_manager.o $(BUILD_DIR)/ck-browser-ui_builder.o $(CEF_WRAPPER_LIB) -o $@ $(CDE_LDFLAGS) $(CEF_LDFLAGS) $(CEF_RPATH) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) $(BROWSER_WL_LIBS) $(CEF_LIBS)
+	$(CXX) $(CXXFLAGS) $(CDE_CFLAGS) $(CEF_CFLAGS) $(CEF_WRAPPER_CFLAGS) src/ck-browser/ck-browser.cpp $(BUILD_DIR)/ck-browser-about_dialog.o $(BUILD_DIR)/ck-browser-session_utils.o $(BUILD_DIR)/ck-browser-config_utils.o $(BUILD_DIR)/ck-browser-toolbar_icons.o $(BUILD_DIR)/ck-browser-x11_env.o $(BUILD_DIR)/ck-browser-download_utils.o $(BUILD_DIR)/ck-browser-permission_store.o $(BUILD_DIR)/ck-browser-zoom_store.o $(BUILD_DIR)/ck-browser-error_pages.o $(BUILD_DIR)/ck-browser-content_blocker.o $(BUILD_DIR)/ck-browser-ipc_server.o $(BUILD_DIR)/ck-browser-history_manager.o $(BUILD_DIR)/ck-browser-url_utils.o $(BUILD_DIR)/ck-browser-wayland_input.o $(BUILD_DIR)/ck-browser-wayland_surface.o $(BROWSER_WL_OBJS) $(BUILD_DIR)/ck-browser-history_ui.o $(BUILD_DIR)/ck-browser-preferences_dialog.o $(BUILD_DIR)/ck-browser-browser_dialogs.o $(BUILD_DIR)/ck-browser-browser_app.o $(BUILD_DIR)/ck-browser-tab_manager.o $(BUILD_DIR)/ck-browser-bookmark_manager.o $(BUILD_DIR)/ck-browser-bookmark_ui.o $(BUILD_DIR)/ck-browser-ui_builder.o $(CEF_WRAPPER_LIB) -o $@ $(CDE_LDFLAGS) $(CEF_LDFLAGS) $(CEF_RPATH) $(CDE_LIBS) $(if $(CAIRO_LIBS),$(CAIRO_LIBS),-lcairo) $(BROWSER_WL_LIBS) $(CEF_LIBS)
 
 # ck-todo-gui (Kanban + sortable table GUI counterpart to ck-todo)
 CK_TODO_CORE_SRCS := src/ck-todo-gui/todo_model.cpp \

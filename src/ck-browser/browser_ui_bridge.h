@@ -8,10 +8,75 @@
 #include <functional>
 #include <string>
 
+#include "url_utils.h"
+
 struct BrowserTab;
 
-// Bridge header that documents the UI helpers BrowserClient eventually needs.
-std::string normalize_url(const char *input);
+// Bridge header that documents the UI helpers shared across modules.
+extern const char *kInitialBrowserUrl;
+char *xm_name(const char *name);
+std::string load_homepage_file();
+bool parse_startup_url_arg(int argc, char *argv[], std::string *out_url);
+
+void on_tab_destroyed(Widget w, XtPointer client_data, XtPointer call_data);
+void on_browser_resize(Widget w, XtPointer client_data, XtPointer call_data);
+void on_browser_area_button_press(Widget w, XtPointer client_data, XEvent *event, Boolean *continue_to_dispatch);
+
+void on_new_window(Widget, XtPointer, XtPointer);
+void on_new_private_window(Widget, XtPointer, XtPointer);
+void on_allow_blocked_popups(Widget, XtPointer, XtPointer);
+void on_new_tab(Widget, XtPointer, XtPointer);
+void on_reopen_closed_tab(Widget, XtPointer, XtPointer);
+void on_close_tab(Widget, XtPointer, XtPointer);
+void on_open_file_menu(Widget, XtPointer, XtPointer);
+void on_save_page_menu(Widget, XtPointer, XtPointer);
+void on_print_menu(Widget, XtPointer, XtPointer);
+void on_print_pdf_menu(Widget, XtPointer, XtPointer);
+void on_open_downloads_menu(Widget, XtPointer, XtPointer);
+void on_security_status_activate(Widget, XtPointer, XtPointer);
+void on_edit_cut(Widget, XtPointer, XtPointer);
+void on_edit_copy(Widget, XtPointer, XtPointer);
+void on_edit_paste(Widget, XtPointer, XtPointer);
+void on_edit_select_all(Widget, XtPointer, XtPointer);
+void on_copy_page_link(Widget, XtPointer, XtPointer);
+void on_toggle_reader_mode(Widget, XtPointer, XtPointer);
+void on_find_in_page_menu(Widget, XtPointer, XtPointer);
+void on_find_text_changed(Widget, XtPointer, XtPointer);
+void on_find_activate(Widget, XtPointer, XtPointer);
+void on_find_key_press(Widget, XtPointer, XEvent *, Boolean *);
+void on_find_next(Widget, XtPointer, XtPointer);
+void on_find_prev(Widget, XtPointer, XtPointer);
+void on_find_match_case(Widget, XtPointer, XtPointer);
+void on_find_close(Widget, XtPointer, XtPointer);
+void on_open_preferences_menu(Widget, XtPointer, XtPointer);
+void on_open_history_menu(Widget, XtPointer, XtPointer);
+void on_toggle_bookmarks_bar(Widget, XtPointer, XtPointer);
+void on_toggle_status_bar(Widget, XtPointer, XtPointer);
+void on_toggle_fullscreen(Widget, XtPointer, XtPointer);
+void on_view_page_source(Widget, XtPointer, XtPointer);
+void on_view_devtools(Widget, XtPointer, XtPointer);
+void on_help_view(Widget, XtPointer, XtPointer);
+void on_help_about(Widget, XtPointer, XtPointer);
+void on_back(Widget, XtPointer, XtPointer);
+void on_forward(Widget, XtPointer, XtPointer);
+void on_back_button_press(Widget, XtPointer, XEvent *, Boolean *);
+void on_forward_button_press(Widget, XtPointer, XEvent *, Boolean *);
+void on_reload(Widget, XtPointer, XtPointer);
+void on_home(Widget, XtPointer, XtPointer);
+void on_home_button_press(Widget, XtPointer, XEvent *, Boolean *);
+void on_url_activate(Widget, XtPointer, XtPointer);
+void on_url_focus(Widget, XtPointer, XtPointer);
+void on_url_button_press(Widget, XtPointer, XEvent *, Boolean *);
+void on_zoom_in(Widget, XtPointer, XtPointer);
+void on_zoom_out(Widget, XtPointer, XtPointer);
+void on_zoom_reset(Widget, XtPointer, XtPointer);
+void on_menu_exit(Widget, XtPointer, XtPointer);
+void on_enter_url(Widget, XtPointer, XtPointer);
+void on_go_back_menu(Widget, XtPointer, XtPointer);
+void on_go_forward_menu(Widget, XtPointer, XtPointer);
+void on_reload_menu(Widget, XtPointer, XtPointer);
+void on_restore_session(Widget, XtPointer, XtPointer);
+
 void open_url_in_new_tab(const std::string &url, bool select);
 void schedule_theme_color_request(BrowserTab *tab, int delay_ms);
 void apply_tab_theme_colors(BrowserTab *tab, bool active);
@@ -31,7 +96,6 @@ void update_find_result_ui(BrowserTab *tab, int count, int active_ordinal, bool 
 bool handle_browser_keyboard_shortcut(int windows_key_code, uint32_t modifiers);
 BrowserTab *get_selected_tab();
 BrowserTab *get_current_tab();
-std::string extract_host_from_url(const std::string &url);
 void select_tab_page(BrowserTab *tab);
 void load_url_for_tab(BrowserTab *tab, const std::string &url);
 void resize_devtools_to_area(BrowserTab *tab, const char *reason);

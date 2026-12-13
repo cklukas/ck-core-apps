@@ -1,7 +1,8 @@
 #include "bookmark_manager.h"
 
-#include <Xm/Xm.h>
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
 #include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -20,7 +21,6 @@ extern "C" {
 #ifdef __cplusplus
 }
 #endif
-#include "browser_ui_bridge.h"
 
 namespace {
 constexpr const char *kBookmarksFileName = "bookmarks.html";
@@ -29,17 +29,14 @@ std::unique_ptr<BookmarkGroup> g_bookmark_root;
 BookmarkGroup *g_selected_bookmark_group = NULL;
 char g_bookmarks_file_path[PATH_MAX] = "";
 bool g_bookmarks_path_ready = false;
-time_t g_bookmarks_file_mtime = 0;
 }
 
 static void ensure_path_directory(const char *path);
-static time_t get_file_mtime(const char *path);
 static std::string base64_encode(const std::vector<unsigned char> &data);
 static bool base64_decode(const std::string &input, std::vector<unsigned char> &output);
 static bool extract_base64_payload(const std::string &value, std::string &out_payload);
 static BookmarkGroup *find_or_create_child_group(BookmarkGroup *parent, const std::string &name);
-static void write_group_contents(FILE *f, BookmarkGroup *group, int indent);
-static void write_indent(FILE *f, int indent);
+static void append_group_contents(std::string &out, BookmarkGroup *group, int indent);
 
 BookmarkGroup *add_bookmark_group(BookmarkGroup *parent, const char *name)
 {
@@ -215,13 +212,6 @@ void remove_bookmark_group_from_parent(BookmarkGroup *parent, BookmarkGroup *gro
     }
 }
 
-static void write_indent(FILE *f, int indent)
-{
-    for (int i = 0; i < indent; ++i) {
-        fputc(' ', f);
-    }
-}
-
 std::string escape_html(const std::string &input)
 {
     std::string output;
@@ -238,11 +228,106 @@ std::string escape_html(const std::string &input)
     return output;
 }
 
-static void write_bookmark_entry(FILE *f, BookmarkEntry *entry, int indent)
+static void append_utf8_codepoint(std::string &out, uint32_t cp)
 {
-    if (!f || !entry) return;
+    if (cp <= 0x7F) {
+        out.push_back((char)cp);
+    } else if (cp <= 0x7FF) {
+        out.push_back((char)(0xC0 | (cp >> 6)));
+        out.push_back((char)(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0xFFFF) {
+        out.push_back((char)(0xE0 | (cp >> 12)));
+        out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back((char)(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0x10FFFF) {
+        out.push_back((char)(0xF0 | (cp >> 18)));
+        out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back((char)(0x80 | (cp & 0x3F)));
+    }
+}
+
+static bool parse_numeric_entity(const std::string &entity, uint32_t *out_cp)
+{
+    if (entity.size() < 2 || entity[0] != '#') return false;
+    bool hex = (entity[1] == 'x' || entity[1] == 'X');
+    size_t pos = hex ? 2 : 1;
+    if (pos >= entity.size()) return false;
+    uint32_t cp = 0;
+    for (; pos < entity.size(); ++pos) {
+        char c = entity[pos];
+        uint32_t digit = 0;
+        if (c >= '0' && c <= '9') {
+            digit = (uint32_t)(c - '0');
+        } else if (hex && c >= 'a' && c <= 'f') {
+            digit = (uint32_t)(c - 'a' + 10);
+        } else if (hex && c >= 'A' && c <= 'F') {
+            digit = (uint32_t)(c - 'A' + 10);
+        } else {
+            return false;
+        }
+        cp = cp * (hex ? 16u : 10u) + digit;
+        if (cp > 0x10FFFFu) return false;
+    }
+    if (cp == 0 || (cp >= 0xD800u && cp <= 0xDFFFu)) return false;
+    if (out_cp) *out_cp = cp;
+    return true;
+}
+
+std::string unescape_html(const std::string &input)
+{
+    if (input.find('&') == std::string::npos) return input;
+    std::string output;
+    output.reserve(input.size());
+    size_t i = 0;
+    while (i < input.size()) {
+        if (input[i] == '&') {
+            size_t semi = input.find(';', i + 1);
+            if (semi != std::string::npos && semi - i <= 10) {
+                std::string entity = input.substr(i + 1, semi - i - 1);
+                if (entity == "amp") {
+                    output.push_back('&');
+                    i = semi + 1;
+                    continue;
+                }
+                if (entity == "lt") {
+                    output.push_back('<');
+                    i = semi + 1;
+                    continue;
+                }
+                if (entity == "gt") {
+                    output.push_back('>');
+                    i = semi + 1;
+                    continue;
+                }
+                if (entity == "quot") {
+                    output.push_back('\"');
+                    i = semi + 1;
+                    continue;
+                }
+                if (entity == "apos") {
+                    output.push_back('\'');
+                    i = semi + 1;
+                    continue;
+                }
+                uint32_t cp = 0;
+                if (parse_numeric_entity(entity, &cp)) {
+                    append_utf8_codepoint(output, cp);
+                    i = semi + 1;
+                    continue;
+                }
+            }
+        }
+        output.push_back(input[i++]);
+    }
+    return output;
+}
+
+static void append_bookmark_entry(std::string &out, BookmarkEntry *entry, int indent)
+{
+    if (!entry) return;
     time_t now = time(NULL);
-    write_indent(f, indent);
+    out.append((size_t)indent, ' ');
     std::string icon_attr;
     if (!entry->icon_png.empty()) {
         std::string encoded = base64_encode(entry->icon_png);
@@ -250,59 +335,77 @@ static void write_bookmark_entry(FILE *f, BookmarkEntry *entry, int indent)
         icon_attr += encoded;
         icon_attr += "\"";
     }
-    fprintf(f,
-            "<DT><A HREF=\"%s\" ADD_DATE=\"%lld\" LAST_MODIFIED=\"%lld\" LAST_VISIT=\"%lld\" SHOW_IN_MENU=\"%d\"%s>%s</A>\n",
-            escape_html(entry->url).c_str(),
-            (long long)now,
-            (long long)now,
-            (long long)now,
-            entry->show_in_menu ? 1 : 0,
-            icon_attr.c_str(),
-            escape_html(entry->name).c_str());
+    char ts_buf[128];
+    snprintf(ts_buf, sizeof(ts_buf),
+             "\" ADD_DATE=\"%lld\" LAST_MODIFIED=\"%lld\" LAST_VISIT=\"%lld\" SHOW_IN_MENU=\"%d\"",
+             (long long)now,
+             (long long)now,
+             (long long)now,
+             entry->show_in_menu ? 1 : 0);
+    out += "<DT><A HREF=\"";
+    out += escape_html(entry->url);
+    out += ts_buf;
+    out += icon_attr;
+    out += ">";
+    out += escape_html(entry->name);
+    out += "</A>\n";
 }
 
-static void write_group_contents(FILE *f, BookmarkGroup *group, int indent)
+static void append_group_contents(std::string &out, BookmarkGroup *group, int indent)
 {
-    if (!f || !group) return;
+    if (!group) return;
     time_t now = time(NULL);
+    char ts_buf[96];
+    snprintf(ts_buf, sizeof(ts_buf),
+             "<DT><H3 ADD_DATE=\"%lld\" LAST_MODIFIED=\"%lld\">",
+             (long long)now,
+             (long long)now);
     for (const auto &child : group->children) {
         if (!child) continue;
-        write_indent(f, indent);
-        fprintf(f,
-                "<DT><H3 ADD_DATE=\"%lld\" LAST_MODIFIED=\"%lld\">%s</H3>\n",
-                (long long)now,
-                (long long)now,
-                escape_html(child->name).c_str());
-        write_indent(f, indent);
-        fprintf(f, "<DL><p>\n");
-        write_group_contents(f, child.get(), indent + 4);
-        write_indent(f, indent);
-        fprintf(f, "</DL><p>\n");
+        out.append((size_t)indent, ' ');
+        out += ts_buf;
+        out += escape_html(child->name);
+        out += "</H3>\n";
+        out.append((size_t)indent, ' ');
+        out += "<DL><p>\n";
+        append_group_contents(out, child.get(), indent + 4);
+        out.append((size_t)indent, ' ');
+        out += "</DL><p>\n";
     }
     for (const auto &entry : group->entries) {
         if (!entry) continue;
-        write_bookmark_entry(f, entry.get(), indent);
+        append_bookmark_entry(out, entry.get(), indent);
     }
+}
+
+std::string serialize_netscape_bookmarks(BookmarkGroup *root)
+{
+    if (!root) return std::string();
+    std::string out =
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n"
+        "<!-- This is an automatically generated file.\n"
+        "     It will be read and overwritten.\n"
+        "     DO NOT EDIT! -->\n"
+        "<HTML>\n"
+        "<HEAD>\n"
+        "<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n"
+        "<TITLE>Bookmarks</TITLE>\n"
+        "</HEAD>\n"
+        "<BODY>\n"
+        "<H1>Bookmarks</H1>\n\n"
+        "<DL><p>\n";
+    append_group_contents(out, root, 4);
+    out += "</DL><p>\n</BODY>\n</HTML>\n";
+    return out;
 }
 
 static void write_netscape_bookmarks(FILE *f, BookmarkGroup *root)
 {
     if (!f || !root) return;
-    fprintf(f,
-            "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n"
-            "<!-- This is an automatically generated file.\n"
-            "     It will be read and overwritten.\n"
-            "     DO NOT EDIT! -->\n"
-            "<HTML>\n"
-            "<HEAD>\n"
-            "<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n"
-            "<TITLE>Bookmarks</TITLE>\n"
-            "</HEAD>\n"
-            "<BODY>\n"
-            "<H1>Bookmarks</H1>\n\n"
-            "<DL><p>\n");
-    write_group_contents(f, root, 4);
-    fprintf(f, "</DL><p>\n</BODY>\n</HTML>\n");
+    std::string serialized = serialize_netscape_bookmarks(root);
+    if (!serialized.empty()) {
+        fwrite(serialized.data(), 1, serialized.size(), f);
+    }
 }
 
 static const char kBase64Chars[] =
@@ -449,10 +552,25 @@ static bool parse_attribute_value(const std::string &tag, const char *name, std:
 
 static bool extract_tag_text(const std::string &content, size_t start, const char *closing_tag, size_t &out_end, std::string &out_text)
 {
-    size_t closing = content.find(closing_tag, start);
+    size_t tag_len = strlen(closing_tag);
+    if (tag_len == 0) return false;
+    size_t closing = std::string::npos;
+    for (size_t i = start; i + tag_len <= content.size(); ++i) {
+        bool match = true;
+        for (size_t j = 0; j < tag_len; ++j) {
+            if (std::toupper((unsigned char)content[i + j]) != std::toupper((unsigned char)closing_tag[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            closing = i;
+            break;
+        }
+    }
     if (closing == std::string::npos) return false;
     out_text = content.substr(start, closing - start);
-    out_end = closing + strlen(closing_tag);
+    out_end = closing + tag_len;
     while (!out_text.empty() && isspace((unsigned char)out_text.front())) {
         out_text.erase(out_text.begin());
     }
@@ -482,7 +600,7 @@ static BookmarkGroup *find_or_create_child_group(BookmarkGroup *parent, const st
     return add_bookmark_group(parent, name.c_str());
 }
 
-static void parse_netscape_bookmarks(const std::string &content, BookmarkGroup *root)
+void parse_netscape_bookmarks(const std::string &content, BookmarkGroup *root)
 {
     if (!root) {
         fprintf(stderr, "[bookmark_manager] parse_netscape_bookmarks called with null root\n");
@@ -543,7 +661,7 @@ static void parse_netscape_bookmarks(const std::string &content, BookmarkGroup *
             size_t end_pos;
             if (extract_tag_text(content, gt + 1, "</H3>", end_pos, folder_name)) {
                 BookmarkGroup *parent = stack.back();
-                std::string trimmed = trim_whitespace(folder_name);
+                std::string trimmed = unescape_html(trim_whitespace(folder_name));
                 BookmarkGroup *child = find_or_create_child_group(parent, trimmed);
                 if (child) {
                     if (stack.size() < kBookmarkParseMaxStack) {
@@ -569,8 +687,8 @@ static void parse_netscape_bookmarks(const std::string &content, BookmarkGroup *
                 BookmarkGroup *current = stack.back();
                 if (!current) current = root;
                 auto entry = std::make_unique<BookmarkEntry>();
-                entry->name = trim_whitespace(link_text);
-                entry->url = href;
+                entry->name = unescape_html(trim_whitespace(link_text));
+                entry->url = unescape_html(href);
                 entry->show_in_menu = (show_in_menu == "1" || show_in_menu == "true" || show_in_menu == "yes");
                 if (!icon_value.empty()) {
                     std::string payload;
@@ -601,24 +719,21 @@ const char *get_bookmarks_file_path()
     return g_bookmarks_file_path;
 }
 
-static time_t get_file_mtime(const char *path)
-{
-    if (!path || path[0] == '\0') return 0;
-    struct stat st;
-    if (stat(path, &st) == 0) {
-        return st.st_mtime;
-    }
-    return 0;
-}
-
 static void ensure_path_directory(const char *path)
 {
     if (!path || path[0] == '\0') return;
-    char *sep = const_cast<char *>(strrchr(path, '/'));
-    if (!sep) return;
-    *sep = '\0';
-    mkdir(path, 0755);
-    *sep = '/';
+    std::string dir(path);
+    size_t slash = dir.rfind('/');
+    if (slash == std::string::npos || slash == 0) return;
+    dir.resize(slash);
+    for (size_t pos = 1; pos <= dir.size(); ++pos) {
+        if (pos == dir.size() || dir[pos] == '/') {
+            std::string prefix = dir.substr(0, pos);
+            if (!prefix.empty()) {
+                mkdir(prefix.c_str(), 0755);
+            }
+        }
+    }
 }
 
 void save_bookmarks_to_file()
@@ -631,17 +746,14 @@ void save_bookmarks_to_file()
     if (!f) return;
     write_netscape_bookmarks(f, g_bookmark_root.get());
     fclose(f);
-    g_bookmarks_file_mtime = get_file_mtime(path);
 }
 
 std::unique_ptr<BookmarkGroup> load_bookmarks_from_file()
 {
     const char *path = get_bookmarks_file_path();
     if (!path || path[0] == '\0') return nullptr;
-    time_t new_mtime = get_file_mtime(path);
     FILE *f = fopen(path, "rb");
     if (!f) {
-        g_bookmarks_file_mtime = new_mtime;
         return nullptr;
     }
     std::string content;
@@ -654,7 +766,6 @@ std::unique_ptr<BookmarkGroup> load_bookmarks_from_file()
     auto root = std::make_unique<BookmarkGroup>();
     root->name = "Bookmarks Menu";
     parse_netscape_bookmarks(content, root.get());
-    g_bookmarks_file_mtime = new_mtime;
     if (root->children.empty() && root->entries.empty()) {
         return create_default_bookmark_tree();
     }

@@ -78,19 +78,19 @@
 - [x] Expose methods for adding/updating bookmarks, moving entries between folders, renaming/deleting folders, and returning favorites/groups for UI consumption.
 - [x] Keep file-path, serialization, and caching details internal; only expose high-level mutation and query APIs.
 
-## Phase 4 – `UiBuilder`
-- [ ] Factor all menu/tab bar builders, dialogs (Add Bookmark, Bookmark Manager), and widget helpers into `ui_builder.*`, using `TabManager`/`BookmarkManager` APIs for data.
+## Phase 4 – `UiBuilder` / `bookmark_ui`
+- [x] Factor all menu/tab bar builders, dialogs (Add Bookmark, Bookmark Manager), and widget helpers into `ui_builder.*` / `bookmark_ui.*`, using `TabManager`/`BookmarkManager` APIs for data.
   - [x] Move the menu/toolbar/status bar builders and navigation menu setup into `ui_builder.*`, wiring TabManager handles and forwarding callbacks via UiBuilder helpers.
-  - [ ] Relocate the bookmark dialogs (`show_add_bookmark_dialog`, `show_bookmark_manager_dialog`, related callbacks) and their context structs into `ui_builder.*`.
-  - [ ] Update `ck-browser.cpp` to call `UiBuilder` APIs instead of embedding these builders directly, keeping widget-specific state localized.
-- [ ] Maintain Xm-based layout code here; the module should register callbacks that call back into the managers rather than mutating globals.
-- [ ] Move dialog contexts (`BookmarkDialogContext`, manager contexts) under this module so state stays alongside the widgets they own.
+  - [x] Relocate the bookmark dialogs (`ck_browser_show_add_bookmark_dialog`, `ck_browser_show_bookmark_manager_dialog`, related callbacks), bookmark menu/bar builders, and file monitor into `bookmark_ui.*`.
+  - [x] Update `ck-browser.cpp` to call `UiBuilder` and `bookmark_ui` APIs instead of embedding these builders directly, keeping widget-specific state localized.
+- [x] Maintain Xm-based layout code here; the module registers callbacks that call back into the managers rather than mutating globals.
+- [x] Move dialog contexts (`BookmarkDialogContext`, manager contexts) under `bookmark_ui.*` so state stays alongside the widgets they own.
 
 ## Phase 5 – Integration & polish
-- [ ] Wire the new modules together through thin glue in `ck-browser.cpp`, keeping that file as the bootstrap/permutation layer.
-- [ ] Update build targets (Makefile) to compile the new sources and remove redundant global header clutter.
-- [ ] Run `make` and quickly smoke-test bookmarks, menus, and tab navigation to ensure behavior is preserved.
+- [x] Wire the new modules together through clean glue in `ck-browser.cpp` and centralize cross-module declarations in `browser_ui_bridge.h` / `url_utils.h`, removing scattered `extern` declarations from `ui_builder.cpp`, `tab_manager.cpp`, and `browser_app.cpp`.
+- [x] Update build targets (`Makefile`) to compile `bookmark_ui.cpp` and `url_utils.cpp`, build `bookmark_manager.cpp` without CEF/Motif flags, and remove redundant global header clutter.
+- [x] Add CEF-free unit-test harnesses wired into `make check`: `ck-browser-bookmark-test` (Netscape bookmark HTML parse/serialize roundtrips, HTML escaping/unescaping, nested folders, tree mutations) and `ck-browser-url-test` (URL normalization, host extraction, path percent-encoding, and UTF-8 percent-decoding).
 
 ## Follow-up
-- [ ] Revisit any remaining static/global helpers and move them into the relevant module; aim for zero usage of `extern` globals outside configuration constants.
-- [ ] Consider adding unit-test harnesses for serialization and bookmark logic once the modules are separated.
+- [x] Revisit remaining scattered `extern` declarations across `src/ck-browser/` modules; keep only configuration constants (`kInitialBrowserUrl`, `ck_motif_prefer_x11`) and `g_cef_app`.
+- [x] Add unit-test harnesses for Netscape bookmark serialization and URL utilities once the modules are separated.

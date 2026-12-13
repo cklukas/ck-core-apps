@@ -14,69 +14,10 @@
 #include <Xm/ToggleBG.h>
 #include <Xm/ToggleB.h>
 
+#include "bookmark_ui.h"
 #include "tab_manager.h"
 #include "browser_ui_bridge.h"
 #include "../shared/toolbar_icons.h"
-
-extern void on_new_window(Widget, XtPointer, XtPointer);
-extern void on_new_private_window(Widget, XtPointer, XtPointer);
-extern void on_allow_blocked_popups(Widget, XtPointer, XtPointer);
-extern void on_new_tab(Widget, XtPointer, XtPointer);
-extern void on_reopen_closed_tab(Widget, XtPointer, XtPointer);
-extern void on_close_tab(Widget, XtPointer, XtPointer);
-extern void on_open_file_menu(Widget, XtPointer, XtPointer);
-extern void on_save_page_menu(Widget, XtPointer, XtPointer);
-extern void on_print_menu(Widget, XtPointer, XtPointer);
-extern void on_print_pdf_menu(Widget, XtPointer, XtPointer);
-extern void on_open_downloads_menu(Widget, XtPointer, XtPointer);
-extern void on_security_status_activate(Widget, XtPointer, XtPointer);
-extern void on_edit_cut(Widget, XtPointer, XtPointer);
-extern void on_edit_copy(Widget, XtPointer, XtPointer);
-extern void on_edit_paste(Widget, XtPointer, XtPointer);
-extern void on_edit_select_all(Widget, XtPointer, XtPointer);
-extern void on_copy_page_link(Widget, XtPointer, XtPointer);
-extern void on_toggle_reader_mode(Widget, XtPointer, XtPointer);
-extern void on_find_in_page_menu(Widget, XtPointer, XtPointer);
-extern void on_find_text_changed(Widget, XtPointer, XtPointer);
-extern void on_find_activate(Widget, XtPointer, XtPointer);
-extern void on_find_key_press(Widget, XtPointer, XEvent *, Boolean *);
-extern void on_find_next(Widget, XtPointer, XtPointer);
-extern void on_find_prev(Widget, XtPointer, XtPointer);
-extern void on_find_match_case(Widget, XtPointer, XtPointer);
-extern void on_find_close(Widget, XtPointer, XtPointer);
-extern void on_open_preferences_menu(Widget, XtPointer, XtPointer);
-extern void on_open_history_menu(Widget, XtPointer, XtPointer);
-extern void on_add_bookmark_menu(Widget, XtPointer, XtPointer);
-extern void on_open_bookmark_manager_menu(Widget, XtPointer, XtPointer);
-extern void on_bookmark_star_activate(Widget, XtPointer, XtPointer);
-extern void on_toggle_bookmarks_bar(Widget, XtPointer, XtPointer);
-extern void on_toggle_status_bar(Widget, XtPointer, XtPointer);
-extern void on_toggle_fullscreen(Widget, XtPointer, XtPointer);
-extern void on_view_page_source(Widget, XtPointer, XtPointer);
-extern void on_view_devtools(Widget, XtPointer, XtPointer);
-extern void on_help_view(Widget, XtPointer, XtPointer);
-extern void on_help_about(Widget, XtPointer, XtPointer);
-extern void on_back(Widget, XtPointer, XtPointer);
-extern void on_forward(Widget, XtPointer, XtPointer);
-extern void on_back_button_press(Widget, XtPointer, XEvent *, Boolean *);
-extern void on_forward_button_press(Widget, XtPointer, XEvent *, Boolean *);
-extern void on_reload(Widget, XtPointer, XtPointer);
-extern void on_home(Widget, XtPointer, XtPointer);
-extern void on_home_button_press(Widget, XtPointer, XEvent *, Boolean *);
-extern void on_url_activate(Widget, XtPointer, XtPointer);
-extern void on_url_focus(Widget, XtPointer, XtPointer);
-extern void on_url_button_press(Widget, XtPointer, XEvent *, Boolean *);
-extern void on_zoom_in(Widget, XtPointer, XtPointer);
-extern void on_zoom_out(Widget, XtPointer, XtPointer);
-extern void on_zoom_reset(Widget, XtPointer, XtPointer);
-extern void on_menu_exit(Widget, XtPointer, XtPointer);
-extern void on_enter_url(Widget, XtPointer, XtPointer);
-extern void on_go_back_menu(Widget, XtPointer, XtPointer);
-extern void on_go_forward_menu(Widget, XtPointer, XtPointer);
-extern void on_reload_menu(Widget, XtPointer, XtPointer);
-extern void on_restore_session(Widget, XtPointer, XtPointer);
-extern char *xm_name(const char *name);
-extern const char *kInitialBrowserUrl;
 
 namespace {
 static XmString make_string_internal(const char *text)

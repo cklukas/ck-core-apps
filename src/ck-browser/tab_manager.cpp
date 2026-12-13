@@ -58,11 +58,13 @@ int desired_favicon_size()
     return size;
 }
 
-extern const char *kInitialBrowserUrl;
-extern void on_tab_destroyed(Widget w, XtPointer client_data, XtPointer call_data);
-extern void on_browser_resize(Widget w, XtPointer client_data, XtPointer call_data);
-extern void on_browser_area_button_press(Widget w, XtPointer client_data, XEvent *event, Boolean *continue_to_dispatch);
-extern char *xm_name(const char *name);
+const char *display_url_for_tab(const BrowserTab *tab)
+{
+    if (!tab) return kInitialBrowserUrl;
+    if (!tab->current_url.empty()) return tab->current_url.c_str();
+    if (!tab->pending_url.empty()) return tab->pending_url.c_str();
+    return kInitialBrowserUrl;
+}
 
 TabManager &TabManager::instance()
 {
@@ -116,14 +118,6 @@ bool tab_is_alive(const BrowserTab *tab)
         if (entry.get() == tab) return true;
     }
     return false;
-}
-
-const char *display_url_for_tab(const BrowserTab *tab)
-{
-    if (!tab) return kInitialBrowserUrl;
-    if (!tab->current_url.empty()) return tab->current_url.c_str();
-    if (!tab->pending_url.empty()) return tab->pending_url.c_str();
-    return kInitialBrowserUrl;
 }
 
 void remove_favicon_cache_entry(const std::string &key)

@@ -38,7 +38,6 @@ In addition to a C compiler (`gcc-14` / `clang`), C++20 compiler (`g++-14` / `cl
 | `libxfixes-dev`, `libpng-dev` | [`ck-grab`](tools/ck-grab.md) |
 | `libcurl4-openssl-dev`, `libxft-dev`, `libfontconfig1-dev`, `libfreetype-dev` | [`ck-coins`](companions/ck-coins.md), [`ck-sound`](tools/ck-sound.md) (`libcurl`) |
 | Default GM SoundFont (`./download_soundfont.sh`) | [`ck-sound`](tools/ck-sound.md), [`ck-midi`](tools/ck-midi.md), [`ck-audio`](tools/ck-audio.md) (optional at compile time; stages `TimGM6mb.sf2`) |
-| CEF binary archive (`./download_cef.sh`) | [`ck-browser`](companions/ck-browser.md) |
 
 ## ABI preflight and unit checks
 
@@ -50,21 +49,13 @@ Run the standalone unit tests (`tests/ck_load_icon_label_state_test.c`) with:
 make check
 ```
 
-## Building individual tools and `ck-browser`
+## Building individual tools
 
-Any application can be built individually by target name (`ck-about`, `ck-load`, `ck-tasks`, `ck-mixer`, `ck-sound`, `ck-midi`, `ck-audio`, `ck-video`, `ck-clock`, `ck-calc`, `ck-character-map`, `ck-grab`, `ck-view`, `ck-pdf`, `ck-launch`, `ck-polkit-agent`, `ck-status`, `ck-eyes`, `ck-coins`, `ck-nibbles`, `ck-mines`, `ck-cards`, `ck-seabattle`, `ck-plasma-1`, `ck-browser`).
+Any application can be built individually by target name (`ck-about`, `ck-load`, `ck-tasks`, `ck-mixer`, `ck-sound`, `ck-midi`, `ck-audio`, `ck-video`, `ck-clock`, `ck-calc`, `ck-character-map`, `ck-grab`, `ck-view`, `ck-pdf`, `ck-launch`, `ck-polkit-agent`, `ck-status`, `ck-eyes`, `ck-coins`, `ck-nibbles`, `ck-mines`, `ck-cards`, `ck-seabattle`, `ck-plasma-1`).
 
 To stage the default General MIDI SoundFont (`TimGM6mb.sf2`, 5.7 MB, GPL-2.0) into `third_party/soundfonts/` outside Git history so out-of-the-box offline MIDI synthesis is ready immediately, run `./download_soundfont.sh` (or `make stage-soundfont`). Install or remove the MIDI/sound symbolic icons, demo `.mid` files, and staged SoundFont with `make install-midi-assets` / `make uninstall-midi-assets`.
 
-The Chromium Embedded Framework binary archive required by [`ck-browser`](companions/ck-browser.md) is intentionally kept out of Git. Fetch the latest stable `linux64` or `linuxarm64` distribution into `third_party/cef/` before building `all` or `ck-browser`:
-
-```sh
-./download_cef.sh
-make -j6 ck-browser \
-  MOTIF_PREFIX=/opt/ck-core-motif \
-  CDE_PREFIX=/opt/ck-core-cde \
-  CDE_SRC_INC=/path/to/ck-core-cde/cde/include
-```
+**CK Core Browser (`ck-browser`)** is now built and updated independently in the standalone [ck-core-browser](https://github.com/cklukas/ck-core-browser) repository.
 
 ## Make variables
 

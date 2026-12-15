@@ -75,9 +75,9 @@ make -j6 \
 Binaries are placed in `build/bin`. Each program has its own optional library
 dependencies (D-Bus, Cairo, PulseAudio, Poppler, FFmpeg, FluidSynth, Wayland,
 libxcrypt and others). The [build guide](docs/build.md) lists which package
-each program needs. `ck-browser` also needs the CEF binary archive
-(`./download_cef.sh`), and the MIDI tools use the General MIDI SoundFont from
-`./download_soundfont.sh`.
+each program needs. The MIDI tools use the General MIDI SoundFont from
+`./download_soundfont.sh`. **CK Core Browser (`ck-browser`)** is maintained
+separately in the standalone `ck-core-browser` repository.
 
 The build compiles and runs an ABI preflight before producing applications.
 GitHub and rpi4 CI both build the latest CK Core Motif and CK Core CDE first,

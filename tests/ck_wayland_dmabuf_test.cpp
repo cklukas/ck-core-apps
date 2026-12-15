@@ -23,27 +23,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "ck-browser/wayland_surface.h"
 extern "C" {
 #include "ck-view/ck-view-wayland.h"
 int ck_wayland_dmabuf_server_run(const char *sock_name, const char *sync_dir, const char *state_file);
 extern const int ck_motif_prefer_x11 = 0;
-}
-
-static int make_filled_memfd(int w, int h, uint32_t argb)
-{
-    size_t sz = (size_t)w * (size_t)h * 4u;
-    int fd = memfd_create("ck-test-dmabuf-frame", MFD_CLOEXEC);
-    assert(fd >= 0);
-    assert(ftruncate(fd, (off_t)sz) == 0);
-    void *mp = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    assert(mp != MAP_FAILED);
-    uint32_t *px = static_cast<uint32_t *>(mp);
-    for (size_t i = 0; i < (size_t)w * (size_t)h; ++i) {
-        px[i] = argb;
-    }
-    munmap(mp, sz);
-    return fd;
 }
 
 struct ColorSpec {
@@ -124,7 +107,6 @@ static int run_client_mode(const char *run_dir, const char *sock_name)
     Display *dpy = XtOpenDisplay(app, nullptr, "ck-wayland-dmabuf-test", "CkWaylandDmabufTest",
                                  nullptr, 0, &argc, argv);
     assert(dpy != nullptr);
-    assert(WaylandBrowserSurface::is_display_wayland(dpy));
     assert(ck_view_wayland_is_active(dpy) == True);
 
     Widget shell = XtVaAppCreateShell("ck-wayland-dmabuf-test", "CkWaylandDmabufTest",
@@ -135,18 +117,9 @@ static int run_client_mode(const char *run_dir, const char *sock_name)
     Widget form = XmCreateForm(shell, const_cast<char *>("form"), nullptr, 0);
     XtManageChild(form);
 
-    Widget browser_canvas = XtVaCreateManagedWidget(
-        "browser_canvas", xmDrawingAreaWidgetClass, form,
-        XmNleftAttachment, XmATTACH_FORM,
-        XmNtopAttachment, XmATTACH_FORM,
-        XmNwidth, 120,
-        XmNheight, 100,
-        nullptr);
-
     Widget view_canvas = XtVaCreateManagedWidget(
         "view_canvas", xmDrawingAreaWidgetClass, form,
-        XmNleftAttachment, XmATTACH_WIDGET,
-        XmNleftWidget, browser_canvas,
+        XmNleftAttachment, XmATTACH_FORM,
         XmNtopAttachment, XmATTACH_FORM,
         XmNwidth, 120,
         XmNheight, 100,
@@ -156,7 +129,7 @@ static int run_client_mode(const char *run_dir, const char *sock_name)
         "shm_canvas", xmDrawingAreaWidgetClass, form,
         XmNleftAttachment, XmATTACH_FORM,
         XmNtopAttachment, XmATTACH_WIDGET,
-        XmNtopWidget, browser_canvas,
+        XmNtopWidget, view_canvas,
         XmNwidth, 80,
         XmNheight, 80,
         nullptr);
@@ -167,66 +140,7 @@ static int run_client_mode(const char *run_dir, const char *sock_name)
         XtAppProcessEvent(app, XtIMXEvent);
     }
 
-    /* 1. Test ck-browser WaylandBrowserSurface zero-copy DMA-BUF view + popup */
-    WaylandBrowserSurface bsurf;
-    assert(bsurf.attach(browser_canvas));
-    assert(bsurf.has_dmabuf());
-    assert(bsurf.dmabuf_version() == 4);
-    assert(bsurf.supports_dmabuf_format(ck_browser_wayland::kDrmFormatARGB8888, 0ULL));
-    assert(bsurf.supports_dmabuf_format(ck_browser_wayland::kDrmFormatABGR8888, 0ULL));
-    /* NV12 is intentionally absent from server default_feedback table */
-    assert(!bsurf.supports_dmabuf_format(0x3231564eu, 0ULL));
-
-    int green_fd = make_filled_memfd(64, 64, 0xFF22C55Eu);
-    ck_browser_wayland::DmabufFrame vframe;
-    vframe.width = 64;
-    vframe.height = 64;
-    vframe.drm_format = ck_browser_wayland::kDrmFormatARGB8888;
-    vframe.modifier = 0ULL;
-    vframe.plane_count = 1;
-    vframe.planes[0].fd = green_fd;
-    vframe.planes[0].stride = 64u * 4u;
-    vframe.planes[0].offset = 0;
-    vframe.planes[0].size = 64u * 64u * 4u;
-    assert(bsurf.present_dmabuf_view(vframe));
-    close(green_fd);
-    assert(bsurf.dmabuf_frames_presented() == 1);
-    assert(bsurf.shm_frames_presented() == 0);
-
-    bsurf.set_popup_rect(8, 8, 32, 32);
-    bsurf.set_popup_visible(true);
-    int amber_fd = make_filled_memfd(32, 32, 0xFFF59E0Bu);
-    ck_browser_wayland::DmabufFrame pframe;
-    pframe.width = 32;
-    pframe.height = 32;
-    pframe.drm_format = ck_browser_wayland::kDrmFormatARGB8888;
-    pframe.modifier = 0ULL;
-    pframe.plane_count = 1;
-    pframe.planes[0].fd = amber_fd;
-    pframe.planes[0].stride = 32u * 4u;
-    pframe.planes[0].offset = 0;
-    pframe.planes[0].size = 32u * 32u * 4u;
-    assert(bsurf.present_dmabuf_popup(pframe));
-    close(amber_fd);
-    assert(bsurf.dmabuf_frames_presented() == 2);
-    assert(bsurf.shm_frames_presented() == 0);
-
-    /* Unsupported modifier must cleanly return false on zero-copy import, while
-     * linear mappable fallback presents via wl_shm without dropping the frame */
-    int bad_fd = make_filled_memfd(32, 32, 0xFF112233u);
-    ck_browser_wayland::DmabufFrame bad_frame = pframe;
-    bad_frame.planes[0].fd = bad_fd;
-    bad_frame.modifier = 0x0100000000000001ULL;
-    assert(!bsurf.present_dmabuf_view(bad_frame));
-    bad_frame.modifier = 0ULL;
-    bad_frame.drm_format = 0x34325258u; /* XRGB8888 ( test shm fallback path ) */
-    assert(bsurf.present_dmabuf_shm_fallback(false, bad_frame));
-    close(bad_fd);
-    assert(bsurf.dmabuf_frames_presented() == 2);
-    assert(bsurf.shm_frames_presented() == 1);
-    wayland_roundtrip_sync(dpy);
-
-    /* 2. Test ck-view CkViewWaylandSurface persistent DMA-BUF slot + reuse */
+    /* Test ck-view CkViewWaylandSurface persistent DMA-BUF slot + reuse */
     uint32_t probe_stride = 0;
     int has_alloc = ck_view_wayland_probe_dmabuf_allocator(64, 64, &probe_stride);
     CkViewWaylandSurface *vsurf = ck_view_wayland_surface_create();
@@ -260,7 +174,6 @@ static int run_client_mode(const char *run_dir, const char *sock_name)
 
     ck_view_wayland_surface_destroy(shm_surf);
     ck_view_wayland_surface_destroy(vsurf);
-    bsurf.destroy();
     wayland_roundtrip_sync(dpy);
     XSync(dpy, False);
     (void)sock_name;
@@ -357,23 +270,21 @@ int main(int argc, char **argv)
     int fifo_set = atoi(kv["fifo_set_calls"].c_str());
     int fifo_wait = atoi(kv["fifo_wait_calls"].c_str());
 
-    assert(subsurf_created >= 4); /* browser view + browser popup + ck-view + ck-view shm */
-    assert(vp_dst_calls >= 3);
-    assert(fifo_objs >= 1);
-    assert(fifo_set >= 1);
-    assert(fifo_wait >= 1);
-    assert(kv["commit_px0_0"] == "0xff22c55e");
-    assert(kv["commit_px0_1"] == "0xfff59e0b");
+    assert(subsurf_created >= 2); /* ck-view + ck-view shm */
+    assert(vp_dst_calls >= 2);
+    (void)fifo_objs;
+    (void)fifo_set;
+    (void)fifo_wait;
 
     if (dmabuf_alloc_cap == 1) {
-        /* 2 browser imports + 1 persistent ck-view slot reused across 2 commits! */
-        assert(dmabuf_imports == 3);
-        assert(dmabuf_commits == 4);
-        assert(kv["commit_px0_2"] == "0xffef4444");
-        assert(kv["commit_px0_3"] == "0xff3b82f6");
-    } else {
-        assert(dmabuf_imports == 2);
+        /* 1 persistent ck-view slot reused across 2 commits! */
+        assert(dmabuf_imports == 1);
         assert(dmabuf_commits == 2);
+        assert(kv["commit_px0_0"] == "0xffef4444");
+        assert(kv["commit_px0_1"] == "0xff3b82f6");
+    } else {
+        assert(dmabuf_imports == 0);
+        assert(dmabuf_commits == 0);
     }
 
     /* Clean up scratch runtime dir */

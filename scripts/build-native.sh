@@ -101,30 +101,9 @@ $output/bin/ck-video
 "
 fi
 
-build_browser="${CK_BUILD_BROWSER:-auto}"
-cef_stage="${CEF_STAGE_DIR:-$apps_source/third_party/cef}"
-use_cef=0
-if [ "$build_browser" = "1" ] || [ "$build_browser" = "true" ]; then
-    if [ ! -f "$cef_stage/lib/libcef.so" ] || [ ! -d "$cef_stage/libcef_dll" ]; then
-        CEF_STAGE_DIR="$cef_stage" "$apps_source/download_cef.sh"
-    fi
-fi
-if [ "$build_browser" != "0" ] && [ -f "$cef_stage/lib/libcef.so" ] && [ -d "$cef_stage/libcef_dll" ]; then
-    use_cef=1
-    native_targets="$native_targets
-$output/bin/ck-browser
-"
-fi
-
-if [ "$use_cef" -eq 1 ]; then
-    make -j4 -C "$apps_source" CC="$cc_bin" CXX="$cxx_bin" BUILD_DIR="$output" \
-        MOTIF_PREFIX="$work/motif-prefix" CDE_PREFIX="$cde_prefix" \
-        CDE_SRC_INC="$cde_source/cde/include" "CEF_DIR=$cef_stage" check $native_targets
-else
-    make -j4 -C "$apps_source" CC="$cc_bin" CXX="$cxx_bin" BUILD_DIR="$output" \
-        MOTIF_PREFIX="$work/motif-prefix" CDE_PREFIX="$cde_prefix" \
-        CDE_SRC_INC="$cde_source/cde/include" check $native_targets
-fi
+make -j4 -C "$apps_source" CC="$cc_bin" CXX="$cxx_bin" BUILD_DIR="$output" \
+    MOTIF_PREFIX="$work/motif-prefix" CDE_PREFIX="$cde_prefix" \
+    CDE_SRC_INC="$cde_source/cde/include" check $native_targets
 
 for executable in $native_targets; do
     test -x "$executable"

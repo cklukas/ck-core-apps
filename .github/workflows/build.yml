@@ -53,24 +53,7 @@ jobs:
             libxrandr-dev libxrender-dev libxss-dev locales m4 ncompress opensp patch pkg-config \
             python3 rpcbind rpcsvc-proto tcl-dev wayland-protocols x11-xserver-utils xauth xbitmaps \
             xfonts-utils xvfb
-      - name: Resolve latest stable CEF version
-        id: cef
-        run: |
-          resolved=$(apps-source/download_cef.sh --dry-run)
-          pkg=$(printf '%s' "$resolved" | cut -f1)
-          sha1=$(printf '%s' "$resolved" | cut -f2)
-          echo "package=$pkg" >> "$GITHUB_OUTPUT"
-          echo "sha1=$sha1" >> "$GITHUB_OUTPUT"
-          echo "Resolved CEF package: $pkg (sha1=$sha1)"
-      - name: Cache staged CEF SDK
-        uses: actions/cache@v4
-        with:
-          path: ${{ github.workspace }}/cef-stage
-          key: cef-linuxarm64-${{ steps.cef.outputs.sha1 }}
-      - name: Build latest Motif, CDE and native apps (including ck-browser)
-        env:
-          CK_BUILD_BROWSER: "1"
-          CEF_STAGE_DIR: ${{ github.workspace }}/cef-stage
+      - name: Build latest Motif, CDE and native apps
         run: |
           apps-source/scripts/build-native.sh \
             "$GITHUB_WORKSPACE/motif-source" \

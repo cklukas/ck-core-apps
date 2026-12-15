@@ -18,7 +18,7 @@ Both [`.github/workflows/build.yml`](https://github.com/cklukas/ck-core-apps/blo
 4. Verifies every native executable and `dtwm` carry `libXm.so.9` in `readelf -dW` and that `motif-abi-check` reports `CK Core Motif ABI 9` at runtime.
 5. Emits `receipt.txt` recording start/end UTC timestamps, elapsed seconds, host kernel, compiler toolchain, exact `apps`, `motif`, and `cde` Git SHA-1 revisions, and SHA-256 digests of every built binary.
 
-[`ck-browser`](companions/ck-browser.md) is omitted from the offline cohort job because its external CEF binary archive is fetched on demand via `./download_cef.sh` rather than stored in Git.
+[`ck-browser`](https://github.com/cklukas/ck-core-browser) is maintained and tested in its own standalone `ck-core-browser` repository with independent CEF/Chromium CI caching.
 
 ### `rpi4` sandbox runtime characteristics
 

@@ -54,7 +54,7 @@ All six companions also render [high-resolution dynamic window icons](dynamic-ic
 | [`ck-load`](companions/ck-load.md) | Six-column segmented meter for CPU, RAM, swap, and 1/5/15-minute load averages. | Minimized or when `dtwm` open-window icons are enabled (`1 s`) |
 | [`ck-eyes`](companions/ck-eyes.md) | Pointer-tracking eyes companion with elliptical and circular geometries. | Shaped 1-bit masked icon while minimized (`50 ms`) |
 | [`ck-coins`](companions/ck-coins.md) | CoinGecko USD spot-price monitor with `flock`-cached responses and `Xft` icon rendering. | Open-window & minimized (selection + 15-minute refresh) |
-| [`ck-browser`](companions/ck-browser.md) | Multi-tab CEF web browser with Netscape bookmarks, theme-colored tabs, TLS status, and DevTools. | Active tab's scaled favicon (`IconPixmapHint` + mask) |
+| [`ck-browser`](https://github.com/cklukas/ck-core-browser) | Multi-tab CEF web browser (now maintained in the standalone `ck-core-browser` repository). | Active tab's scaled favicon (`IconPixmapHint` + mask) |
 
 | Clock & Calendar (`ck-clock`) | System Load (`ck-load`) |
 | --- | --- |

@@ -20,6 +20,8 @@ site:
     links:
       - title: CK Core CDE
         url: https://cklukas.github.io/ck-core-cde/
+      - title: CK Core Browser
+        url: https://cklukas.github.io/ck-core-browser/
       - title: CK Core Motif
         url: https://cklukas.github.io/ck-core-motif/
       - title: ck-core-fs-lib
@@ -62,7 +64,6 @@ nav:
       - docs/companions/ck-load.md
       - docs/companions/ck-eyes.md
       - docs/companions/ck-coins.md
-      - docs/companions/ck-browser.md
   - title: Games & Demos
     pages:
       - docs/games/ck-mines.md

@@ -23,7 +23,7 @@ places and refreshes the icon.
 | [`ck-clock`](companions/ck-clock.md) | Digital LED time band and tear-off calendar tile | Minute change while open, every second while minimized, and icon-state refresh |
 | [`ck-load`](companions/ck-load.md) | Dual vertical CPU and RAM bars with non-jittering label | Every second when minimized or when `dtwm` open-window icons are active |
 | [`ck-eyes`](companions/ck-eyes.md) | Shaped eyes and pupils following the pointer | Every `50 ms` while minimized |
-| [`ck-browser`](companions/ck-browser.md) | Scaled favicon of the active browser tab (with 1-bit alpha mask) | Active tab switch or page favicon change, including open-window icons |
+| [`ck-browser`](https://github.com/cklukas/ck-core-browser) | Scaled favicon of the active browser tab (with 1-bit alpha mask) | Active tab switch or page favicon change, including open-window icons |
 | [`ck-coins`](companions/ck-coins.md) | `Xft`-rendered coin symbol and formatted USD price | Coin selection and 15-minute market-data refresh, including open-window icons |
 | [`ck-midi`](tools/ck-midi.md) | Pixel-digital `MM:SS` playback clock above segmented MIDI channel equalizer bars | Every `50 ms` while playing when minimized or when `dtwm` open-window icons are active |
 | [`ck-audio`](tools/ck-audio.md) | Pixel-digital `MM:SS` playback clock above 8 segmented spectrum analyzer bars with peak-hold dots | Every `50 ms` while playing when minimized or when `dtwm` open-window icons are active |

@@ -1,5 +1,11 @@
 # Changes
 
+## 2026-12-15
+
+- **`ck-browser` extracted to standalone `ck-core-browser` repository**:
+  - Removed `src/ck-browser/`, `download_cef.sh`, `tests/ck_browser_*`, `tests/check_download_cef.py`, `data/applications/ck-browser.desktop`, `docs/companions/ck-browser.md`, and CEF/browser rules from `Makefile`, `scripts/build-native.sh`, and `.github/workflows/build.yml` now that **CK Core Browser** (`ck-browser`) is maintained, updated, and packaged independently in `ck-core-browser`.
+  - Scoped `tests/ck_wayland_dmabuf_test.cpp` to `ck-view` (`CkViewWaylandSurface`) and updated `ckdocs.yml` / `docs/` links to point to `ck-core-browser`.
+
 ## 2026-12-13
 
 - **`ck-browser` / Chromium 158, sandbox hardening, CI & workstation features**:

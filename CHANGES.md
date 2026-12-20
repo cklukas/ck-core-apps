@@ -1,5 +1,10 @@
 # Changes
 
+## 2026-12-20
+
+- **`ck-video` (`src/ck-video/ck-video.c`)**:
+  - Define `_DEFAULT_SOURCE` alongside `_POSIX_C_SOURCE 200809L` so `realpath()` is declared cleanly under GCC 14 (`-Werror=implicit-function-declaration`) when building against the updated CK Core Motif ABI 9 (`53d2835a8`) and CK Core CDE stack.
+
 ## 2026-12-15
 
 - **`ck-browser` extracted to standalone `ck-core-browser` repository**:

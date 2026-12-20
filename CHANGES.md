@@ -2,6 +2,8 @@
 
 ## 2026-12-20
 
+- **Wayland DMA-BUF test harness (`tests/ck_wayland_dmabuf_server.c`)**:
+  - Guard `cm_get_desc` and `wp_color_manager_v1_interface.get_image_description` with `#ifdef WP_COLOR_MANAGER_V1_GET_IMAGE_DESCRIPTION_SINCE_VERSION` so `ck-wayland-dmabuf-test` compiles and passes against `wayland-protocols` 1.44 (Debian 13) where `color-management-v1` v1 does not yet define `get_image_description`.
 - **`ck-video` (`src/ck-video/ck-video.c`)**:
   - Define `_DEFAULT_SOURCE` alongside `_POSIX_C_SOURCE 200809L` so `realpath()` is declared cleanly under GCC 14 (`-Werror=implicit-function-declaration`) when building against the updated CK Core Motif ABI 9 (`53d2835a8`) and CK Core CDE stack.
 

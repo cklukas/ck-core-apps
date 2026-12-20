@@ -823,10 +823,12 @@ static void cm_create_scrgb(struct wl_client *c, struct wl_resource *r, uint32_t
 {
     (void)c; (void)r; (void)id;
 }
+#ifdef WP_COLOR_MANAGER_V1_GET_IMAGE_DESCRIPTION_SINCE_VERSION
 static void cm_get_desc(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *ref)
 {
     (void)c; (void)r; (void)id; (void)ref;
 }
+#endif
 static const struct wp_color_manager_v1_interface g_cm_mgr_impl = {
     .destroy = noop_destroy,
     .get_output = cm_get_output,
@@ -835,7 +837,9 @@ static const struct wp_color_manager_v1_interface g_cm_mgr_impl = {
     .create_icc_creator = cm_create_icc,
     .create_parametric_creator = cm_create_param,
     .create_windows_scrgb = cm_create_scrgb,
+#ifdef WP_COLOR_MANAGER_V1_GET_IMAGE_DESCRIPTION_SINCE_VERSION
     .get_image_description = cm_get_desc,
+#endif
 };
 static void bind_cm(struct wl_client *c, void *d, uint32_t ver, uint32_t id)
 {

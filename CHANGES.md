@@ -2,6 +2,9 @@
 
 ## 2026-12-20
 
+- **`ck-cards` (`src/games/ck-cards/engine/trick/bridge.cpp`, `src/games/ck-cards/engine/bank/poker.cpp`)**:
+  - Guard `s.len[ms]` with `ms < kNT` during Bridge rebidding after a `1 NT` opening so `strainOf(mine.front()) == kNT` (`4`) never indexes past `len[4]` under UBSan.
+  - Return any cards staged by a departing player in Five-Card Draw back to `hand_[seat]` before `Poker::botTurn()` runs the draw phase, preventing lost staged cards and an ASan container-overflow in `poker::eval()` when evaluating a short hand.
 - **Shared game networking (`src/shared/net/ck_net.c`, `tests/ck_net_test.c`)**:
   - Guard `memmove()` / `memcpy()` in `flush_out()`, `ck_net_conn_read()`, and `ck_net_conn_send()` so empty buffers (`c->out == NULL` on a newly connected socket before its first send) never invoke `memmove(NULL, NULL, 0)` (which triggered UBSan `nonnull-attribute` failures in `ck-net-test` under glibc).
   - Copy `struct sockaddr_in` / `struct sockaddr_in6` via `memcpy()` instead of casting `struct sockaddr *` pointers directly, avoiding alignment UB under `-fsanitize=undefined`.

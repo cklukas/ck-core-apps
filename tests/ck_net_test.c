@@ -181,6 +181,20 @@ static void test_discovery(void)
         CHECK(strcmp(h->name, "Anna") == 0);
         CHECK(strcmp(h->info, "Skat, 2 of 3 seats free") == 0);
     }
+    /* Updating beacon info with a short UTF-8 string ending in a multibyte
+     * character must preserve the final character intact. */
+    ck_net_beacon_set_info(b, "Men\xC3\xBC");
+    ck_net_finder_ask(f);
+    for (int i = 0; i < 10; ++i) {
+        struct pollfd p[2] = {{ck_net_beacon_fd(b), POLLIN, 0}, {ck_net_finder_fd(f), POLLIN, 0}};
+        poll(p, 2, 100);
+        ck_net_beacon_service(b);
+        ck_net_finder_service(f);
+    }
+    if (ck_net_finder_count(f) >= 1) {
+        const CkNetHostInfo *h = ck_net_finder_host(f, 0);
+        CHECK(strcmp(h->info, "Men\xC3\xBC") == 0);
+    }
     CHECK(ck_net_finder_host(f, 5) == NULL);
     ck_net_finder_clear(f);
     CHECK(ck_net_finder_count(f) == 0);

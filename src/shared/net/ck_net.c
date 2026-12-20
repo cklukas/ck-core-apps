@@ -229,9 +229,11 @@ void ck_net_local_addresses(char *out, size_t out_len)
     for (struct ifaddrs *i = list; i; i = i->ifa_next) {
         char a[INET_ADDRSTRLEN];
         int w;
+        struct sockaddr_in sin;
         if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
         if (!(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK)) continue;
-        if (!inet_ntop(AF_INET, &((struct sockaddr_in *)i->ifa_addr)->sin_addr, a, sizeof a)) continue;
+        memcpy(&sin, i->ifa_addr, sizeof sin);
+        if (!inet_ntop(AF_INET, &sin.sin_addr, a, sizeof a)) continue;
         w = snprintf(out + n, out_len - n, "%s%s", n ? ", " : "", a);
         if (w < 0 || (size_t)w >= out_len - n) {
             out[n] = '\0';
@@ -336,8 +338,11 @@ static int flush_out(CkNetConn *c)
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
         return -1;
     }
-    memmove(c->out, c->out + done, c->out_len - done);
-    c->out_len -= done;
+    if (done > 0) {
+        if (done < c->out_len)
+            memmove(c->out, c->out + done, c->out_len - done);
+        c->out_len -= done;
+    }
     return 0;
 }
 
@@ -356,7 +361,8 @@ int ck_net_conn_send(CkNetConn *c, const char *line)
         c->out = p;
         c->out_cap = cap;
     }
-    memcpy(c->out + c->out_len, line, len);
+    if (len > 0)
+        memcpy(c->out + c->out_len, line, len);
     c->out[c->out_len + len] = '\n';
     c->out_len += len + 1;
     if (!c->connecting) (void)flush_out(c); /* an error shows at the next read */
@@ -412,8 +418,11 @@ int ck_net_conn_read(CkNetConn *c, CkNetLineFn on_line, void *data)
         if (on_line) stop = on_line(c->in + start, data);
         start += len + 1;
     }
-    memmove(c->in, c->in + start, c->in_len - start);
-    c->in_len -= start;
+    if (start > 0) {
+        if (start < c->in_len)
+            memmove(c->in, c->in + start, c->in_len - start);
+        c->in_len -= start;
+    }
     if (c->in_len > c->max_line + 1 && !memchr(c->in, '\n', c->in_len)) return -1;
     return result;
 }
@@ -472,9 +481,17 @@ CkNetListener *ck_net_listen(int port, int tries, char *err, size_t err_len)
     }
     l->fd = fd;
     memset(&ss, 0, sizeof ss);
-    if (getsockname(fd, (struct sockaddr *)&ss, &len) == 0)
-        l->port = ss.ss_family == AF_INET6 ? ntohs(((struct sockaddr_in6 *)&ss)->sin6_port)
-                                           : ntohs(((struct sockaddr_in *)&ss)->sin_port);
+    if (getsockname(fd, (struct sockaddr *)&ss, &len) == 0) {
+        if (ss.ss_family == AF_INET6) {
+            struct sockaddr_in6 sin6;
+            memcpy(&sin6, &ss, sizeof sin6);
+            l->port = ntohs(sin6.sin6_port);
+        } else {
+            struct sockaddr_in sin;
+            memcpy(&sin, &ss, sizeof sin);
+            l->port = ntohs(sin.sin_port);
+        }
+    }
     return l;
 }
 
@@ -527,11 +544,14 @@ static void build_reply(CkNetBeacon *b, const char *info)
 {
     char name[CK_NET_NAME_MAX * 3 + 2], text[CK_NET_TEXT_MAX], enc[CK_NET_TEXT_MAX * 3 + 2];
     size_t n = 0;
+    const unsigned char *p = (const unsigned char *)(info ? info : "");
     /* The info is cut to what fits a datagram, on a character boundary. */
-    for (const unsigned char *p = (const unsigned char *)(info ? info : ""); *p && n + 1 < 200; ++p)
+    for (; *p && n + 1 < 200; ++p)
         if (*p >= 0x20 && *p != 0x7F) text[n++] = (char)*p;
-    while (n && ((unsigned char)text[n - 1] & 0xC0) == 0x80) --n;
-    if (n && (unsigned char)text[n - 1] >= 0xC0) --n;
+    if ((*p & 0xC0) == 0x80) {
+        while (n && ((unsigned char)text[n - 1] & 0xC0) == 0x80) --n;
+        if (n && (unsigned char)text[n - 1] >= 0xC0) --n;
+    }
     text[n] = '\0';
     ck_net_encode(b->name, name, sizeof name);
     ck_net_encode(text, enc, sizeof enc);
@@ -648,9 +668,12 @@ void ck_net_finder_ask(CkNetFinder *f)
         for (struct ifaddrs *i = list; i && count < 34; i = i->ifa_next) {
             in_addr_t b;
             int known = 0;
+            struct sockaddr_in broad;
             if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
-            if (!(i->ifa_flags & IFF_UP) || !(i->ifa_flags & IFF_BROADCAST) || !i->ifa_broadaddr) continue;
-            b = ((struct sockaddr_in *)i->ifa_broadaddr)->sin_addr.s_addr;
+            if (!(i->ifa_flags & IFF_UP) || !(i->ifa_flags & IFF_BROADCAST) ||
+                !i->ifa_broadaddr || i->ifa_broadaddr->sa_family != AF_INET) continue;
+            memcpy(&broad, i->ifa_broadaddr, sizeof broad);
+            b = broad.sin_addr.s_addr;
             for (int k = 0; k < count; ++k) known = known || targets[k] == b;
             if (!known) targets[count++] = b;
         }

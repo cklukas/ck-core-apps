@@ -2,6 +2,10 @@
 
 ## 2026-12-20
 
+- **Shared game networking (`src/shared/net/ck_net.c`, `tests/ck_net_test.c`)**:
+  - Guard `memmove()` / `memcpy()` in `flush_out()`, `ck_net_conn_read()`, and `ck_net_conn_send()` so empty buffers (`c->out == NULL` on a newly connected socket before its first send) never invoke `memmove(NULL, NULL, 0)` (which triggered UBSan `nonnull-attribute` failures in `ck-net-test` under glibc).
+  - Copy `struct sockaddr_in` / `struct sockaddr_in6` via `memcpy()` instead of casting `struct sockaddr *` pointers directly, avoiding alignment UB under `-fsanitize=undefined`.
+  - Only trim trailing UTF-8 continuation bytes in `build_reply()` when truncation actually occurred so short UTF-8 beacon info strings ending in a multibyte character are preserved intact.
 - **Wayland DMA-BUF test harness (`tests/ck_wayland_dmabuf_server.c`)**:
   - Guard `cm_get_desc` and `wp_color_manager_v1_interface.get_image_description` with `#ifdef WP_COLOR_MANAGER_V1_GET_IMAGE_DESCRIPTION_SINCE_VERSION` so `ck-wayland-dmabuf-test` compiles and passes against `wayland-protocols` 1.44 (Debian 13) where `color-management-v1` v1 does not yet define `get_image_description`.
 - **`ck-video` (`src/ck-video/ck-video.c`)**:

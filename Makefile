@@ -541,8 +541,8 @@ $(BUILD_DIR)/ck-grab-test: tests/ck_grab_test.c src/ck-grab/ck-grab-record.c src
 	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(GRAB_REC_FLAGS) tests/ck_grab_test.c \
 		src/ck-grab/ck-grab-record.c -o $@ $(CDE_LDFLAGS) -lX11 $(GRAB_REC_LIBS) -lm
 
-$(BIN_DIR)/ck-grab: src/ck-grab/ck-grab.c src/ck-grab/ck-grab-wayland.c src/ck-grab/ck-grab-wayland.h src/ck-grab/ck-grab-record.c src/ck-grab/ck-grab-record.h src/ck-grab/ck-grab-camera.pm $(GRAB_WL_HDRS) $(GRAB_WL_SRCS) src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/config_utils.c src/shared/config_utils.h src/shared/gridlayout/gridlayout.c src/shared/gridlayout/gridlayout.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(GRAB_WL_FLAGS) $(GRAB_REC_FLAGS) src/ck-grab/ck-grab.c src/ck-grab/ck-grab-wayland.c src/ck-grab/ck-grab-record.c $(GRAB_WL_SRCS) src/shared/session_utils.c src/shared/about_dialog.c src/shared/config_utils.c src/shared/gridlayout/gridlayout.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) -lXfixes -lpng $(GRAB_WL_LIBS) $(GRAB_REC_LIBS)
+$(BIN_DIR)/ck-grab: src/ck-grab/ck-grab.c src/ck-grab/ck-grab-wayland.c src/ck-grab/ck-grab-wayland.h src/ck-grab/ck-grab-record.c src/ck-grab/ck-grab-record.h src/ck-grab/ck-grab-camera.pm $(GRAB_WL_HDRS) $(GRAB_WL_SRCS) src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/config_utils.c src/shared/config_utils.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(GRAB_WL_FLAGS) $(GRAB_REC_FLAGS) src/ck-grab/ck-grab.c src/ck-grab/ck-grab-wayland.c src/ck-grab/ck-grab-record.c $(GRAB_WL_SRCS) src/shared/session_utils.c src/shared/about_dialog.c src/shared/config_utils.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) -lXfixes -lpng $(GRAB_WL_LIBS) $(GRAB_REC_LIBS)
 
 # ck-status
 $(BIN_DIR)/ck-status: src/ck-status/ck-status.c src/ck-status/ck-status-hw.c src/ck-status/ck-status-dbus.c src/ck-status/ck-status.h src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h src/shared/cde_palette.c src/shared/cde_palette.h | $(BIN_DIR)

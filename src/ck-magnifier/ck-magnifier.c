@@ -15,11 +15,11 @@
 #include <X11/extensions/Xfixes.h>
 #include <X11/extensions/shape.h>
 
-#include <Xm/Form.h>
-#include <Xm/Label.h>
+#include <Xm/HeaderBar.h>
+#include <Xm/LabeledScale.h>
+#include <Xm/Protocols.h>
 #include <Xm/PushB.h>
-#include <Xm/RowColumn.h>
-#include <Xm/Scale.h>
+#include <Xm/StackLayout.h>
 #include <Xm/Xm.h>
 
 #include <errno.h>
@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define MAG_MIN_ZOOM 100
@@ -54,9 +55,10 @@ typedef struct {
     Visual *visual;
 
     Widget shell;
+    Widget header_bar;
     Widget zoom_scale;
-    Widget status_label;
     bool daemon_mode;
+    char self_exe[1024];
 
     Atom atom_sel;
     Atom atom_cmd;
@@ -83,11 +85,28 @@ typedef struct {
 
 static volatile sig_atomic_t g_quit_flag = 0;
 static volatile bool g_xerror_trapped = false;
+static XtSignalId g_sig_id = 0;
 
 static void on_sig(int sig)
 {
     (void)sig;
     g_quit_flag = 1;
+    if (g_sig_id) {
+        XtNoticeSignal(g_sig_id);
+    }
+}
+
+static void apply_daemon_zoom(MagApp *m, int new_zoom);
+
+static void on_xt_signal(XtPointer client, XtSignalId *id)
+{
+    MagApp *m = (MagApp *)client;
+    (void)id;
+    if (!m) return;
+    if (m->daemon_mode) {
+        apply_daemon_zoom(m, 100);
+    }
+    XtAppSetExitFlag(m->app);
 }
 
 static int trap_xerror(Display *dpy, XErrorEvent *ev)
@@ -431,6 +450,7 @@ static void on_ipc_event(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
 static bool send_ipc_command(Display *dpy, Window root, Atom atom_sel, Atom atom_cmd,
                              long op, long arg)
 {
+    (void)root;
     Window owner = XGetSelectionOwner(dpy, atom_sel);
     if (owner == None) return false;
     XEvent ev;
@@ -462,30 +482,65 @@ static void spawn_daemon_background(const char *self_exe, int initial_zoom)
             _exit(127);
         }
         _exit(0);
+    } else if (pid > 0) {
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
+        }
     }
 }
 
-static void update_gui_label(MagApp *m, int z)
+static int snap_zoom_step(int z)
 {
-    if (!m->status_label) return;
+    return clamp_zoom(((z + (MAG_STEP_ZOOM / 2)) / MAG_STEP_ZOOM) * MAG_STEP_ZOOM);
+}
+
+static void update_gui_subtitle(MagApp *m, int z)
+{
+    if (!m->header_bar) return;
     char buf[64];
-    snprintf(buf, sizeof(buf), "Current Zoom: %d%%", z);
+    if (z <= 100) {
+        snprintf(buf, sizeof(buf), "100%% (Normal)");
+    } else {
+        snprintf(buf, sizeof(buf), "%d%% (Active)", z);
+    }
     XmString xs = XmStringCreateLocalized(buf);
-    XtVaSetValues(m->status_label, XmNlabelString, xs, NULL);
+    XtVaSetValues(m->header_bar, XmNheaderBarSubtitle, xs, NULL);
     XmStringFree(xs);
+}
+
+static void apply_gui_zoom(MagApp *m, int requested_zoom)
+{
+    int z = snap_zoom_step(requested_zoom);
+    m->zoom_pct = z;
+    if (m->zoom_scale) {
+        XmLabeledScaleSetValue(m->zoom_scale, z, False);
+    }
+    update_gui_subtitle(m, z);
+    if (z <= 100) {
+        if (!send_ipc_command(m->dpy, m->root, m->atom_sel, m->atom_cmd, MAG_CMD_RESET, 100)) {
+            notify_wm_or_root_zoom(m);
+        }
+    } else if (!send_ipc_command(m->dpy, m->root, m->atom_sel, m->atom_cmd, MAG_CMD_SET_ZOOM, z)) {
+        const char *exe = m->self_exe[0] ? m->self_exe : "ck-magnifier";
+        spawn_daemon_background(exe, z);
+    }
 }
 
 static void on_gui_scale_changed(Widget w, XtPointer client, XtPointer call)
 {
     MagApp *m = (MagApp *)client;
-    XmScaleCallbackStruct *cbs = (XmScaleCallbackStruct *)call;
+    XmLabeledScaleCallbackStruct *cbs = (XmLabeledScaleCallbackStruct *)call;
     (void)w;
-    int z = clamp_zoom(((cbs->value + 12) / 25) * 25);
-    XmScaleSetValue(m->zoom_scale, z);
-    update_gui_label(m, z);
-    if (!send_ipc_command(m->dpy, m->root, m->atom_sel, m->atom_cmd, MAG_CMD_SET_ZOOM, z) && z > 100) {
-        spawn_daemon_background("ck-magnifier", z);
-    }
+    if (!m || !cbs) return;
+    apply_gui_zoom(m, cbs->value);
+}
+
+static void on_gui_scale_drag(Widget w, XtPointer client, XtPointer call)
+{
+    MagApp *m = (MagApp *)client;
+    XmLabeledScaleCallbackStruct *cbs = (XmLabeledScaleCallbackStruct *)call;
+    (void)w;
+    if (!m || !cbs) return;
+    update_gui_subtitle(m, snap_zoom_step(cbs->value));
 }
 
 static void on_gui_reset(Widget w, XtPointer client, XtPointer call)
@@ -493,9 +548,53 @@ static void on_gui_reset(Widget w, XtPointer client, XtPointer call)
     MagApp *m = (MagApp *)client;
     (void)w;
     (void)call;
-    XmScaleSetValue(m->zoom_scale, 100);
-    update_gui_label(m, 100);
-    (void)send_ipc_command(m->dpy, m->root, m->atom_sel, m->atom_cmd, MAG_CMD_RESET, 100);
+    if (!m) return;
+    apply_gui_zoom(m, 100);
+}
+
+static void on_gui_zoom_out(Widget w, XtPointer client, XtPointer call)
+{
+    MagApp *m = (MagApp *)client;
+    (void)w;
+    (void)call;
+    if (!m) return;
+    apply_gui_zoom(m, m->zoom_pct - MAG_STEP_ZOOM);
+}
+
+static void on_gui_zoom_in(Widget w, XtPointer client, XtPointer call)
+{
+    MagApp *m = (MagApp *)client;
+    (void)w;
+    (void)call;
+    if (!m) return;
+    apply_gui_zoom(m, m->zoom_pct + MAG_STEP_ZOOM);
+}
+
+static void on_gui_preset_150(Widget w, XtPointer client, XtPointer call)
+{
+    MagApp *m = (MagApp *)client;
+    (void)w;
+    (void)call;
+    if (!m) return;
+    apply_gui_zoom(m, 150);
+}
+
+static void on_gui_preset_200(Widget w, XtPointer client, XtPointer call)
+{
+    MagApp *m = (MagApp *)client;
+    (void)w;
+    (void)call;
+    if (!m) return;
+    apply_gui_zoom(m, 200);
+}
+
+static void on_gui_preset_300(Widget w, XtPointer client, XtPointer call)
+{
+    MagApp *m = (MagApp *)client;
+    (void)w;
+    (void)call;
+    if (!m) return;
+    apply_gui_zoom(m, 300);
 }
 
 static void on_gui_close(Widget w, XtPointer client, XtPointer call)
@@ -503,6 +602,7 @@ static void on_gui_close(Widget w, XtPointer client, XtPointer call)
     MagApp *m = (MagApp *)client;
     (void)w;
     (void)call;
+    if (!m) return;
     XtAppSetExitFlag(m->app);
 }
 
@@ -581,22 +681,35 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    signal(SIGINT, on_sig);
-    signal(SIGTERM, on_sig);
-
     MagApp m;
     memset(&m, 0, sizeof(m));
     m.daemon_mode = daemon_mode;
     m.zoom_pct = has_zoom_arg ? cli_zoom : 100;
+    {
+        ssize_t r = readlink("/proc/self/exe", m.self_exe, sizeof(m.self_exe) - 1);
+        if (r > 0) {
+            m.self_exe[r] = '\0';
+        } else if (argv[0]) {
+            snprintf(m.self_exe, sizeof(m.self_exe), "%s", argv[0]);
+        }
+    }
 
-    int xt_argc = 1;
-    char *xt_argv[2] = { argv[0], NULL };
+    int xt_argc = daemon_mode ? 1 : argc;
+    char *daemon_argv[2] = { argv[0], NULL };
+    char **xt_argv = daemon_mode ? daemon_argv : argv;
     m.shell = XtVaAppInitialize(&m.app, "CkMagnifier", NULL, 0, &xt_argc, xt_argv, NULL,
                                 XmNmappedWhenManaged, daemon_mode ? False : True,
                                 XmNtitle, "Screen Magnifier",
-                                XmNwidth, daemon_mode ? 1 : 320,
-                                XmNheight, daemon_mode ? 1 : 160,
+                                XmNdeleteResponse, XmDO_NOTHING,
+                                XmNwidth, daemon_mode ? 1 : 460,
+                                XmNheight, daemon_mode ? 1 : 220,
                                 NULL);
+    g_sig_id = XtAppAddSignal(m.app, on_xt_signal, &m);
+    signal(SIGINT, on_sig);
+    signal(SIGTERM, on_sig);
+    if (g_quit_flag) {
+        XtNoticeSignal(g_sig_id);
+    }
     m.dpy = XtDisplay(m.shell);
     m.screen = DefaultScreen(m.dpy);
     m.root = RootWindow(m.dpy, m.screen);
@@ -615,41 +728,140 @@ int main(int argc, char **argv)
     m.atom_a11y_state = XInternAtom(m.dpy, "_DT_ACCESSIBILITY_STATE", False);
 
     if (!daemon_mode) {
-        Widget rc = XtVaCreateManagedWidget("magColumn", xmRowColumnWidgetClass, m.shell,
-                                            XmNorientation, XmVERTICAL,
-                                            XmNmarginWidth, 12, XmNmarginHeight, 12,
-                                            XmNspacing, 8, NULL);
-        int init_z = read_root_zoom(m.dpy, m.root, m.atom_zoom);
-        m.status_label = XtVaCreateManagedWidget("statusLabel", xmLabelWidgetClass, rc, NULL);
-        update_gui_label(&m, init_z);
+        int init_z = snap_zoom_step(read_root_zoom(m.dpy, m.root, m.atom_zoom));
+        m.zoom_pct = init_z;
 
-        XmString stitle = XmStringCreateLocalized("Zoom Factor (%)");
-        m.zoom_scale = XtVaCreateManagedWidget("zoomScale", xmScaleWidgetClass, rc,
-                                               XmNorientation, XmHORIZONTAL,
-                                               XmNminimum, 100, XmNmaximum, 400,
-                                               XmNscaleMultiple, 25,
-                                               XmNshowValue, True,
-                                               XmNvalue, init_z,
-                                               XmNtitleString, stitle, NULL);
-        XmStringFree(stitle);
-        XtAddCallback(m.zoom_scale, XmNvalueChangedCallback, on_gui_scale_changed, &m);
+        Atom wm_delete = XmInternAtom(m.dpy, "WM_DELETE_WINDOW", False);
+        XmAddWMProtocolCallback(m.shell, wm_delete, on_gui_close, &m);
+        XmActivateWMProtocol(m.shell, wm_delete);
 
-        Widget btn_rc = XtVaCreateManagedWidget("btnRow", xmRowColumnWidgetClass, rc,
-                                                XmNorientation, XmHORIZONTAL, XmNspacing, 8, NULL);
-        XmString rstr = XmStringCreateLocalized("Reset 100%");
-        Widget rbtn = XtVaCreateManagedWidget("resetBtn", xmPushButtonWidgetClass, btn_rc,
-                                              XmNlabelString, rstr, NULL);
+        Widget root_stack = XmVaCreateManagedStackLayout(
+            m.shell, (char *)"magRoot",
+            XmNorientation, XmVERTICAL,
+            XmNspacing, 0,
+            XmNmarginWidth, 0,
+            XmNmarginHeight, 0,
+            XmNstackCrossAlignment, XmSTACK_CROSS_STRETCH,
+            NULL);
+
+        XmString htitle = XmStringCreateLocalized((char *)"Screen Magnifier");
+        m.header_bar = XmVaCreateManagedHeaderBar(
+            root_stack, (char *)"magHeader",
+            XmNheaderBarTitle, htitle,
+            XmNheaderBarTitleAlignment, XmHEADER_BAR_TITLE_BEGINNING,
+            XmNheaderBarShowDivider, True,
+            XmNmarginWidth, 12,
+            XmNmarginHeight, 8,
+            XmNspacing, 8,
+            NULL);
+        XmStringFree(htitle);
+        update_gui_subtitle(&m, init_z);
+
+        XmString rstr = XmStringCreateLocalized((char *)"Reset 100%");
+        Widget rbtn = XtVaCreateManagedWidget(
+            "resetBtn", xmPushButtonWidgetClass, m.header_bar,
+            XmNlabelString, rstr,
+            XmNheaderBarPriority, (unsigned char)1,
+            XmNheaderBarOverflowable, True,
+            NULL);
         XmStringFree(rstr);
+        XmHeaderBarPackEnd(m.header_bar, rbtn);
         XtAddCallback(rbtn, XmNactivateCallback, on_gui_reset, &m);
 
-        XmString cstr = XmStringCreateLocalized("Close");
-        Widget cbtn = XtVaCreateManagedWidget("closeBtn", xmPushButtonWidgetClass, btn_rc,
-                                              XmNlabelString, cstr, NULL);
+        XmString cstr = XmStringCreateLocalized((char *)"Close");
+        Widget cbtn = XtVaCreateManagedWidget(
+            "closeBtn", xmPushButtonWidgetClass, m.header_bar,
+            XmNlabelString, cstr,
+            XmNheaderBarPriority, (unsigned char)2,
+            XmNheaderBarOverflowable, False,
+            NULL);
         XmStringFree(cstr);
+        XmHeaderBarPackEnd(m.header_bar, cbtn);
         XtAddCallback(cbtn, XmNactivateCallback, on_gui_close, &m);
+
+        Widget body_stack = XmVaCreateManagedStackLayout(
+            root_stack, (char *)"magBody",
+            XmNorientation, XmVERTICAL,
+            XmNspacing, 12,
+            XmNmarginWidth, 14,
+            XmNmarginHeight, 12,
+            XmNstackCrossAlignment, XmSTACK_CROSS_STRETCH,
+            XmNstackExpand, True,
+            XmNstackWeight, 1,
+            NULL);
+
+        XmString stitle = XmStringCreateLocalized((char *)"Zoom Factor");
+        m.zoom_scale = XmVaCreateManagedLabeledScale(
+            body_stack, (char *)"zoomScale",
+            XmNlabelString, stitle,
+            XmNorientation, XmHORIZONTAL,
+            XmNminimum, MAG_MIN_ZOOM,
+            XmNmaximum, MAG_MAX_ZOOM,
+            XmNscaleMultiple, MAG_STEP_ZOOM,
+            XmNvalue, init_z,
+            XmNlabeledScaleUnit, (char *)"%",
+            XmNlabeledScaleShowEndpoints, True,
+            XmNlabeledScaleShowValue, True,
+            NULL);
+        XmStringFree(stitle);
+        XtAddCallback(m.zoom_scale, XmNlabeledScaleValueChangedCallback,
+                      on_gui_scale_changed, &m);
+        XtAddCallback(m.zoom_scale, XmNlabeledScaleDragCallback,
+                      on_gui_scale_drag, &m);
+
+        Widget quick_row = XmVaCreateManagedStackLayout(
+            body_stack, (char *)"quickRow",
+            XmNorientation, XmHORIZONTAL,
+            XmNspacing, 8,
+            XmNmarginWidth, 0,
+            XmNmarginHeight, 0,
+            XmNstackHomogeneous, False,
+            XmNstackCrossAlignment, XmSTACK_CROSS_STRETCH,
+            NULL);
+
+        struct {
+            const char *name;
+            const char *label;
+            XtCallbackProc cb;
+        } quick_btns[] = {
+            { "zoomOutBtn", "Zoom -", on_gui_zoom_out },
+            { "zoom150Btn", "150%", on_gui_preset_150 },
+            { "zoom200Btn", "200%", on_gui_preset_200 },
+            { "zoom300Btn", "300%", on_gui_preset_300 },
+            { "zoomInBtn", "Zoom +", on_gui_zoom_in },
+        };
+        for (size_t i = 0; i < sizeof(quick_btns) / sizeof(quick_btns[0]); ++i) {
+            XmString bstr = XmStringCreateLocalized((char *)quick_btns[i].label);
+            Widget b = XtVaCreateManagedWidget(
+                quick_btns[i].name, xmPushButtonWidgetClass, quick_row,
+                XmNlabelString, bstr,
+                XmNstackExpand, True,
+                XmNstackWeight, 1,
+                NULL);
+            XmStringFree(bstr);
+            XtAddCallback(b, XmNactivateCallback, quick_btns[i].cb, &m);
+        }
+
+        XtWidgetGeometry pref, body_pref;
+        memset(&pref, 0, sizeof(pref));
+        memset(&body_pref, 0, sizeof(body_pref));
+        (void)XtQueryGeometry(root_stack, NULL, &pref);
+        (void)XtQueryGeometry(body_stack, NULL, &body_pref);
+        Dimension init_w = (pref.width > 460) ? pref.width : 460;
+        Dimension init_h = (pref.height > 190) ? pref.height : 190;
+        Dimension min_w = (body_pref.width > 340) ? body_pref.width : 340;
+        if (min_w > init_w) min_w = init_w;
+        XtVaSetValues(m.shell,
+                      XmNwidth, init_w,
+                      XmNheight, init_h,
+                      XmNminWidth, min_w,
+                      XmNminHeight, init_h,
+                      NULL);
 
         XtRealizeWidget(m.shell);
         XtAppMainLoop(m.app);
+        XtDestroyWidget(m.shell);
+        XtDestroyApplicationContext(m.app);
         return 0;
     }
 

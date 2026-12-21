@@ -1,5 +1,14 @@
 # Changes
 
+## 2026-12-21
+
+- **`ck-grab` (`src/ck-grab/ck-grab.c`, `Makefile`, `docs/tools/ck-grab.md`)**:
+  - Adopt native CK Core Motif ABI 9 `XmGridLayout`, `XmLabeledScale` (`0 s`–`10 s` Capture Delay with endpoint labels and live readout), and `XmStackLayout` (weighted bottom action bar) in place of the local `src/shared/gridlayout` helper and raw `XmScale`/`XmForm` percentage attachments.
+  - Verified visually under CK Core CDE (`dtwm`, `140732ca6fc8`) across `classic`, `modern-light`, and `modern-dark` profiles and under ASan+UBSan; added a live CDE window screenshot to `docs/tools/ck-grab.md`.
+- **`ck-magnifier` (`src/ck-magnifier/ck-magnifier.c`, `docs/tools/ck-magnifier.md`)**:
+  - Adopt CK Core Motif ABI 9 `XmHeaderBar` (live `100% (Normal)` / `<N>% (Active)` subtitle, trailing `Reset 100%` overflowable action, and `Close`), `XmLabeledScale` (`100%`–`400%` Zoom Factor with `%` units and endpoints), and `XmStackLayout` (vertical body and expanded quick-zoom row: `Zoom -`, `150%`, `200%`, `300%`, `Zoom +`).
+  - Size the GUI shell from `root_stack`/`body_stack` preferred geometry (`XmNminWidth` and `XmNminHeight` preserve quick-zoom button labels and header subtitle in `modern-light`/`modern-dark`), sync root `_CK_MAGNIFIER_ZOOM` / `_DT_ACCESSIBILITY_STATE` when resetting to `100%` without a running daemon, reap the double-fork child in `spawn_daemon_background()`, handle `WM_DELETE_WINDOW` with `XmDO_NOTHING` and `XtAppAddSignal` for clean shutdown teardown, and document the updated UI with a live CDE screenshot in `docs/tools/ck-magnifier.md`.
+
 ## 2026-12-20
 
 - **`ck-cards` (`src/games/ck-cards/engine/trick/bridge.cpp`, `src/games/ck-cards/engine/bank/poker.cpp`)**:

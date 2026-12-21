@@ -8,12 +8,18 @@ description: X11 and Wayland full-screen, active-window, and interactive region 
 
 `ck-grab` (`CkGrab` X application class, window title **Grab**) is a compact Motif screenshot and screen-recording utility for capturing or recording the full desktop, the currently active window, or an interactively dragged rectangular region, with optional capture delay, window manager frame inclusion, pointer cursor compositing, built-in **MP4 (H.264) / WebM (VP9/VP8)** video recording (via `zwlr_screencopy_manager_v1`, `libpipewire-0.3`, or X11), PNG/XPM file export, and direct `image/png` clipboard copy across both **CDE (Wayland)** (`dtwm-wayland`) and **CDE (X11 / XLibre)** (`dtwm`).
 
+![Grab dialog showing Target selector, Capture Delay labeled scale, and action bar](../images/ck-grab-1.png)
+
+*Captured from a freshly built `ck-grab` process linked against CK Core Motif ABI 9 (`b51fe4f7d`, `modern-light` profile) under CK Core CDE (`140732ca6fc8`).*
+
+The dialog layout uses native CK Core Motif ABI 9 **`XmGridLayout`** for the options grid, **`XmLabeledScale`** (`0 s`–`10 s` with live readout and endpoint labels) for **Capture Delay**, and **`XmStackLayout`** for the weighted bottom action bar (**Create Screenshot**, **Record Video...**, **Copy to Clipboard**, **Close**).
+
 ## Capture options
 
 | Control / Menu item | Default | Description |
 | --- | --- | --- |
 | **Target** (`Full Screen` / `Active Window` / `Region (Drag Rectangle)`) | `Full Screen` | Captures the full desktop, the focused client window (`_DT_ACTIVE_WINDOW_BOX` on Wayland; `_NET_ACTIVE_WINDOW` / `XGetInputFocus` on X11), or an interactively selected crosshair rectangle. |
-| **Delay (s)** (`0`–`10`) | `0` | Countdown in seconds before reading screen pixels, allowing menus or transient UI states to be staged. |
+| **Capture Delay** (`0 s`–`10 s`) | `0 s` | Countdown in seconds before reading screen pixels, allowing menus or transient UI states to be staged. |
 | **Settings → Include Window Frame** | Enabled | Includes the server-side or X11 CDE 3D bevel window frame when **Target** is `Active Window`. Disabled for `Full Screen` and `Region`. |
 | **Settings → Include Mouse Cursor** | Enabled | Composites the live pointer image onto the captured screenshot. |
 | **Settings → Hide Grab Window** | Enabled | Withdraws `ck-grab` before capturing so the utility does not appear in its own screenshot, then restores it afterward (always hidden during interactive `Region` selection). |

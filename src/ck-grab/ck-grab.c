@@ -6,7 +6,9 @@
 #include <Dt/Session.h>
 #include <Xm/CascadeB.h>
 #include <Xm/Form.h>
+#include <Xm/GridLayout.h>
 #include <Xm/Label.h>
+#include <Xm/LabeledScale.h>
 #include <Xm/MainW.h>
 #include <Xm/MessageB.h>
 #include <Xm/FileSB.h>
@@ -14,8 +16,8 @@
 #include <Xm/PushB.h>
 #include <Xm/PushBG.h>
 #include <Xm/RowColumn.h>
-#include <Xm/Scale.h>
 #include <Xm/SeparatoG.h>
+#include <Xm/StackLayout.h>
 #include <Xm/ToggleB.h>
 #include <Xm/Xm.h>
 #include <Xm/MwmUtil.h>
@@ -43,7 +45,6 @@
 
 #include "../shared/about_dialog.h"
 #include "../shared/config_utils.h"
-#include "../shared/gridlayout/gridlayout.h"
 #include "../shared/session_utils.h"
 #include "ck-grab-camera.pm"
 #include "ck-grab-record.h"
@@ -89,6 +90,7 @@ typedef struct {
     Widget status_label;
     Widget grid_widget;
     Widget separator;
+    Widget button_bar;
     SessionData *session_data;
     GrabTarget target;
     int delay_seconds;
@@ -1722,11 +1724,20 @@ static void on_toggle_changed(Widget w, XtPointer client, XtPointer call)
     save_setting_int(key, set);
 }
 
+static void on_delay_drag(Widget w, XtPointer client, XtPointer call)
+{
+    (void)w;
+    (void)client;
+    XmLabeledScaleCallbackStruct *cbs = (XmLabeledScaleCallbackStruct *)call;
+    if (!cbs) return;
+    G.delay_seconds = clamp_int(cbs->value, 0, 10);
+}
+
 static void on_delay_changed(Widget w, XtPointer client, XtPointer call)
 {
     (void)w;
     (void)client;
-    XmScaleCallbackStruct *cbs = (XmScaleCallbackStruct *)call;
+    XmLabeledScaleCallbackStruct *cbs = (XmLabeledScaleCallbackStruct *)call;
     if (!cbs) return;
     G.delay_seconds = clamp_int(cbs->value, 0, 10);
     save_setting_int(KEY_DELAY, G.delay_seconds);
@@ -2201,27 +2212,36 @@ static void build_ui(void)
                                           XmNmarginHeight, 12,
                                           NULL);
 
-    GridLayout *layout = gridlayout_create(G.work_form, "grabGrid", 2);
-    gridlayout_set_row_spacing(layout, 10);
-    Widget grid = gridlayout_get_widget(layout);
+    Widget grid = XmVaCreateManagedGridLayout(G.work_form, (char *)"grabGrid",
+                                              XmNgridColumns, 2,
+                                              XmNgridColumnGap, 12,
+                                              XmNgridRowGap, 12,
+                                              XmNmarginWidth, 0,
+                                              XmNmarginHeight, 0,
+                                              XmNtopAttachment, XmATTACH_FORM,
+                                              XmNleftAttachment, XmATTACH_FORM,
+                                              XmNrightAttachment, XmATTACH_FORM,
+                                              XmNbottomAttachment, XmATTACH_NONE,
+                                              NULL);
+    static const XmGridTrackSpec cols[2] = {
+        { XmGRID_TRACK_AUTO, 0, 72, 0 },
+        { XmGRID_TRACK_FLEX, 1, 240, 0 }
+    };
+    XmGridLayoutSetColumnTracks(grid, cols, 2);
     G.grid_widget = grid;
-    XtVaSetValues(grid,
-                  XmNtopAttachment, XmATTACH_FORM,
-                  XmNleftAttachment, XmATTACH_FORM,
-                  XmNrightAttachment, XmATTACH_FORM,
-                  XmNbottomAttachment, XmATTACH_NONE,
-                  NULL);
-
-    int row_target = gridlayout_add_row(layout);
-    Widget row_form = gridlayout_get_row_form(layout, row_target);
 
     XmString s_target = make_string("Target:");
-    Widget target_label = XmCreateLabel(row_form, "targetLabel", NULL, 0);
-    XtVaSetValues(target_label,
-                  XmNlabelString, s_target,
-                  XmNalignment, XmALIGNMENT_BEGINNING,
-                  NULL);
+    Widget target_label = XtVaCreateManagedWidget("targetLabel",
+                                                  xmLabelWidgetClass, grid,
+                                                  XmNlabelString, s_target,
+                                                  XmNalignment, XmALIGNMENT_BEGINNING,
+                                                  XmNgridRow, 0,
+                                                  XmNgridColumn, 0,
+                                                  XmNgridHorizontalAlignment, XmGRID_ALIGN_START,
+                                                  XmNgridVerticalAlignment, XmGRID_ALIGN_CENTER,
+                                                  NULL);
     XmStringFree(s_target);
+    (void)target_label;
 
     Widget target_pd = XmCreatePulldownMenu(G.work_form, "targetPD", NULL, 0);
     XmString s_full = make_string("Full Screen");
@@ -2262,7 +2282,7 @@ static void build_ui(void)
     int n = 0;
     XtSetArg(opt_args[n], XmNsubMenuId, target_pd); n++;
     XtSetArg(opt_args[n], XmNmenuHistory, initial_target_item); n++;
-    G.target_option = XmCreateOptionMenu(row_form, "targetOption", opt_args, n);
+    G.target_option = XmCreateOptionMenu(grid, "targetOption", opt_args, n);
     XtVaSetValues(G.target_option,
                   XmNmarginWidth, 0,
                   XmNmarginHeight, 0,
@@ -2270,43 +2290,36 @@ static void build_ui(void)
                   XmNmarginRight, 0,
                   XmNspacing, 0,
                   XmNborderWidth, 0,
+                  XmNgridRow, 0,
+                  XmNgridColumn, 1,
+                  XmNgridHorizontalAlignment, XmGRID_ALIGN_STRETCH,
+                  XmNgridVerticalAlignment, XmGRID_ALIGN_CENTER,
                   NULL);
     Widget option_label = XmOptionLabelGadget(G.target_option);
     if (option_label) {
         XtUnmanageChild(option_label);
     }
+    XtManageChild(G.target_option);
 
-    gridlayout_add_cell(layout, row_target, 0, target_label, 1);
-    gridlayout_add_cell(layout, row_target, 1, G.target_option, 1);
-
-    int row_delay = gridlayout_add_row(layout);
-    row_form = gridlayout_get_row_form(layout, row_delay);
-
-    XmString s_delay = make_string("Delay (s):");
-    Widget delay_label = XmCreateLabel(row_form, "delayLabel", NULL, 0);
-    XtVaSetValues(delay_label,
-                  XmNlabelString, s_delay,
-                  XmNalignment, XmALIGNMENT_BEGINNING,
-                  NULL);
+    XmString s_delay = make_string("Capture Delay");
+    G.delay_scale = XmVaCreateManagedLabeledScale(grid, (char *)"delayScale",
+                                                  XmNlabelString, s_delay,
+                                                  XmNorientation, XmHORIZONTAL,
+                                                  XmNminimum, 0,
+                                                  XmNmaximum, 10,
+                                                  XmNvalue, G.delay_seconds,
+                                                  XmNlabeledScaleUnit, (char *)" s",
+                                                  XmNlabeledScaleShowEndpoints, True,
+                                                  XmNlabeledScaleShowValue, True,
+                                                  XmNgridRow, 1,
+                                                  XmNgridColumn, 0,
+                                                  XmNgridColumnSpan, 2,
+                                                  XmNgridHorizontalAlignment, XmGRID_ALIGN_STRETCH,
+                                                  XmNgridVerticalAlignment, XmGRID_ALIGN_CENTER,
+                                                  NULL);
     XmStringFree(s_delay);
-
-    G.delay_scale = XmCreateScale(row_form, "delayScale", NULL, 0);
-    XtVaSetValues(G.delay_scale,
-                  XmNorientation, XmHORIZONTAL,
-                  XmNminimum, 0,
-                  XmNmaximum, 10,
-                  XmNvalue, G.delay_seconds,
-                  XmNshowValue, True,
-                  XmNscaleHeight, 24,
-                  XmNheight, 54,
-                  XmNmarginWidth, 0,
-                  XmNmarginHeight, 0,
-                  NULL);
-    XtAddCallback(G.delay_scale, XmNvalueChangedCallback, on_delay_changed, NULL);
-    XtAddCallback(G.delay_scale, XmNdragCallback, on_delay_changed, NULL);
-
-    gridlayout_add_cell(layout, row_delay, 0, delay_label, 1);
-    gridlayout_add_cell(layout, row_delay, 1, G.delay_scale, 1);
+    XtAddCallback(G.delay_scale, XmNlabeledScaleValueChangedCallback, on_delay_changed, NULL);
+    XtAddCallback(G.delay_scale, XmNlabeledScaleDragCallback, on_delay_drag, NULL);
 
     Arg sep_args[8];
     int sn = 0;
@@ -2321,21 +2334,30 @@ static void build_ui(void)
     XtManageChild(separator);
     G.separator = separator;
 
+    Widget btn_bar = XmVaCreateManagedStackLayout(G.work_form, (char *)"actionBar",
+                                                  XmNorientation, XmHORIZONTAL,
+                                                  XmNspacing, 8,
+                                                  XmNmarginWidth, 0,
+                                                  XmNmarginHeight, 0,
+                                                  XmNstackCrossAlignment, XmSTACK_CROSS_STRETCH,
+                                                  XmNleftAttachment, XmATTACH_FORM,
+                                                  XmNrightAttachment, XmATTACH_FORM,
+                                                  XmNtopAttachment, XmATTACH_WIDGET,
+                                                  XmNtopWidget, separator,
+                                                  XmNtopOffset, 10,
+                                                  XmNbottomAttachment, XmATTACH_FORM,
+                                                  XmNbottomOffset, 6,
+                                                  NULL);
+    G.button_bar = btn_bar;
+
     XmString s_create = make_string("Create Screenshot");
-    Widget create_btn = XmCreatePushButtonGadget(G.work_form, "createButton", NULL, 0);
+    Widget create_btn = XmCreatePushButtonGadget(btn_bar, "createButton", NULL, 0);
     XtVaSetValues(create_btn,
                   XmNlabelString, s_create,
                   XmNmarginWidth, 6,
                   XmNmarginHeight, 6,
-                  XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 1,
-                  XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 27,
-                  XmNtopAttachment, XmATTACH_WIDGET,
-                  XmNtopWidget, separator,
-                  XmNtopOffset, 10,
-                  XmNbottomAttachment, XmATTACH_FORM,
-                  XmNbottomOffset, 6,
+                  XmNstackExpand, True,
+                  XmNstackWeight, 2,
                   NULL);
     XmStringFree(s_create);
     XtAddCallback(create_btn, XmNactivateCallback, on_create_screenshot, NULL);
@@ -2343,20 +2365,13 @@ static void build_ui(void)
     G.create_button = create_btn;
 
     XmString s_record = make_string("Record Video...");
-    Widget record_btn = XmCreatePushButtonGadget(G.work_form, "recordVideoButton", NULL, 0);
+    Widget record_btn = XmCreatePushButtonGadget(btn_bar, "recordVideoButton", NULL, 0);
     XtVaSetValues(record_btn,
                   XmNlabelString, s_record,
                   XmNmarginWidth, 6,
                   XmNmarginHeight, 6,
-                  XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 28,
-                  XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 54,
-                  XmNtopAttachment, XmATTACH_WIDGET,
-                  XmNtopWidget, separator,
-                  XmNtopOffset, 10,
-                  XmNbottomAttachment, XmATTACH_FORM,
-                  XmNbottomOffset, 6,
+                  XmNstackExpand, True,
+                  XmNstackWeight, 2,
                   NULL);
     XmStringFree(s_record);
     XtAddCallback(record_btn, XmNactivateCallback, on_record_video, NULL);
@@ -2364,20 +2379,13 @@ static void build_ui(void)
     G.record_button = record_btn;
 
     XmString s_copy = make_string("Copy to Clipboard");
-    Widget copy_btn = XmCreatePushButtonGadget(G.work_form, "copyClipboardButton", NULL, 0);
+    Widget copy_btn = XmCreatePushButtonGadget(btn_bar, "copyClipboardButton", NULL, 0);
     XtVaSetValues(copy_btn,
                   XmNlabelString, s_copy,
                   XmNmarginWidth, 6,
                   XmNmarginHeight, 6,
-                  XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 55,
-                  XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 80,
-                  XmNtopAttachment, XmATTACH_WIDGET,
-                  XmNtopWidget, separator,
-                  XmNtopOffset, 10,
-                  XmNbottomAttachment, XmATTACH_FORM,
-                  XmNbottomOffset, 6,
+                  XmNstackExpand, True,
+                  XmNstackWeight, 2,
                   NULL);
     XmStringFree(s_copy);
     XtAddCallback(copy_btn, XmNactivateCallback, on_copy_to_clipboard, NULL);
@@ -2385,20 +2393,13 @@ static void build_ui(void)
     G.copy_clip_button = copy_btn;
 
     XmString s_close = make_string("Close");
-    Widget close_btn = XmCreatePushButtonGadget(G.work_form, "closeButton", NULL, 0);
+    Widget close_btn = XmCreatePushButtonGadget(btn_bar, "closeButton", NULL, 0);
     XtVaSetValues(close_btn,
                   XmNlabelString, s_close,
                   XmNmarginWidth, 6,
                   XmNmarginHeight, 6,
-                  XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 81,
-                  XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 99,
-                  XmNtopAttachment, XmATTACH_WIDGET,
-                  XmNtopWidget, separator,
-                  XmNtopOffset, 10,
-                  XmNbottomAttachment, XmATTACH_FORM,
-                  XmNbottomOffset, 6,
+                  XmNstackExpand, True,
+                  XmNstackWeight, 1,
                   NULL);
     XmStringFree(s_close);
     XtAddCallback(close_btn, XmNactivateCallback, on_app_exit, NULL);
@@ -2468,31 +2469,31 @@ static void lock_shell_on_map(Widget w, XtPointer client, XEvent *event, Boolean
     }
 
     Dimension desired_shell_h = shell_h;
-    if (G.work_form && G.grid_widget && G.separator && G.close_button) {
+    if (G.work_form && G.grid_widget && G.separator && G.button_bar) {
         XtWidgetGeometry pref;
         Dimension grid_h = 0;
         Dimension sep_h = 0;
         Dimension btn_h = 0;
 
         memset(&pref, 0, sizeof(pref));
-        if (XtQueryGeometry(G.grid_widget, NULL, &pref) == XtGeometryYes && pref.height > 0) {
+        if (XtQueryGeometry(G.grid_widget, NULL, &pref) != XtGeometryNo && pref.height > 0) {
             grid_h = pref.height;
         } else {
             XtVaGetValues(G.grid_widget, XmNheight, &grid_h, NULL);
         }
 
         memset(&pref, 0, sizeof(pref));
-        if (XtQueryGeometry(G.separator, NULL, &pref) == XtGeometryYes && pref.height > 0) {
+        if (XtQueryGeometry(G.separator, NULL, &pref) != XtGeometryNo && pref.height > 0) {
             sep_h = pref.height;
         } else {
             XtVaGetValues(G.separator, XmNheight, &sep_h, NULL);
         }
 
         memset(&pref, 0, sizeof(pref));
-        if (XtQueryGeometry(G.close_button, NULL, &pref) == XtGeometryYes && pref.height > 0) {
+        if (XtQueryGeometry(G.button_bar, NULL, &pref) != XtGeometryNo && pref.height > 0) {
             btn_h = pref.height;
         } else {
-            XtVaGetValues(G.close_button, XmNheight, &btn_h, NULL);
+            XtVaGetValues(G.button_bar, XmNheight, &btn_h, NULL);
         }
 
         /* Match layout constants from build_ui */

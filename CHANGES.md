@@ -1,5 +1,9 @@
 # Changes
 
+## 2026-12-25
+
+- **`ck-cards`**: a long label on the table (the trump line in Doppelkopf, a seat line such as "East: 1000 [dealer] · folded" in poker) is moved inwards instead of being cut off at the edge of the table.
+
 ## 2026-12-21
 
 - **`ck-grab` (`src/ck-grab/ck-grab.c`, `Makefile`, `docs/tools/ck-grab.md`)**:

@@ -2,6 +2,9 @@
 
 ## 2026-12-25
 
+- **`ck-cards` animation**: cards now travel. A new deal flies out of the pack, played, moved and drawn cards glide to their place, and cards turn over visibly; the computer waits until the cards have landed. A won patience game ends with the cards leaping off their piles and bouncing across the table with a trail, every other won game with a fountain of cards. **Options → Animations** switches movement off.
+- **`ck-cards` sound**: sound effects (shuffle, deal, card, flip, chips, refused move, tip, win, loss) and a quiet piece of background music for each of the games, all computed by a synthesizer in the program (`src/games/ck-cards/audio/`), without sound files. The three Spider levels share one theme that becomes faster with each level. **Options → Sound...** sets music and effects on or off and their volumes; the settings are stored in `ck-cards.conf`. On Linux the output uses the PulseAudio client library (PipeWire included), loaded at run time; without it the game is silent. New environment variables `CK_CARDS_SOUND`, `CK_CARDS_ANIM_SPEED` and `CK_CARDS_PARTY`.
+- **`ck-cards` tests**: new `ck-cards-audio-test` in `make check`; `ck-cards-render-test` also checks the animations in every game.
 - **`ck-cards`**: a long label on the table (the trump line in Doppelkopf, a seat line such as "East: 1000 [dealer] · folded" in poker) is moved inwards instead of being cut off at the edge of the table.
 
 ## 2026-12-21

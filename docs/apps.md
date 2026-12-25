@@ -65,7 +65,6 @@ All six companions also render [high-resolution dynamic window icons](dynamic-ic
 | Application | Summary | Persistence |
 | --- | --- | --- |
 | [`ck-mines`](games/ck-mines.md) | Classic Minesweeper with 7-segment LEDs, safe first click, chording, `2×` scaling, and fastest-time records. | `~/.config/ck-core/ck-mines.conf` |
-| [`ck-cards`](games/ck-cards.md) | Card game suite with vector cards sharp at every display scale, beginner rules, hints and a train mode. | `~/.config/ck-core/ck-cards.conf` |
 | [`ck-seabattle`](games/ck-seabattle.md) | Sea Battle (Battleships) against the computer at three levels, against another player on the local network, or as a demo, with vector ships and animated water. | `~/.config/ck-core/ck-seabattle.conf` |
 | [`ck-nibbles`](games/ck-nibbles.md) | One- or two-player QBasic-style snake game with CPU opponent, six cycling wall mazes, and auto-pause. | CDE session (geometry, mode, scores, round state) |
 | [`ck-plasma-1`](games/ck-plasma.md) | Multi-process CPU plasma animation demo using worker pipes and live 30 FPS minimized icon frames. | CDE session (`geometry`) |

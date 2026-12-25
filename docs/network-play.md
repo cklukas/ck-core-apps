@@ -8,7 +8,7 @@ description: The shared library behind "Host Network Game" and "Join Network Gam
 
 Games in `ck-core-apps` that can be played by several people use one shared library, `src/shared/net/`, so that opening, finding and joining a game works and looks the same in every game. One player **hosts**; the others **join** over the local network. Network play is always optional: a game starts as a local game and stays one until one of the menu entries is used.
 
-Games using it: [Cards](games/ck-cards.md#network-play) and [Sea Battle](games/ck-seabattle.md#network-play).
+Games using it: [Sea Battle](games/ck-seabattle.md#network-play), and Cards (`ck-cards`), which has moved to its own repository and carries a copy of this library.
 
 ## For players
 
@@ -33,7 +33,7 @@ Games using it: [Cards](games/ck-cards.md#network-play) and [Sea Battle](games/c
 | --- | --- |
 | UDP 24247 | Discovery, shared by all games (`CK_NET_BEACON_PORT`). Several hosts on one machine can answer at the same time. |
 | TCP 24247 | Sea Battle (`ck-seabattle`), default. |
-| TCP 24248 | Cards (`ck-cards`), default. |
+| TCP 24248 | Cards (`ck-cards`, in its own repository), default. |
 
 A host listens on its default TCP port or, when that is taken, on one of the next twenty. A joining game broadcasts
 

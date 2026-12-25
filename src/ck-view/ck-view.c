@@ -12,11 +12,16 @@
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
 #include <Xm/CascadeBG.h>
+#include <Xm/DockLayout.h>
 #include <Xm/DrawingA.h>
 #include <Xm/FileSB.h>
+#include <Xm/FlexLayout.h>
 #include <Xm/Form.h>
 #include <Xm/Frame.h>
+#include <Xm/Label.h>
 #include <Xm/LabelG.h>
+#include <Xm/LabeledScale.h>
+#include <Xm/OverlayLayout.h>
 #include <Xm/Protocols.h>
 #include <Xm/PushB.h>
 #include <Xm/PushBG.h>
@@ -43,13 +48,23 @@ typedef struct {
     XtAppContext app;
     Widget toplevel;
     Widget main_form;
+    Widget toolbar_frame;
+    Widget toolbar;
+    Widget overlay;
     Widget canvas;
+    Widget zoom_badge;
     Widget hbar;
     Widget vbar;
     Widget status_label;
+    Widget zoom_scale;
     Widget about_shell;
     Widget open_dialog;
     Widget save_dialog;
+    Dimension last_toolbar_h;
+    Boolean syncing_zoom_scale;
+    Boolean badge_visible;
+    int last_scale_pct;
+    char last_badge_text[128];
 
     CkViewImage current_img;
     CkViewImage original_img;
@@ -98,8 +113,10 @@ static CkViewApp g_app;
 static void view_publish_state(CkViewApp *v);
 static void view_redraw(CkViewApp *v);
 static void view_update_scrollbars(CkViewApp *v);
+static void view_sync_zoom_controls(CkViewApp *v);
 static void view_update_status_bar(CkViewApp *v, const char *msg);
 static Boolean view_load_file(CkViewApp *v, const char *path);
+static void view_set_zoom(CkViewApp *v, double new_zoom, Boolean fit);
 
 static void json_escape(const char *src, char *dst, size_t dst_len)
 {
@@ -238,11 +255,23 @@ static void view_update_scrollbars(CkViewApp *v)
     if (v->scroll_y > dh - ch) v->scroll_y = dh - ch;
     if (v->scroll_y < 0) v->scroll_y = 0;
 
-    XtVaSetValues(v->hbar, XmNminimum, 0, XmNmaximum, dw, NULL);
-    XmScrollBarSetValues(v->hbar, v->scroll_x, cw, 24, cw, False);
+    XtVaSetValues(v->hbar,
+                  XmNminimum, 0,
+                  XmNmaximum, dw,
+                  XmNvalue, v->scroll_x,
+                  XmNsliderSize, cw,
+                  XmNincrement, 24,
+                  XmNpageIncrement, cw,
+                  NULL);
 
-    XtVaSetValues(v->vbar, XmNminimum, 0, XmNmaximum, dh, NULL);
-    XmScrollBarSetValues(v->vbar, v->scroll_y, ch, 24, ch, False);
+    XtVaSetValues(v->vbar,
+                  XmNminimum, 0,
+                  XmNmaximum, dh,
+                  XmNvalue, v->scroll_y,
+                  XmNsliderSize, ch,
+                  XmNincrement, 24,
+                  XmNpageIncrement, ch,
+                  NULL);
 }
 
 static void view_draw_canvas_cairo(cairo_t *cr, int cw, int ch, void *user_data)
@@ -372,9 +401,60 @@ static void view_redraw(CkViewApp *v)
     XFreePixmap(dpy, pix);
 }
 
+static void view_sync_zoom_controls(CkViewApp *v)
+{
+    if (!v) return;
+    int pct = (int)llround(v->zoom * 100.0);
+    if (pct < 1) pct = 1;
+
+    if (v->zoom_scale) {
+        int clamped = pct;
+        if (clamped < 10) clamped = 10;
+        if (clamped > 400) clamped = 400;
+        if (clamped != v->last_scale_pct) {
+            v->last_scale_pct = clamped;
+            v->syncing_zoom_scale = True;
+            XmLabeledScaleSetValue(v->zoom_scale, clamped, False);
+            v->syncing_zoom_scale = False;
+        }
+    }
+
+    if (v->overlay && v->zoom_badge) {
+        if (v->current_img.rgba && v->current_img.width > 0 && v->current_img.height > 0) {
+            char badge[128];
+            Boolean text_changed = False;
+            snprintf(badge, sizeof(badge), "%s%d%%  |  %dx%d",
+                     v->fit_mode ? "Fit " : "",
+                     pct,
+                     v->current_img.width,
+                     v->current_img.height);
+            if (strcmp(badge, v->last_badge_text) != 0) {
+                snprintf(v->last_badge_text, sizeof(v->last_badge_text), "%s", badge);
+                XmString xms = XmStringCreateLocalized(badge);
+                XtVaSetValues(v->zoom_badge, XmNlabelString, xms, NULL);
+                XmStringFree(xms);
+                text_changed = True;
+            }
+            if (!v->badge_visible) {
+                v->badge_visible = True;
+                XmOverlayLayoutSetChildVisible(v->overlay, v->zoom_badge, True);
+            } else if (text_changed) {
+                XmOverlayLayoutRelayout(v->overlay);
+            }
+        } else {
+            v->last_badge_text[0] = '\0';
+            if (v->badge_visible) {
+                v->badge_visible = False;
+                XmOverlayLayoutSetChildVisible(v->overlay, v->zoom_badge, False);
+            }
+        }
+    }
+}
+
 static void view_update_status_bar(CkViewApp *v, const char *msg)
 {
     if (!v || !v->status_label) return;
+    view_sync_zoom_controls(v);
     char line[512];
     if (v->current_img.rgba) {
         const char *slash = strrchr(v->current_path, '/');
@@ -675,7 +755,54 @@ static void on_canvas_expose(Widget w, XtPointer client, XtPointer call)
     (void)call;
     CkViewApp *v = (CkViewApp *)client;
     view_update_scrollbars(v);
+    view_sync_zoom_controls(v);
     view_redraw(v);
+}
+
+static void on_zoom_scale_changed(Widget w, XtPointer client, XtPointer call)
+{
+    (void)w;
+    CkViewApp *v = (CkViewApp *)client;
+    XmLabeledScaleCallbackStruct *cbs = (XmLabeledScaleCallbackStruct *)call;
+    if (!v || !cbs || v->syncing_zoom_scale) return;
+    v->last_scale_pct = cbs->value;
+    view_set_zoom(v, (double)cbs->value / 100.0, False);
+}
+
+static void view_sync_toolbar_wrap_height(CkViewApp *v, Dimension dock_w)
+{
+    if (!v || !v->toolbar_frame || !v->toolbar || dock_w < 32) return;
+    Dimension fshadow = 0;
+    XtVaGetValues(v->toolbar_frame, XmNshadowThickness, &fshadow, NULL);
+    long inner_w = (long)dock_w - 2L * (long)fshadow;
+    if (inner_w < 24L) inner_w = 24L;
+
+    XtWidgetGeometry req = {0}, rep = {0};
+    req.request_mode = CWWidth;
+    req.width = (Dimension)inner_w;
+    XtQueryGeometry(v->toolbar, &req, &rep);
+
+    Dimension bar_h = (rep.request_mode & CWHeight) ? rep.height : 32;
+    Dimension frame_h = (Dimension)(bar_h + 2U * fshadow);
+    if (frame_h < 24) frame_h = 24;
+    if (frame_h != v->last_toolbar_h) {
+        v->last_toolbar_h = frame_h;
+        XtVaSetValues(v->toolbar_frame,
+                      XmNdockMinHeight, frame_h,
+                      XmNdockMaxHeight, frame_h,
+                      NULL);
+    }
+}
+
+static void on_dock_configure(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
+{
+    (void)w;
+    (void)cont;
+    CkViewApp *v = (CkViewApp *)client;
+    if (!v || !ev || ev->type != ConfigureNotify) return;
+    if (ev->xconfigure.width > 0) {
+        view_sync_toolbar_wrap_height(v, (Dimension)ev->xconfigure.width);
+    }
 }
 
 static void on_scroll_changed(Widget w, XtPointer client, XtPointer call)
@@ -1068,16 +1195,23 @@ static void build_ui(CkViewApp *v)
                   XmNiconName, "Image Viewer",
                   XmNwidth, 820,
                   XmNheight, 580,
+                  XmNminWidth, 400,
+                  XmNminHeight, 320,
                   NULL);
 
-    v->main_form = XmCreateForm(v->toplevel, "viewMainForm", NULL, 0);
-    XtManageChild(v->main_form);
+    v->main_form = XmVaCreateManagedDockLayout(v->toplevel, (char *)"viewMainDock",
+                                               XmNspacing, 0,
+                                               XmNmarginWidth, 0,
+                                               XmNmarginHeight, 0,
+                                               XmNdockCornerPolicy, XmDOCK_CORNER_HORIZONTAL_FIRST,
+                                               XmNdockMinCenterWidth, 220,
+                                               XmNdockMinCenterHeight, 160,
+                                               NULL);
+    XtAddEventHandler(v->main_form, StructureNotifyMask, False, on_dock_configure, v);
 
     Widget mbar = XmCreateMenuBar(v->main_form, "viewMenuBar", NULL, 0);
     XtVaSetValues(mbar,
-                  XmNtopAttachment, XmATTACH_FORM,
-                  XmNleftAttachment, XmATTACH_FORM,
-                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNdockArea, XmDOCK_AREA_TOP,
                   NULL);
     XtManageChild(mbar);
 
@@ -1137,71 +1271,95 @@ static void build_ui(CkViewApp *v)
     XtVaSetValues(mbar, XmNmenuHelpWidget, hcas, NULL);
     add_menu_btn(help_menu, "about", "About", NULL, NULL, on_cmd_about, v);
 
-    /* Toolbar */
-    Widget tframe = XmCreateFrame(v->main_form, "toolbarFrame", NULL, 0);
-    XtVaSetValues(tframe,
+    /* Wrapping toolbar via XmFlexLayout flow mode */
+    v->toolbar_frame = XmCreateFrame(v->main_form, "toolbarFrame", NULL, 0);
+    XtVaSetValues(v->toolbar_frame,
                   XmNshadowType, XmSHADOW_ETCHED_OUT,
-                  XmNtopAttachment, XmATTACH_WIDGET,
-                  XmNtopWidget, mbar,
-                  XmNleftAttachment, XmATTACH_FORM,
-                  XmNrightAttachment, XmATTACH_FORM,
+                  XmNdockArea, XmDOCK_AREA_TOP,
                   NULL);
-    XtManageChild(tframe);
+    XtManageChild(v->toolbar_frame);
 
-    Widget tbar = XmCreateRowColumn(tframe, "toolbar", NULL, 0);
-    XtVaSetValues(tbar,
-                  XmNorientation, XmHORIZONTAL,
-                  XmNpacking, XmPACK_TIGHT,
-                  XmNspacing, 4,
-                  XmNmarginWidth, 6,
-                  XmNmarginHeight, 3,
-                  NULL);
-    add_tool_btn(tbar, "tbOpen", "Open", "document-open", "Open Image (Ctrl+O)", on_cmd_open, v);
-    add_tool_btn(tbar, "tbSave", "Save", "document-save", "Save Image (Ctrl+S)", on_cmd_save, v);
-    add_tool_btn(tbar, "tbPrev", "< Prev", "go-previous", "Previous Image in Folder (PgUp)", on_cmd_prev, v);
-    add_tool_btn(tbar, "tbNext", "Next >", "go-next", "Next Image in Folder (PgDn)", on_cmd_next, v);
-    add_tool_btn(tbar, "tbZoomOut", "Zoom -", "zoom-out", "Zoom Out (-)", on_cmd_zoom_out, v);
-    add_tool_btn(tbar, "tbZoomIn", "Zoom +", "zoom-in", "Zoom In (+)", on_cmd_zoom_in, v);
-    add_tool_btn(tbar, "tbFit", "Fit", "zoom-fit-best", "Fit Image to Window (F)", on_cmd_zoom_fit, v);
-    add_tool_btn(tbar, "tb100", "1:1", "zoom-original", "Actual Pixel Size 1:1 (1)", on_cmd_zoom_100, v);
-    add_tool_btn(tbar, "tbRotL", "Rot L", "object-rotate-left", "Rotate 90 Degrees Left (L)", on_cmd_rot_ccw, v);
-    add_tool_btn(tbar, "tbRotR", "Rot R", "object-rotate-right", "Rotate 90 Degrees Right (R)", on_cmd_rot_cw, v);
-    add_tool_btn(tbar, "tbCrop", "Crop", "transform-crop", "Crop to Selected Rectangle (C)", on_cmd_crop, v);
-    add_tool_btn(tbar, "tbBackdrop", "Backdrop", "preferences-desktop-wallpaper", "Set as Workspace Backdrop", on_cmd_backdrop, v);
-    XtManageChild(tbar);
+    Arg targs[6];
+    Cardinal tn = 0;
+    XtSetArg(targs[tn], XmNflexMainGap, 4); tn++;
+    XtSetArg(targs[tn], XmNflexCrossGap, 4); tn++;
+    XtSetArg(targs[tn], XmNmarginWidth, 6); tn++;
+    XtSetArg(targs[tn], XmNmarginHeight, 3); tn++;
+    v->toolbar = XmCreateFlowLayout(v->toolbar_frame, (char *)"toolbar", targs, tn);
+    add_tool_btn(v->toolbar, "tbOpen", "Open", "document-open", "Open Image (Ctrl+O)", on_cmd_open, v);
+    add_tool_btn(v->toolbar, "tbSave", "Save", "document-save", "Save Image (Ctrl+S)", on_cmd_save, v);
+    add_tool_btn(v->toolbar, "tbPrev", "< Prev", "go-previous", "Previous Image in Folder (PgUp)", on_cmd_prev, v);
+    add_tool_btn(v->toolbar, "tbNext", "Next >", "go-next", "Next Image in Folder (PgDn)", on_cmd_next, v);
+    add_tool_btn(v->toolbar, "tbZoomOut", "Zoom -", "zoom-out", "Zoom Out (-)", on_cmd_zoom_out, v);
+    add_tool_btn(v->toolbar, "tbZoomIn", "Zoom +", "zoom-in", "Zoom In (+)", on_cmd_zoom_in, v);
+    add_tool_btn(v->toolbar, "tbFit", "Fit", "zoom-fit-best", "Fit Image to Window (F)", on_cmd_zoom_fit, v);
+    add_tool_btn(v->toolbar, "tb100", "1:1", "zoom-original", "Actual Pixel Size 1:1 (1)", on_cmd_zoom_100, v);
+    add_tool_btn(v->toolbar, "tbRotL", "Rot L", "object-rotate-left", "Rotate 90 Degrees Left (L)", on_cmd_rot_ccw, v);
+    add_tool_btn(v->toolbar, "tbRotR", "Rot R", "object-rotate-right", "Rotate 90 Degrees Right (R)", on_cmd_rot_cw, v);
+    add_tool_btn(v->toolbar, "tbCrop", "Crop", "transform-crop", "Crop to Selected Rectangle (C)", on_cmd_crop, v);
+    add_tool_btn(v->toolbar, "tbBackdrop", "Backdrop", "preferences-desktop-wallpaper", "Set as Workspace Backdrop", on_cmd_backdrop, v);
+    XtManageChild(v->toolbar);
 
-    /* Status bar */
-    Widget sframe = XmCreateFrame(v->main_form, "statusFrame", NULL, 0);
+    /* Footer bar: status indicator + live XmLabeledScale zoom slider */
+    Widget footer = XmVaCreateManagedFlexLayout(
+        v->main_form, (char *)"viewFooter",
+        XmNdockArea, XmDOCK_AREA_BOTTOM,
+        XmNflexDirection, XmFLEX_DIRECTION_ROW,
+        XmNflexWrap, XmFLEX_WRAP_NONE,
+        XmNflexAlignItems, XmFLEX_ALIGN_CENTER,
+        XmNflexMainGap, 10,
+        XmNmarginWidth, 6,
+        XmNmarginHeight, 4,
+        NULL);
+
+    Widget sframe = XmCreateFrame(footer, "statusFrame", NULL, 0);
     XtVaSetValues(sframe,
                   XmNshadowType, XmSHADOW_IN,
-                  XmNbottomAttachment, XmATTACH_FORM,
-                  XmNleftAttachment, XmATTACH_FORM,
-                  XmNrightAttachment, XmATTACH_FORM,
-                  XmNleftOffset, 6,
-                  XmNrightOffset, 6,
-                  XmNbottomOffset, 6,
+                  XmNflexGrow, 1,
+                  XmNflexShrink, 1,
+                  XmNflexMinWidth, 120,
+                  XmNflexAlignSelf, XmFLEX_ALIGN_STRETCH,
                   NULL);
     XtManageChild(sframe);
     v->status_label = XtVaCreateManagedWidget("statusLabel", xmLabelGadgetClass, sframe,
                                               XmNalignment, XmALIGNMENT_BEGINNING,
                                               XmNmarginWidth, 6,
-                                              XmNmarginHeight, 3,
+                                              XmNmarginHeight, 4,
                                               XmNrecomputeSize, False,
                                               NULL);
 
-    /* Viewport area */
+    XmString ztitle = XmStringCreateLocalized((char *)"Zoom");
+    v->zoom_scale = XmVaCreateManagedLabeledScale(
+        footer, (char *)"zoomScale",
+        XmNlabelString, ztitle,
+        XmNorientation, XmHORIZONTAL,
+        XmNminimum, 10,
+        XmNmaximum, 400,
+        XmNscaleMultiple, 25,
+        XmNvalue, 100,
+        XmNlabeledScaleUnit, (char *)"%",
+        XmNlabeledScaleShowEndpoints, False,
+        XmNlabeledScaleShowValue, True,
+        XmNspacing, 4,
+        XmNflexGrow, 0,
+        XmNflexShrink, 1,
+        XmNflexBasis, 210,
+        XmNflexMinWidth, 160,
+        XmNflexMaxWidth, 230,
+        XmNwidth, 210,
+        NULL);
+    XmStringFree(ztitle);
+    XtAddCallback(v->zoom_scale, XmNlabeledScaleValueChangedCallback,
+                  on_zoom_scale_changed, v);
+    XtAddCallback(v->zoom_scale, XmNlabeledScaleDragCallback,
+                  on_zoom_scale_changed, v);
+
+    /* Center viewport area */
     Widget vform = XmCreateForm(v->main_form, "viewArea", NULL, 0);
     XtVaSetValues(vform,
-                  XmNtopAttachment, XmATTACH_WIDGET,
-                  XmNtopWidget, tframe,
-                  XmNbottomAttachment, XmATTACH_WIDGET,
-                  XmNbottomWidget, sframe,
-                  XmNleftAttachment, XmATTACH_FORM,
-                  XmNrightAttachment, XmATTACH_FORM,
-                  XmNtopOffset, 4,
-                  XmNbottomOffset, 4,
-                  XmNleftOffset, 6,
-                  XmNrightOffset, 6,
+                  XmNdockArea, XmDOCK_AREA_CENTER,
+                  XmNmarginWidth, 6,
+                  XmNmarginHeight, 4,
                   NULL);
     XtManageChild(vform);
 
@@ -1239,9 +1397,37 @@ static void build_ui(CkViewApp *v)
                   NULL);
     XtManageChild(cframe);
 
-    v->canvas = XtVaCreateManagedWidget("viewCanvas", xmDrawingAreaWidgetClass, cframe,
+    v->overlay = XmVaCreateManagedOverlayLayout(cframe, (char *)"canvasOverlay",
+                                                XmNmarginWidth, 0,
+                                                XmNmarginHeight, 0,
+                                                NULL);
+
+    v->canvas = XtVaCreateManagedWidget("viewCanvas", xmDrawingAreaWidgetClass, v->overlay,
                                         XmNtraversalOn, True,
+                                        XmNoverlayZOrder, 0,
+                                        XmNoverlayHorizontalAlignment, XmOVERLAY_ALIGN_FILL,
+                                        XmNoverlayVerticalAlignment, XmOVERLAY_ALIGN_FILL,
                                         NULL);
+
+    XmString init_badge = XmStringCreateLocalized((char *)"100%");
+    v->zoom_badge = XtVaCreateManagedWidget("zoomBadge", xmLabelWidgetClass, v->overlay,
+                                            XmNlabelString, init_badge,
+                                            XmNtraversalOn, False,
+                                            XmNrecomputeSize, True,
+                                            XmNborderWidth, 1,
+                                            XmNmarginWidth, 8,
+                                            XmNmarginHeight, 3,
+                                            XmNoverlayZOrder, 10,
+                                            XmNoverlayHorizontalAlignment, XmOVERLAY_ALIGN_END,
+                                            XmNoverlayVerticalAlignment, XmOVERLAY_ALIGN_END,
+                                            XmNoverlayMarginRight, 12,
+                                            XmNoverlayMarginBottom, 12,
+                                            XmNoverlayPassThrough, True,
+                                            XmNoverlayIncludeInSize, False,
+                                            XmNoverlayVisible, False,
+                                            NULL);
+    XmStringFree(init_badge);
+
     XtAddCallback(v->canvas, XmNexposeCallback, on_canvas_expose, v);
     XtAddCallback(v->canvas, XmNresizeCallback, on_canvas_expose, v);
     XtAddEventHandler(v->canvas,
@@ -1288,6 +1474,13 @@ int main(int argc, char *argv[])
     XmActivateWMProtocol(g_app.toplevel, wm_save);
 
     XtRealizeWidget(g_app.toplevel);
+    {
+        Dimension init_w = 0;
+        XtVaGetValues(g_app.main_form, XmNwidth, &init_w, NULL);
+        if (init_w > 0) {
+            view_sync_toolbar_wrap_height(&g_app, init_w);
+        }
+    }
     if (initial_file && initial_file[0]) {
         view_load_file(&g_app, initial_file);
         if (g_app.session_data && session_data_has(g_app.session_data, "fit_mode")) {

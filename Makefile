@@ -593,7 +593,7 @@ $(BIN_DIR)/ck-eyes: src/ck-eyes/ck-eyes.c src/shared/session_utils.c src/shared/
 
 # ck-coins (NEW)
 $(BIN_DIR)/ck-coins: src/ck-coins/ck-coins.c src/shared/session_utils.c src/shared/session_utils.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(XFT_CFLAGS) $(CURL_CFLAGS) src/ck-coins/ck-coins.c src/shared/session_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(XFT_LIBS),$(XFT_LIBS),-lXft) -lfontconfig -lfreetype $(if $(CURL_LIBS),$(CURL_LIBS),-lcurl) -lm
+	$(CC) $(CFLAGS) $(CDE_CFLAGS) $(XFT_CFLAGS) $(CURL_CFLAGS) src/ck-coins/ck-coins.c src/shared/session_utils.c src/shared/about_dialog.c -o $@ $(CDE_LDFLAGS) $(CDE_LIBS) $(if $(XFT_LIBS),$(XFT_LIBS),-lXft) -lfontconfig -lfreetype $(if $(CURL_LIBS),$(CURL_LIBS),-lcurl) -lpthread -lm
 
 # ck-pkg-install
 $(BIN_DIR)/ck-pkg-install: src/ck-pkg-install/ck-pkg-install.c src/ck-pkg-install/ck-pkg-backend.c src/ck-pkg-install/ck-pkg-backend.h src/shared/about_dialog.c src/shared/about_dialog.h | $(BIN_DIR)

@@ -30,6 +30,7 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <fcntl.h>
+#include <pthread.h>
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -37,7 +38,12 @@
 #include <X11/Xft/Xft.h>
 
 #include <Xm/Xm.h>
+#include <Xm/Completion.h>
+#include <Xm/DockLayout.h>
+#include <Xm/FlexLayout.h>
 #include <Xm/Form.h>
+#include <Xm/Frame.h>
+#include <Xm/HeaderBar.h>
 #include <Xm/Label.h>
 #include <Xm/List.h>
 #include <Xm/PushB.h>
@@ -49,6 +55,7 @@
 #include <Xm/MwmUtil.h>
 #include <Xm/MainW.h>
 #include <Xm/SeparatoG.h>
+#include <Xm/SplitLayout.h>
 
 #include <Dt/Session.h>
 
@@ -84,14 +91,23 @@ static XtAppContext app_context;
 static Widget  g_toplevel   = NULL;
 static Widget  g_form       = NULL;
 static Widget  g_mainw      = NULL;
-static Widget  g_content_form = NULL;
-static Widget  g_bottom_bar = NULL;
-static Widget  g_bottom_sep = NULL;
+static Widget  g_header_bar = NULL;
+static Widget  g_split      = NULL;
+static Widget  g_detail_frame = NULL;
+static Widget  g_footer     = NULL;
+static Widget  g_status_label = NULL;
 static Widget  g_list       = NULL;
 static Widget  g_info_label = NULL;
 static Widget  g_refresh_btn= NULL;
 static Widget  g_close_btn  = NULL;
 static Widget  g_menubar    = NULL;
+
+static XmCompletionChannel g_completion_channel = NULL;
+static XmCompletionTarget  g_completion_target  = NULL;
+static XmCompletionToken   g_fetch_token        = NULL;
+static pthread_mutex_t     g_worker_mu          = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t      g_worker_cv          = PTHREAD_COND_INITIALIZER;
+static int                 g_active_workers     = 0;
 
 static Display *g_display   = NULL;
 
@@ -382,7 +398,23 @@ static size_t curl_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata
     return n;
 }
 
-static int http_get_json(const char *url, char **out_json, size_t *out_len)
+static int curl_xferinfo_cb(void *clientp,
+                            curl_off_t dltotal, curl_off_t dlnow,
+                            curl_off_t ultotal, curl_off_t ulnow)
+{
+    (void)dltotal;
+    (void)dlnow;
+    (void)ultotal;
+    (void)ulnow;
+    XmCompletionToken token = (XmCompletionToken)clientp;
+    if (token && XmCompletionTokenIsCancelled(token)) {
+        return 1; /* abort transfer immediately on cancellation or exit */
+    }
+    return 0;
+}
+
+static int http_get_json(const char *url, XmCompletionToken token,
+                         char **out_json, size_t *out_len)
 {
     if (!url || !out_json || !out_len) return 0;
 
@@ -397,6 +429,7 @@ static int http_get_json(const char *url, char **out_json, size_t *out_len)
     mb.len = 0;
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L); /* safe from worker threads */
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mb);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "ck-coins/1.0");
@@ -404,6 +437,11 @@ static int http_get_json(const char *url, char **out_json, size_t *out_len)
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, ""); /* allow gzip/deflate */
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, CURL_CONNECT_TO_S);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, CURL_TOTAL_TIMEOUT_S);
+    if (token) {
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_xferinfo_cb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, token);
+    }
 
     CURLcode res = curl_easy_perform(curl);
 
@@ -428,33 +466,51 @@ static const char *skip_ws(const char *p)
     return p;
 }
 
+static const char *find_json_key_in_span(const char *start, const char *end, const char *key)
+{
+    if (!start || !end || !key || !key[0] || start >= end) return NULL;
+    char quoted[128];
+    int qlen = snprintf(quoted, sizeof(quoted), "\"%s\"", key);
+    if (qlen <= 0 || (size_t)qlen >= sizeof(quoted)) return NULL;
+
+    const char *p = start;
+    while (p < end) {
+        const char *hit = strstr(p, quoted);
+        if (!hit || hit >= end) return NULL;
+        const char *after = skip_ws(hit + qlen);
+        if (after < end && *after == ':') {
+            return skip_ws(after + 1);
+        }
+        p = hit + qlen;
+    }
+    return NULL;
+}
+
 static int parse_coin_from_json(const char *json, const char *id, double *out_price, time_t *out_ts)
 {
     if (!json || !id || !out_price || !out_ts) return 0;
 
-    char keypat[128];
-    snprintf(keypat, sizeof(keypat), "\"%s\":{", id);
+    const char *json_end = json + strlen(json);
+    const char *val = find_json_key_in_span(json, json_end, id);
+    if (!val || *val != '{') return 0;
 
-    const char *p = strstr(json, keypat);
-    if (!p) return 0;
+    const char *obj_start = val + 1;
+    const char *obj_end = strchr(obj_start, '}');
+    if (!obj_end) return 0;
 
-    const char *usd = strstr(p, "\"usd\":");
-    if (!usd) return 0;
-    usd += (int)strlen("\"usd\":");
-    usd = skip_ws(usd);
+    const char *usd = find_json_key_in_span(obj_start, obj_end, "usd");
+    if (!usd || usd >= obj_end) return 0;
 
     char *endp = NULL;
     double price = strtod(usd, &endp);
-    if (!endp || endp == usd) return 0;
+    if (!endp || endp == usd || endp > obj_end || !isfinite(price) || price < 0.0) return 0;
 
-    const char *lu = strstr(endp, "\"last_updated_at\":");
-    if (!lu) return 0;
-    lu += (int)strlen("\"last_updated_at\":");
-    lu = skip_ws(lu);
+    const char *lu = find_json_key_in_span(obj_start, obj_end, "last_updated_at");
+    if (!lu || lu >= obj_end) return 0;
 
     errno = 0;
     long long ts = strtoll(lu, &endp, 10);
-    if (errno != 0 || !endp || endp == lu) return 0;
+    if (errno != 0 || !endp || endp == lu || endp > obj_end) return 0;
 
     *out_price = price;
     *out_ts = (time_t)ts;
@@ -471,14 +527,20 @@ static void set_label_text(Widget w, const char *text)
     XmStringFree(xs);
 }
 
+static void set_header_subtitle(const char *text)
+{
+    if (!g_header_bar) return;
+    XmString xs = XmStringCreateLocalized((char *)(text ? text : ""));
+    XtVaSetValues(g_header_bar, XmNheaderBarSubtitle, xs, NULL);
+    XmStringFree(xs);
+}
+
 static void apply_dpi_metrics(double scale)
 {
-    Dimension label_margin = ck_dpi_scale_dim(8, scale);
+    Dimension label_margin = ck_dpi_scale_dim(10, scale);
     Dimension btn_mw = ck_dpi_scale_dim(12, scale);
-    Dimension btn_mh = ck_dpi_scale_dim(6, scale);
-    int btn_voff = ck_dpi_scale_px(6, scale);
-    int sep_voff = ck_dpi_scale_px(8, scale);
-    Dimension sep_h = ck_dpi_scale_dim(2, scale);
+    Dimension btn_mh = ck_dpi_scale_dim(5, scale);
+    Dimension pane_min = ck_dpi_scale_dim(180, scale);
 
     if (g_info_label) {
         XtVaSetValues(g_info_label,
@@ -486,43 +548,26 @@ static void apply_dpi_metrics(double scale)
                       XmNmarginHeight, label_margin,
                       NULL);
     }
-    if (g_bottom_sep) {
-        XtVaSetValues(g_bottom_sep,
-                      XmNbottomOffset, sep_voff,
-                      XmNheight, sep_h,
-                      NULL);
-    }
-    if (g_content_form) {
-        XtVaSetValues(g_content_form,
-                      XmNbottomOffset, sep_voff,
-                      NULL);
-    }
     if (g_refresh_btn) {
         XtVaSetValues(g_refresh_btn,
                       XmNmarginWidth, btn_mw,
                       XmNmarginHeight, btn_mh,
-                      XmNtopOffset, btn_voff,
-                      XmNbottomOffset, btn_voff,
                       NULL);
     }
     if (g_close_btn) {
         XtVaSetValues(g_close_btn,
                       XmNmarginWidth, btn_mw,
                       XmNmarginHeight, btn_mh,
-                      XmNtopOffset, btn_voff,
-                      XmNbottomOffset, btn_voff,
                       NULL);
     }
-    if (g_bottom_bar) {
-        Dimension bar_h = ck_dpi_scale_dim(52, scale);
-        if (g_refresh_btn) {
-            XtWidgetGeometry pref;
-            XtQueryGeometry(g_refresh_btn, NULL, &pref);
-            Dimension needed = (Dimension)(pref.height + (Dimension)(2 * btn_voff));
-            if (needed > bar_h) bar_h = needed;
-        }
-        XtVaSetValues(g_bottom_bar,
-                      XmNheight, bar_h,
+    if (g_list && XtParent(g_list)) {
+        XtVaSetValues(XtParent(g_list),
+                      XmNsplitPaneMinSize, pane_min,
+                      NULL);
+    }
+    if (g_detail_frame) {
+        XtVaSetValues(g_detail_frame,
+                      XmNsplitPaneMinSize, pane_min,
                       NULL);
     }
 }
@@ -1096,114 +1141,35 @@ static int write_cache_locked(const char *cache_path, int lock_fd,
     return 1;
 }
 
-static int fetch_all_prices(void)
+typedef struct {
+    char   id[64];
+    double price_usd;
+    time_t updated_at_utc;
+    int    has_data;
+} CoinFetchEntry;
+
+typedef struct {
+    int             count;
+    int             ok;
+    int             from_cache;
+    time_t          received_local;
+    CoinFetchEntry *entries;
+} CoinsFetchResult;
+
+typedef struct {
+    XmCompletionChannel channel;
+    XmCompletionToken   token;
+    XmCompletionTarget  target;
+    int                 count;
+    char              (*ids)[64];
+} CoinsFetchRequest;
+
+static void destroy_fetch_result(void *raw)
 {
-    if (g_coin_count <= 0) return 0;
-
-    /* build ids=... */
-    char ids[1024];
-    ids[0] = '\0';
-
-    for (int i = 0; i < g_coin_count; ++i) {
-        if (g_coins[i].id[0] == '\0') continue;
-        if (ids[0]) strncat(ids, ",", sizeof(ids) - strlen(ids) - 1);
-        strncat(ids, g_coins[i].id, sizeof(ids) - strlen(ids) - 1);
-    }
-
-    char cache_path[PATH_MAX];
-    char lock_path[PATH_MAX];
-    build_cache_paths(ids, cache_path, sizeof(cache_path), lock_path, sizeof(lock_path));
-
-    /* Use fresh cache if available */
-    char *cached_json = NULL;
-    size_t cached_len = 0;
-    if (read_cache_if_fresh(cache_path, CACHE_TTL_SEC, &cached_json, &cached_len)) {
-        g_last_fetch_received_local = time(NULL);
-        g_last_fetch_ok = 1;
-
-        for (int i = 0; i < g_coin_count; ++i) {
-            double price = 0.0;
-            time_t ts = 0;
-            if (parse_coin_from_json(cached_json, g_coins[i].id, &price, &ts)) {
-                g_coins[i].price_usd = price;
-                g_coins[i].updated_at_utc = ts;
-                g_coins[i].has_data = 1;
-            } else {
-                g_coins[i].has_data = 0;
-            }
-        }
-        free(cached_json);
-        return 1;
-    }
-
-    /* Lock for update to avoid stampede */
-    int lock_fd = open(lock_path, O_RDWR | O_CREAT, 0644);
-    if (lock_fd >= 0) {
-        flock(lock_fd, LOCK_EX);
-        /* Re-check cache once lock is held */
-        cached_json = NULL;
-        cached_len = 0;
-        if (read_cache_if_fresh(cache_path, CACHE_TTL_SEC, &cached_json, &cached_len)) {
-            g_last_fetch_received_local = time(NULL);
-            g_last_fetch_ok = 1;
-            for (int i = 0; i < g_coin_count; ++i) {
-                double price = 0.0;
-                time_t ts = 0;
-                if (parse_coin_from_json(cached_json, g_coins[i].id, &price, &ts)) {
-                    g_coins[i].price_usd = price;
-                    g_coins[i].updated_at_utc = ts;
-                    g_coins[i].has_data = 1;
-                } else {
-                    g_coins[i].has_data = 0;
-                }
-            }
-            free(cached_json);
-            flock(lock_fd, LOCK_UN);
-            close(lock_fd);
-            return 1;
-        }
-    }
-
-    char url[1400];
-    snprintf(url, sizeof(url),
-             "https://api.coingecko.com/api/v3/simple/price?ids=%s&vs_currencies=usd&include_last_updated_at=true",
-             ids);
-
-    char *json = NULL;
-    size_t json_len = 0;
-    int ok = http_get_json(url, &json, &json_len);
-
-    g_last_fetch_received_local = time(NULL);
-    g_last_fetch_ok = ok ? 1 : 0;
-
-    if (!ok || !json) {
-        for (int i = 0; i < g_coin_count; ++i) g_coins[i].has_data = 0;
-        free(json);
-        if (lock_fd >= 0) { flock(lock_fd, LOCK_UN); close(lock_fd); }
-        return 0;
-    }
-
-    /* parse each coin */
-    for (int i = 0; i < g_coin_count; ++i) {
-        double price = 0.0;
-        time_t ts = 0;
-        if (parse_coin_from_json(json, g_coins[i].id, &price, &ts)) {
-            g_coins[i].price_usd = price;
-            g_coins[i].updated_at_utc = ts;
-            g_coins[i].has_data = 1;
-        } else {
-            g_coins[i].has_data = 0;
-        }
-    }
-
-    if (lock_fd >= 0) {
-        (void)write_cache_locked(cache_path, lock_fd, json, json_len);
-        flock(lock_fd, LOCK_UN);
-        close(lock_fd);
-    }
-
-    free(json);
-    return 1;
+    CoinsFetchResult *res = (CoinsFetchResult *)raw;
+    if (!res) return;
+    free(res->entries);
+    free(res);
 }
 
 static void apply_updates_to_ui(void)
@@ -1213,13 +1179,233 @@ static void apply_updates_to_ui(void)
     update_icon_pixmap_for_selected();
 }
 
+static void deliver_fetch_result_ui(XmCompletionChannel channel,
+                                    Widget target_widget,
+                                    void *raw,
+                                    XtPointer client_data)
+{
+    (void)channel;
+    (void)target_widget;
+    (void)client_data;
+    CoinsFetchResult *res = (CoinsFetchResult *)raw;
+    if (!res) return;
+
+    g_last_fetch_received_local = res->received_local;
+    g_last_fetch_ok = res->ok ? 1 : 0;
+
+    if (res->ok && res->entries) {
+        for (int i = 0; i < g_coin_count; ++i) {
+            g_coins[i].has_data = 0;
+            for (int j = 0; j < res->count; ++j) {
+                if (strcmp(g_coins[i].id, res->entries[j].id) == 0) {
+                    g_coins[i].price_usd = res->entries[j].price_usd;
+                    g_coins[i].updated_at_utc = res->entries[j].updated_at_utc;
+                    g_coins[i].has_data = res->entries[j].has_data;
+                    break;
+                }
+            }
+        }
+    } else {
+        for (int i = 0; i < g_coin_count; ++i) {
+            g_coins[i].has_data = 0;
+        }
+    }
+
+    char hhmm[8] = "--:--";
+    if (g_last_fetch_received_local > 0) {
+        fmt_hhmm_local(g_last_fetch_received_local, hhmm);
+    }
+    char sub[128];
+    if (g_last_fetch_ok) {
+        snprintf(sub, sizeof(sub), "Updated %s (%s)",
+                 hhmm, res->from_cache ? "cached" : "live");
+    } else {
+        snprintf(sub, sizeof(sub), "Last check %s (offline)", hhmm);
+    }
+    set_header_subtitle(sub);
+    apply_updates_to_ui();
+    destroy_fetch_result(res);
+}
+
+static void *fetch_worker_thread(void *arg)
+{
+    CoinsFetchRequest *req = (CoinsFetchRequest *)arg;
+    if (!req) return NULL;
+
+    if (!XmCompletionTokenIsCancelled(req->token) &&
+        XmCompletionTargetIsAlive(req->target) &&
+        !XmCompletionChannelIsClosed(req->channel)) {
+        CoinsFetchResult *res = (CoinsFetchResult *)calloc(1, sizeof(*res));
+        if (res) {
+            res->count = req->count;
+            res->entries = (CoinFetchEntry *)calloc((size_t)req->count, sizeof(CoinFetchEntry));
+            if (res->entries) {
+                char ids[1024];
+                ids[0] = '\0';
+                for (int i = 0; i < req->count; ++i) {
+                    strncpy(res->entries[i].id, req->ids[i], sizeof(res->entries[i].id) - 1);
+                    if (req->ids[i][0] == '\0') continue;
+                    if (ids[0]) strncat(ids, ",", sizeof(ids) - strlen(ids) - 1);
+                    strncat(ids, req->ids[i], sizeof(ids) - strlen(ids) - 1);
+                }
+
+                char cache_path[PATH_MAX];
+                char lock_path[PATH_MAX];
+                build_cache_paths(ids, cache_path, sizeof(cache_path),
+                                  lock_path, sizeof(lock_path));
+
+                char *json = NULL;
+                size_t json_len = 0;
+                int ok = 0;
+                int from_cache = 0;
+
+                if (read_cache_if_fresh(cache_path, CACHE_TTL_SEC, &json, &json_len)) {
+                    ok = 1;
+                    from_cache = 1;
+                } else {
+                    int lock_fd = open(lock_path, O_RDWR | O_CREAT, 0644);
+                    if (lock_fd >= 0) {
+                        flock(lock_fd, LOCK_EX);
+                        if (!XmCompletionTokenIsCancelled(req->token) &&
+                            read_cache_if_fresh(cache_path, CACHE_TTL_SEC, &json, &json_len)) {
+                            ok = 1;
+                            from_cache = 1;
+                        }
+                    }
+                    if (!ok && !XmCompletionTokenIsCancelled(req->token)) {
+                        char url[1400];
+                        snprintf(url, sizeof(url),
+                                 "https://api.coingecko.com/api/v3/simple/price?ids=%s&vs_currencies=usd&include_last_updated_at=true",
+                                 ids);
+                        ok = http_get_json(url, req->token, &json, &json_len);
+                        if (ok && json && lock_fd >= 0) {
+                            (void)write_cache_locked(cache_path, lock_fd, json, json_len);
+                        }
+                    }
+                    if (lock_fd >= 0) {
+                        flock(lock_fd, LOCK_UN);
+                        close(lock_fd);
+                    }
+                }
+
+                res->received_local = time(NULL);
+                res->ok = (ok && json != NULL) ? 1 : 0;
+                res->from_cache = from_cache;
+                if (res->ok) {
+                    for (int i = 0; i < req->count; ++i) {
+                        double price = 0.0;
+                        time_t ts = 0;
+                        if (parse_coin_from_json(json, res->entries[i].id, &price, &ts)) {
+                            res->entries[i].price_usd = price;
+                            res->entries[i].updated_at_utc = ts;
+                            res->entries[i].has_data = 1;
+                        }
+                    }
+                }
+                free(json);
+
+                XmCompletionStatus st = XmCompletionChannelPost(
+                    req->channel, req->token, req->target,
+                    res, destroy_fetch_result, deliver_fetch_result_ui, NULL);
+                if (st != XmCOMPLETION_OK) {
+                    destroy_fetch_result(res);
+                }
+            } else {
+                free(res);
+            }
+        }
+    }
+
+    XmCompletionTokenUnref(req->token);
+    XmCompletionTargetUnref(req->target);
+    XmCompletionChannelUnref(req->channel);
+    free(req->ids);
+    free(req);
+    pthread_mutex_lock(&g_worker_mu);
+    if (g_active_workers > 0) g_active_workers--;
+    if (g_active_workers == 0) pthread_cond_broadcast(&g_worker_cv);
+    pthread_mutex_unlock(&g_worker_mu);
+    return NULL;
+}
+
+static void start_async_fetch(void)
+{
+    if (!g_completion_channel || !g_completion_target || g_coin_count <= 0) return;
+
+    if (g_fetch_token != NULL) {
+        XmCompletionTokenCancel(g_fetch_token);
+        XmCompletionTokenUnref(g_fetch_token);
+        g_fetch_token = NULL;
+    }
+    g_fetch_token = XmCompletionTokenCreate();
+    if (!g_fetch_token) return;
+
+    CoinsFetchRequest *req = (CoinsFetchRequest *)calloc(1, sizeof(*req));
+    if (!req) return;
+    req->ids = calloc((size_t)g_coin_count, sizeof(*req->ids));
+    if (!req->ids) {
+        free(req);
+        return;
+    }
+    req->count = g_coin_count;
+    for (int i = 0; i < g_coin_count; ++i) {
+        strncpy(req->ids[i], g_coins[i].id, sizeof(req->ids[i]) - 1);
+    }
+    req->channel = XmCompletionChannelRef(g_completion_channel);
+    req->token = XmCompletionTokenRef(g_fetch_token);
+    req->target = XmCompletionTargetRef(g_completion_target);
+
+    set_header_subtitle("Refreshing prices...");
+
+    pthread_mutex_lock(&g_worker_mu);
+    g_active_workers++;
+    pthread_mutex_unlock(&g_worker_mu);
+
+    pthread_t thr;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    int rc = pthread_create(&thr, &attr, fetch_worker_thread, req);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        pthread_mutex_lock(&g_worker_mu);
+        if (g_active_workers > 0) g_active_workers--;
+        if (g_active_workers == 0) pthread_cond_broadcast(&g_worker_cv);
+        pthread_mutex_unlock(&g_worker_mu);
+        set_header_subtitle("Refresh failed (thread error)");
+        XmCompletionTokenUnref(req->token);
+        XmCompletionTargetUnref(req->target);
+        XmCompletionChannelUnref(req->channel);
+        free(req->ids);
+        free(req);
+    }
+}
+
+static void shutdown_completion(void)
+{
+    if (g_fetch_token != NULL) {
+        XmCompletionTokenCancel(g_fetch_token);
+        XmCompletionTokenUnref(g_fetch_token);
+        g_fetch_token = NULL;
+    }
+    if (g_completion_target != NULL) {
+        XmCompletionTargetInvalidate(g_completion_target);
+        XmCompletionTargetUnref(g_completion_target);
+        g_completion_target = NULL;
+    }
+    if (g_completion_channel != NULL) {
+        XmCompletionChannelShutdown(g_completion_channel);
+        XmCompletionChannelUnref(g_completion_channel);
+        g_completion_channel = NULL;
+    }
+}
+
 static void fetch_timer_cb(XtPointer client_data, XtIntervalId *id)
 {
     (void)client_data;
     (void)id;
 
-    (void)fetch_all_prices();
-    apply_updates_to_ui();
+    start_async_fetch();
 
     XtAppAddTimeOut(app_context, FETCH_INTERVAL_MS, fetch_timer_cb, NULL);
 }
@@ -1227,8 +1413,7 @@ static void fetch_timer_cb(XtPointer client_data, XtIntervalId *id)
 static void refresh_btn_cb(Widget w, XtPointer client_data, XtPointer call_data)
 {
     (void)w; (void)client_data; (void)call_data;
-    (void)fetch_all_prices();
-    apply_updates_to_ui();
+    start_async_fetch();
 }
 
 static void list_sel_cb(Widget w, XtPointer client_data, XtPointer call_data)
@@ -1395,10 +1580,9 @@ static void menu_about_cb(Widget w, XtPointer client_data, XtPointer call_data)
 static void apply_wm_hints(void)
 {
     if (!g_toplevel) return;
-    unsigned int funcs = MWM_FUNC_ALL ^ (MWM_FUNC_RESIZE | MWM_FUNC_MAXIMIZE);
     XtVaSetValues(g_toplevel,
-                  XmNmwmFunctions, funcs,
-                  XmNallowShellResize, False,
+                  XmNminWidth, 480,
+                  XmNminHeight, 320,
                   NULL);
 }
 
@@ -1489,19 +1673,19 @@ int main(int argc, char *argv[])
     free(session_id);
     init_exec_path(argv[0]);
 
-    /* UI layout: MainWindow + work Form + bottom bar */
+    /* UI layout: MainWindow + MenuBar + XmDockLayout (XmHeaderBar / XmSplitLayout / XmFlexLayout) */
     g_mainw = XmCreateMainWindow(g_toplevel, "mainw", NULL, 0);
     XtManageChild(g_mainw);
 
-    g_form = XmCreateForm(g_mainw, "workForm", NULL, 0);
-    XtManageChild(g_form);
+    g_form = XmVaCreateManagedDockLayout(
+        g_mainw, "workDock",
+        XmNspacing, 6,
+        XmNmarginWidth, 0,
+        XmNmarginHeight, 0,
+        NULL
+    );
 
     g_menubar = XmCreateMenuBar(g_mainw, "menuBar", NULL, 0);
-    XtVaSetValues(g_menubar,
-                  XmNtopAttachment, XmATTACH_FORM,
-                  XmNleftAttachment, XmATTACH_FORM,
-                  XmNrightAttachment, XmATTACH_FORM,
-                  NULL);
     XtManageChild(g_menubar);
 
     Widget file_pane = XmCreatePulldownMenu(g_menubar, "fileMenu", NULL, 0);
@@ -1559,22 +1743,52 @@ int main(int argc, char *argv[])
     );
     XtAddCallback(about_item, XmNactivateCallback, menu_about_cb, NULL);
 
-    g_content_form = XmCreateForm(g_form, "contentForm", NULL, 0);
-    XtVaSetValues(g_content_form,
-                  XmNtopAttachment, XmATTACH_FORM,
-                  XmNleftAttachment, XmATTACH_FORM,
-                  XmNrightAttachment, XmATTACH_FORM,
-                  NULL);
-    XtManageChild(g_content_form);
+    /* Top docked XmHeaderBar with Refresh action */
+    {
+        XmString s_title = XmStringCreateLocalized("Coins");
+        XmString s_sub = XmStringCreateLocalized("Loading prices...");
+        g_header_bar = XmVaCreateManagedHeaderBar(
+            g_form, "coinsHeaderBar",
+            XmNdockArea, XmDOCK_AREA_TOP,
+            XmNheaderBarTitle, s_title,
+            XmNheaderBarSubtitle, s_sub,
+            XmNheaderBarTitleAlignment, XmHEADER_BAR_TITLE_BEGINNING,
+            XmNheaderBarShowDivider, True,
+            XmNmarginWidth, 12,
+            XmNmarginHeight, 8,
+            NULL
+        );
+        XmStringFree(s_title);
+        XmStringFree(s_sub);
 
-    g_list = XmCreateScrolledList(g_content_form, "coinList", NULL, 0);
+        XmString s_refresh = XmStringCreateLocalized("Refresh");
+        g_refresh_btn = XtVaCreateManagedWidget(
+            "refreshButton", xmPushButtonWidgetClass, g_header_bar,
+            XmNlabelString, s_refresh,
+            XmNmarginWidth, 12,
+            XmNmarginHeight, 5,
+            NULL
+        );
+        XmStringFree(s_refresh);
+        XmHeaderBarPackEnd(g_header_bar, g_refresh_btn);
+    }
+
+    /* Center docked XmSplitLayout with live draggable divider */
+    g_split = XmVaCreateManagedSplitLayout(
+        g_form, "coinsSplit",
+        XmNdockArea, XmDOCK_AREA_CENTER,
+        XmNorientation, XmHORIZONTAL,
+        XmNsplitRatio, 460,
+        XmNsplitResizePolicy, XmSPLIT_RESIZE_PROPORTIONAL,
+        XmNmarginWidth, 10,
+        XmNmarginHeight, 4,
+        NULL
+    );
+
+    g_list = XmCreateScrolledList(g_split, "coinList", NULL, 0);
     XtVaSetValues(
         XtParent(g_list),
-        XmNtopAttachment, XmATTACH_FORM,
-        XmNleftAttachment, XmATTACH_FORM,
-        XmNbottomAttachment, XmATTACH_FORM,
-        XmNrightAttachment, XmATTACH_POSITION,
-        XmNrightPosition, 48,
+        XmNsplitPaneMinSize, 180,
         NULL
     );
     XtVaSetValues(
@@ -1585,95 +1799,57 @@ int main(int argc, char *argv[])
     );
     XtManageChild(g_list);
 
-    Widget sep = XmCreateSeparatorGadget(g_content_form, "sep", NULL, 0);
-    XtVaSetValues(sep,
-                  XmNorientation, XmVERTICAL,
-                  XmNtopAttachment, XmATTACH_FORM,
-                  XmNbottomAttachment, XmATTACH_FORM,
-                  XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 50,
-                  XmNrightAttachment, XmATTACH_NONE,
-                  NULL);
-    XtManageChild(sep);
-
-    g_info_label = XtVaCreateManagedWidget(
-        "info",
-        xmLabelWidgetClass, g_content_form,
-        XmNtopAttachment, XmATTACH_FORM,
-        XmNleftAttachment, XmATTACH_POSITION,
-        XmNleftPosition, 52,
-        XmNrightAttachment, XmATTACH_FORM,
-        XmNbottomAttachment, XmATTACH_FORM,
-        XmNalignment, XmALIGNMENT_BEGINNING,
-        XmNrecomputeSize, True,
-        XmNmarginWidth, 8,
-        XmNmarginHeight, 8,
+    g_detail_frame = XtVaCreateManagedWidget(
+        "detailFrame", xmFrameWidgetClass, g_split,
+        XmNshadowType, XmSHADOW_ETCHED_IN,
+        XmNsplitPaneMinSize, 200,
         NULL
     );
 
-    g_bottom_bar = XmCreateForm(g_form, "bottomBar", NULL, 0);
-    XtVaSetValues(g_bottom_bar,
-                  XmNleftAttachment, XmATTACH_FORM,
-                  XmNrightAttachment, XmATTACH_FORM,
-                  XmNbottomAttachment, XmATTACH_FORM,
-                  XmNresizeHeight, False,
-                  NULL);
-    XtManageChild(g_bottom_bar);
+    g_info_label = XtVaCreateManagedWidget(
+        "info",
+        xmLabelWidgetClass, g_detail_frame,
+        XmNalignment, XmALIGNMENT_BEGINNING,
+        XmNrecomputeSize, True,
+        XmNmarginWidth, 10,
+        XmNmarginHeight, 10,
+        NULL
+    );
 
-    g_bottom_sep = XmCreateSeparatorGadget(g_form, "bottomSep", NULL, 0);
-    XtVaSetValues(g_bottom_sep,
-                  XmNleftAttachment, XmATTACH_FORM,
-                  XmNrightAttachment, XmATTACH_FORM,
-                  XmNbottomAttachment, XmATTACH_WIDGET,
-                  XmNbottomWidget, g_bottom_bar,
-                  XmNbottomOffset, 8,
-                  XmNtopAttachment, XmATTACH_NONE,
-                  XmNheight, 2,
-                  XmNrecomputeSize, False,
-                  NULL);
-    XtManageChild(g_bottom_sep);
+    /* Bottom docked XmFlexLayout footer */
+    g_footer = XmVaCreateManagedFlexLayout(
+        g_form, "coinsFooter",
+        XmNdockArea, XmDOCK_AREA_BOTTOM,
+        XmNflexDirection, XmFLEX_DIRECTION_ROW,
+        XmNflexAlignItems, XmFLEX_ALIGN_CENTER,
+        XmNflexMainGap, 10,
+        XmNmarginWidth, 10,
+        XmNmarginHeight, 6,
+        NULL
+    );
 
-    XtVaSetValues(g_content_form,
-                  XmNbottomAttachment, XmATTACH_WIDGET,
-                  XmNbottomWidget, g_bottom_sep,
-                  XmNbottomOffset, 8,
-                  NULL);
+    {
+        XmString s_src = XmStringCreateLocalized("Source: CoinGecko USD - Async refresh");
+        g_status_label = XtVaCreateManagedWidget(
+            "sourceLabel", xmLabelWidgetClass, g_footer,
+            XmNlabelString, s_src,
+            XmNalignment, XmALIGNMENT_BEGINNING,
+            XmNflexGrow, 1,
+            NULL
+        );
+        XmStringFree(s_src);
 
-    XmString s_refresh = XmStringCreateLocalized("Refresh");
-    g_refresh_btn = XmCreatePushButtonGadget(g_bottom_bar, "refreshButton", NULL, 0);
-    XtVaSetValues(g_refresh_btn,
-                  XmNlabelString, s_refresh,
-                  XmNmarginWidth, 12,
-                  XmNmarginHeight, 6,
-                  XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 2,
-                  XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 48,
-                  XmNtopAttachment, XmATTACH_FORM,
-                  XmNtopOffset, 6,
-                  XmNbottomAttachment, XmATTACH_FORM,
-                  XmNbottomOffset, 6,
-                  NULL);
-    XmStringFree(s_refresh);
-    XtManageChild(g_refresh_btn);
-
-    XmString s_close = XmStringCreateLocalized("Close");
-    g_close_btn = XmCreatePushButtonGadget(g_bottom_bar, "closeButton", NULL, 0);
-    XtVaSetValues(g_close_btn,
-                  XmNlabelString, s_close,
-                  XmNmarginWidth, 12,
-                  XmNmarginHeight, 6,
-                  XmNleftAttachment, XmATTACH_POSITION,
-                  XmNleftPosition, 52,
-                  XmNrightAttachment, XmATTACH_POSITION,
-                  XmNrightPosition, 98,
-                  XmNtopAttachment, XmATTACH_FORM,
-                  XmNtopOffset, 6,
-                  XmNbottomAttachment, XmATTACH_FORM,
-                  XmNbottomOffset, 6,
-                  NULL);
-    XmStringFree(s_close);
-    XtManageChild(g_close_btn);
+        XmString s_close = XmStringCreateLocalized("Close");
+        g_close_btn = XtVaCreateManagedWidget(
+            "closeButton", xmPushButtonWidgetClass, g_footer,
+            XmNlabelString, s_close,
+            XmNmarginWidth, 14,
+            XmNmarginHeight, 5,
+            XmNflexGrow, 0,
+            NULL
+        );
+        XmStringFree(s_close);
+    }
 
     XmMainWindowSetAreas(g_mainw, g_menubar, NULL, NULL, NULL, g_form);
 
@@ -1724,6 +1900,9 @@ int main(int argc, char *argv[])
     apply_wm_hints();
     ck_dpi_register_scale_change(g_toplevel, on_scale_change, NULL);
 
+    g_completion_channel = XmCompletionChannelCreate(app_context);
+    g_completion_target = XmCompletionTargetCreate(g_toplevel);
+
     /* initial UI + icon placeholder */
     set_label_text(g_info_label,
                    "Loading...\n\n"
@@ -1737,6 +1916,8 @@ int main(int argc, char *argv[])
 
     XtAppMainLoop(app_context);
 
+    shutdown_completion();
+
     /* cleanup (unreached typically) */
     if (g_icon_pixmap != None) XFreePixmap(g_display, g_icon_pixmap);
     if (g_icon_mask   != None) XFreePixmap(g_display, g_icon_mask);
@@ -1747,6 +1928,27 @@ int main(int argc, char *argv[])
     }
     free(g_coins);
 
-    curl_global_cleanup();
+    int remaining_workers = 0;
+    pthread_mutex_lock(&g_worker_mu);
+    if (g_active_workers > 0) {
+        struct timespec deadline;
+        if (clock_gettime(CLOCK_REALTIME, &deadline) == 0) {
+            deadline.tv_nsec += 250000000L; /* up to 250 ms for cancelled workers */
+            if (deadline.tv_nsec >= 1000000000L) {
+                deadline.tv_sec += 1;
+                deadline.tv_nsec -= 1000000000L;
+            }
+            while (g_active_workers > 0) {
+                if (pthread_cond_timedwait(&g_worker_cv, &g_worker_mu, &deadline) != 0) {
+                    break;
+                }
+            }
+        }
+    }
+    remaining_workers = g_active_workers;
+    pthread_mutex_unlock(&g_worker_mu);
+    if (remaining_workers == 0) {
+        curl_global_cleanup();
+    }
     return 0;
 }

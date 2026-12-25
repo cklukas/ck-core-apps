@@ -6,12 +6,15 @@ description: Lightweight native Motif image viewer supporting PNG, JPEG, WebP, S
 
 # Image Viewer (`ck-view`)
 
-`ck-view` (`CkView` X application class, window title **Image Viewer**) is CK Core's fast, lightweight native Motif ABI 9 image viewer and crop/backdrop utility. It renders raster and vector images onto an X11/Cairo canvas using `gdk-pixbuf-2.0`, `librsvg-2.0`, and `libwebp` without pulling in any GTK widget dependencies.
+`ck-view` (`CkView` X application class, window title **Image Viewer**) is CK Core's fast, lightweight native Motif ABI 9 image viewer and crop/backdrop utility. It composes its main window with `XmDockLayout`, a wrapping `XmFlexLayout` (`XmCreateFlowLayout`) toolbar, an `XmOverlayLayout` canvas with a pass-through zoom/dimensions badge, and an `XmFlexLayout` footer pairing the status bar with a live `XmLabeledScale` zoom slider (`10%`–`400%`). It renders raster and vector images onto an X11/Cairo canvas using `gdk-pixbuf-2.0`, `librsvg-2.0`, and `libwebp` without pulling in any GTK widget dependencies.
+
+![Image Viewer running under CK Core CDE (`dtwm`, `7dd3ff5ea544`) with CK Core Motif ABI 9 (`ca1d58bd8417`)](../images/ck-view-1.png)
 
 ## Supported formats and capabilities
 
 - **Raster & vector formats:** `PNG`, `JPEG` (with embedded EXIF orientation applied automatically), `WebP`, `SVG` / `SVGZ` (`librsvg-2.0` intrinsic & viewBox rendering), `XPM` / `.pm`, `TIFF`, `BMP`, `GIF`, and `ICO`.
-- **Zoom & navigation:** **Fit to Window** (`F`), **Actual Size (`1:1`)** (`1`), **Zoom In** (`+`), **Zoom Out** (`-`), mouse-wheel zoom, middle-drag or scrollbar panning, and **Previous / Next in Folder** (`PgUp` / `PgDn`, sorted case-insensitively across all supported image files in the active directory).
+- **Zoom & navigation:** **Fit to Window** (`F`), **Actual Size (`1:1`)** (`1`), **Zoom In** (`+`), **Zoom Out** (`-`), interactive **`10%`–`400%` `XmLabeledScale` zoom slider** in the bottom bar (kept synchronized with fit zoom, keyboard shortcuts, and IPC zoom commands), mouse-wheel zoom, middle-drag or scrollbar panning, and **Previous / Next in Folder** (`PgUp` / `PgDn`, sorted case-insensitively across all supported image files in the active directory).
+- **Responsive toolbar & canvas overlay:** The icon toolbar uses `XmCreateFlowLayout` (`XmFlexLayout` wrapping mode) so narrow windows automatically wrap toolbar buttons onto additional rows without clipping; a bottom-right `XmOverlayLayout` pill (`XmNoverlayPassThrough = True`) displays live zoom mode and pixel dimensions over the canvas without intercepting drag-to-crop or pan input.
 - **Alpha checkerboard:** Optional **View → Checkerboard Alpha** background behind translucent PNG, WebP, SVG, and XPM assets.
 - **Lossless editing:** **Rotate 90 Right** (`R`), **Rotate 90 Left** (`L`), interactive left-drag rubber-band selection + **Crop to Selection** (`C`), **Revert Edits**, **Save** (`Ctrl+S`), and **Save As...** (`PNG`, `JPEG`, `WebP`, `TIFF`, `BMP`, or quantized 216-color `XPM`).
 - **Clipboard export:** **Edit → Copy Image** (`Ctrl+C`) encodes the current image buffer as `image/png` and publishes it to the X11 `CLIPBOARD` selection (and `wl-copy --type image/png` when running in a Wayland session).

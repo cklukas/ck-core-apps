@@ -1,11 +1,14 @@
 #include <Xm/Xm.h>
-#include <Xm/Form.h>
+#include <Xm/DockLayout.h>
+#include <Xm/FlexLayout.h>
+#include <Xm/HeaderBar.h>
 #include <Xm/Label.h>
 #include <Xm/Notebook.h>
 #include <Xm/PushB.h>
 #include <Xm/Protocols.h>
 #include <Xm/MwmUtil.h>
 #include <X11/Xlib.h>
+#include <X11/keysym.h>
 #include <Dt/Dt.h>        /* CDE version info */
 #include <Dt/Session.h>   /* CDE session management */
 #include <stdio.h>
@@ -30,19 +33,45 @@ void wm_delete_callback(Widget w, XtPointer client_data, XtPointer call_data) {
     XtAppSetExitFlag(app);
 }
 
-/* generic helper: add padding around a widget that is child of an XmForm */
-void
-add_form_padding(Widget w, int padding)
+static void key_close_handler(Widget w, XtPointer client_data, XEvent *event, Boolean *cont)
 {
-    Arg args[8];
-    int n = 0;
+    (void)w;
+    (void)cont;
+    if (!event || event->type != KeyPress) return;
+    KeySym ks = XLookupKeysym(&event->xkey, 0);
+    if (ks == XK_Escape || ks == XK_Return || ks == XK_KP_Enter) {
+        XtAppSetExitFlag((XtAppContext)client_data);
+    }
+}
 
-    XtSetArg(args[n], XmNtopOffset,    padding); n++;
-    XtSetArg(args[n], XmNleftOffset,   padding); n++;
-    XtSetArg(args[n], XmNrightOffset,  padding); n++;
-    XtSetArg(args[n], XmNbottomOffset, 1); n++;  /* keep your choice here */
+static void focus_ok_on_map(Widget w, XtPointer client_data, XEvent *event, Boolean *cont)
+{
+    (void)cont;
+    if (!event || event->type != MapNotify) return;
+    Widget ok = (Widget)client_data;
+    if (ok) {
+        XmProcessTraversal(ok, XmTRAVERSE_CURRENT);
+    }
+    XtRemoveEventHandler(w, StructureNotifyMask, False, focus_ok_on_map, client_data);
+}
 
-    XtSetValues(w, args, n);
+static void install_accelerators_recursive(Widget w, Widget source)
+{
+    if (!w || !source) return;
+    if (w != source && XtIsWidget(w)) {
+        XtInstallAccelerators(w, source);
+    }
+    if (XtIsComposite(w)) {
+        WidgetList children = NULL;
+        Cardinal num_children = 0;
+        XtVaGetValues(w,
+                      XmNchildren, &children,
+                      XmNnumChildren, &num_children,
+                      NULL);
+        for (Cardinal i = 0; i < num_children; ++i) {
+            install_accelerators_recursive(children[i], source);
+        }
+    }
 }
 
 /* ---------- Session handling helpers ---------- */
@@ -137,9 +166,7 @@ void session_save_callback(Widget w, XtPointer client_data, XtPointer call_data)
 int main(int argc, char *argv[])
 {
     XtAppContext app;
-    Widget toplevel, mainForm, notebook, okButton;
-    Arg args[10];
-    int n;
+    Widget toplevel, mainDock, headerBar, notebook, footerBar, okButton;
     Boolean restored_geometry = False;
 
     /* Parse -session argument, if any */
@@ -151,74 +178,96 @@ int main(int argc, char *argv[])
     init_exec_path(argv[0]);
 
     /* Initialize top-level shell */
+    XtSetLanguageProc(NULL, NULL, NULL);
     toplevel = XtVaAppInitialize(&app, "CkAbout", NULL, 0,
                                  &argc, argv, NULL, NULL);
 
     /* Initialize CDE services (session manager, version info, etc.) */
     DtInitialize(XtDisplay(toplevel), toplevel, "CkAbout", "CkAbout");
 
-    /* --------- Form as intermediate parent ---------- */
-    n = 0;
-    mainForm = XmCreateForm(toplevel, "mainForm", args, n);
-    XtVaSetValues(mainForm,
-                  XmNmarginWidth,  0,
-                  XmNmarginHeight, 0,
-                  XmNfractionBase, 100,
-                  NULL);
-    XtManageChild(mainForm);
+    /* --------- XmDockLayout (XmHeaderBar / XmNotebook / XmFlexLayout) ---------- */
+    mainDock = XmVaCreateManagedDockLayout(
+        toplevel, "mainDock",
+        XmNspacing, 6,
+        XmNmarginWidth, 0,
+        XmNmarginHeight, 0,
+        NULL
+    );
 
-    /* Create Notebook as child of mainForm, attached to all sides */
-    n = 0;
-    XtSetArg(args[n], XmNtopAttachment,    XmATTACH_FORM); n++;
-    XtSetArg(args[n], XmNleftAttachment,   XmATTACH_FORM); n++;
-    XtSetArg(args[n], XmNrightAttachment,  XmATTACH_FORM); n++;
-    XtSetArg(args[n], XmNbottomAttachment, XmATTACH_FORM); n++;
+    {
+        XmString s_title = XmStringCreateLocalized("About CK-Core");
+        XmString s_sub = XmStringCreateLocalized("CK Core CDE - Motif ABI 9");
+        headerBar = XmVaCreateManagedHeaderBar(
+            mainDock, "aboutHeaderBar",
+            XmNdockArea, XmDOCK_AREA_TOP,
+            XmNheaderBarTitle, s_title,
+            XmNheaderBarSubtitle, s_sub,
+            XmNheaderBarTitleAlignment, XmHEADER_BAR_TITLE_BEGINNING,
+            XmNheaderBarShowDivider, True,
+            XmNmarginWidth, 12,
+            XmNmarginHeight, 8,
+            NULL
+        );
+        XmStringFree(s_title);
+        XmStringFree(s_sub);
+        (void)headerBar;
+    }
 
-    notebook = XmCreateNotebook(mainForm, "notebook", args, n);
-
-    /* INNER padding inside notebook (optional) */
+    notebook = XmCreateNotebook(mainDock, "notebook", NULL, 0);
     XtVaSetValues(notebook,
+                  XmNdockArea,     XmDOCK_AREA_CENTER,
                   XmNmarginWidth,  12,
                   XmNmarginHeight, 12,
                   NULL);
-
     XtManageChild(notebook);
 
     /* Store global pointer for session handling */
     g_notebook = notebook;
 
-    /* OUTER padding around notebook (space to window frame) */
-    add_form_padding(notebook, 12);
+    /* ---- Bottom action bar via XmFlexLayout ---- */
+    footerBar = XmVaCreateManagedFlexLayout(
+        mainDock, "footerBar",
+        XmNdockArea, XmDOCK_AREA_BOTTOM,
+        XmNflexDirection, XmFLEX_DIRECTION_ROW,
+        XmNflexJustifyContent, XmFLEX_JUSTIFY_END,
+        XmNflexAlignItems, XmFLEX_ALIGN_CENTER,
+        XmNmarginWidth, 12,
+        XmNmarginHeight, 8,
+        NULL
+    );
 
-    /* ---- OK button at bottom center (outside notebook) ---- */
-    n = 0;
-    XtSetArg(args[n], XmNbottomAttachment, XmATTACH_FORM); n++;
-    XtSetArg(args[n], XmNbottomOffset,    8); n++;
-    XtSetArg(args[n], XmNleftAttachment,  XmATTACH_POSITION); n++;
-    XtSetArg(args[n], XmNrightAttachment, XmATTACH_POSITION); n++;
-    XtSetArg(args[n], XmNleftPosition,    40); n++;   /* centered: 40%..60% */
-    XtSetArg(args[n], XmNrightPosition,   60); n++;
-    okButton = XmCreatePushButton(mainForm, "okButton", args, n);
-    XtVaSetValues(okButton,
-                  XmNlabelString, XmStringCreateLocalized("OK"),
-                  NULL);
-    XtManageChild(okButton);
-
-    /* Make notebook sit *above* the OK button */
-    XtVaSetValues(notebook,
-                  XmNbottomAttachment, XmATTACH_WIDGET,
-                  XmNbottomWidget,     okButton,
-                  XmNbottomOffset,     8,
-                  NULL);
+    {
+        XmString s_ok = XmStringCreateLocalized("OK");
+        XtAccelerators ok_acc = XtParseAcceleratorTable(
+            "#override :<Key>osfCancel: ArmAndActivate()\n"
+            "<Key>Escape: ArmAndActivate()\n"
+            "<Key>Return: ArmAndActivate()\n"
+            "<Key>KP_Enter: ArmAndActivate()");
+        XtTranslations ok_trans = XtParseTranslationTable(
+            "#override :<Key>osfCancel: ArmAndActivate()\n"
+            "<Key>Escape: ArmAndActivate()\n"
+            "<Key>Return: ArmAndActivate()\n"
+            "<Key>KP_Enter: ArmAndActivate()");
+        okButton = XtVaCreateManagedWidget(
+            "okButton", xmPushButtonWidgetClass, footerBar,
+            XmNlabelString, s_ok,
+            XmNmarginWidth, 24,
+            XmNmarginHeight, 5,
+            XmNshowAsDefault, 1,
+            XmNaccelerators, ok_acc,
+            NULL
+        );
+        XtOverrideTranslations(okButton, ok_trans);
+        XmStringFree(s_ok);
+    }
 
     /* OK closes like window close button */
     XtAddCallback(okButton, XmNactivateCallback,
                   wm_delete_callback, (XtPointer)app);
-
-    /* Make OK the default button (Enter activates it) */
-    XtVaSetValues(mainForm,
-                  XmNdefaultButton, okButton,
-                  NULL);
+    XtAddEventHandler(toplevel, KeyPressMask, False,
+                      key_close_handler, (XtPointer)app);
+    XtAddEventHandler(toplevel, StructureNotifyMask, False,
+                      focus_ok_on_map, (XtPointer)okButton);
 
     /* Manually add pages to insert Motif tab between CDE and OS */
     about_add_ck_core_page(notebook, 1, "page_app_about", "About");
@@ -254,6 +303,9 @@ int main(int argc, char *argv[])
         about_add_table_page(notebook, 4, "page_os", "OS",
                              os_fields, os_count);
     }
+
+    /* Install Escape accelerator from okButton across every widget in the dialog */
+    install_accelerators_recursive(toplevel, okButton);
 
     /* Size + title (avoid hardcoded maxWidth that clips at 2x DPI) */
     XtVaSetValues(toplevel,
@@ -295,6 +347,7 @@ int main(int argc, char *argv[])
     /* Realize widgets */
     XtRealizeWidget(toplevel);
     about_set_window_icon_ck_core(toplevel);
+    XmProcessTraversal(okButton, XmTRAVERSE_CURRENT);
 
     /* Center window on first launch (avoid top-left placement) */
     if (!restored_geometry) {

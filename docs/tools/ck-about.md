@@ -6,9 +6,9 @@ description: Tabbed Motif About dialog reporting CK-Core, CDE, Motif toolkit, an
 
 # About CK-Core (`ck-about`)
 
-`ck-about` (`CkAbout` X application class, window title **About CK-Core**) is a standalone desktop information utility built on `XmNotebook`. It reports version and platform metadata for CK-Core, CDE, CK Core Motif, and the host operating system. The same shared implementation (`src/shared/about_dialog.c`) drives the **Help → About** dialogs across the rest of the CK Core Apps suite.
+`ck-about` (`CkAbout` X application class, window title **About CK-Core**) is a standalone desktop information utility built on CK Core Motif ABI 9 `XmDockLayout`, `XmHeaderBar`, `XmNotebook`, and a trailing `XmFlexLayout` action bar. It reports version and platform metadata for CK-Core, CDE, CK Core Motif, and the host operating system. The same shared implementation (`src/shared/about_dialog.c`) drives the **Help → About** dialogs across the rest of the CK Core Apps suite.
 
-![About CK-Core dialog showing notebook tabs](../images/ck-about-1.png)
+![About CK-Core running under CK Core CDE (`dtwm`, `7dd3ff5ea544`) with CK Core Motif ABI 9 (`ca1d58bd8417`)](../images/ck-about-1.png)
 
 ## Notebook tabs
 
@@ -22,8 +22,9 @@ description: Tabbed Motif About dialog reporting CK-Core, CDE, Motif toolkit, an
 ## Controls and keyboard navigation
 
 - **`Return` / `Enter`:** Activates the default **OK** button and closes `ck-about`.
+- **`Escape` (`osfCancel`):** Closes `ck-about` from any focused widget or notebook tab.
 - **Tab traversal:** Standard Motif keyboard navigation switches between notebook tabs and the **OK** button.
-- **Initial placement:** Centers itself on the default X11 screen (`400`–`850 px` width, minimum `300 px` height) when launched without prior session geometry.
+- **Initial placement:** Centers itself on the default X11 screen (`400` px minimum width, `320` px minimum height) when launched without prior session geometry.
 
 ## Command-line options and session state
 

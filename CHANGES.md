@@ -1,5 +1,9 @@
 # Changes
 
+## 2027-01-02
+
+- **Native build (`scripts/build-native.sh`)**: the tests now also find the CDE libraries of the build's own staging folder. `ck-video-pdf-wayland-test` starts `ck-plasma-1`, which stopped with "libDtSvc.so.2: cannot open shared object file" on machines without an installed CDE, such as GitHub's.
+
 ## 2026-12-25
 
 - **Wider CK Core Motif ABI 9 adoption (`ck-coins`, `ck-about`, `ck-view`)**:

@@ -74,6 +74,10 @@ export LD_LIBRARY_PATH="$work/motif-prefix/lib"
 readelf -dW "$cde_source/cde/programs/dtwm/.libs/dtwm" | grep -F 'libXm.so.9'
 
 cde_prefix="$work/cde-stage/usr/dt"
+# The applications find Motif through their run path, but not the staged CDE
+# libraries. The tests start some of them, so name both folders from here on.
+export LD_LIBRARY_PATH="$work/motif-prefix/lib:$cde_prefix/lib"
+
 native_targets="
 $output/bin/ck-about
 $output/bin/ck-load
@@ -110,8 +114,7 @@ for executable in $native_targets; do
     readelf -dW "$executable" | grep -F 'libXm.so.9'
 done
 
-LD_LIBRARY_PATH="$work/motif-prefix/lib:$cde_prefix/lib" \
-    "$output/motif-abi-check" | grep -F 'CK Core Motif ABI 9'
+"$output/motif-abi-check" | grep -F 'CK Core Motif ABI 9'
 
 ended=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 ended_epoch=$(date +%s)
